@@ -16,6 +16,7 @@ import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
+import { MAX_IMAGE, imageFile } from "./chat-images";
 const websitePreviews = new Map<string, ReturnType<typeof previewWebsite>>();
 const websiteJobs = new Set<string>();
 const UI = join(import.meta.dir, "..", "ui");
@@ -446,6 +447,15 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (p === "/__cd/chat/context" && req.method === "GET") { // the chips for one viewer tab of this project; an unknown tab simply has none
           const t = project.tabs.get(url.searchParams.get("tab") ?? "") ?? null;
           return json(contextChips(root, t && { file: t.file, selection: t.selection }));
+        }
+        if (p === "/__cd/chat/image" && req.method === "POST") { // raw image bytes; the id it returns is what /send names in `images`
+          if (+(req.headers.get("content-length") ?? 0) > MAX_IMAGE) throw new ChatError(413, `Images can be at most ${MAX_IMAGE / 1024 / 1024} MB`);
+          return json(chat.upload(new Uint8Array(await req.arrayBuffer())), 201);
+        }
+        if (p.startsWith("/__cd/chat/image/") && req.method === "GET") {
+          const f = imageFile(root, p.slice("/__cd/chat/image/".length));
+          if (!f) return json({ error: "Not found" }, 404);
+          return new Response(Bun.file(f.path), { headers: { "content-type": f.mime, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" } });
         }
         if (p === "/__cd/chat/events" && req.method === "GET") {
           const after = +(req.headers.get("last-event-id") ?? url.searchParams.get("after") ?? 0) || 0;

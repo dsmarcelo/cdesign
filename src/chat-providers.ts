@@ -4,12 +4,12 @@
  * Codex tested against codex-cli 0.169.0 (protocol generated with `codex app-server generate-json-schema`).
  * Capabilities relied on: `initialize`/`initialized`, `thread/start` (cwd, approvalPolicy, sandbox), `turn/start` (per-turn approvalPolicy/sandboxPolicy),
  * `turn/interrupt`, notifications `turn/started`, `turn/completed`, `item/started`, `item/completed`, `item/agentMessage/delta`,
- * `item/commandExecution/outputDelta`, `serverRequest/resolved`, and the server requests `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`.
+ * `item/commandExecution/outputDelta`, `serverRequest/resolved`, `localImage` turn input, and the server requests `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`.
  */
 
 /** `notice` is a one-line system note in the log (a compaction, a cleared context), never agent speech. */
 export type ItemKind = "user" | "message" | "command" | "file" | "tool" | "notice";
-export type Item = { id: string; kind: ItemKind; title?: string; text?: string; output?: string; status?: string; /** design context sent with a user message (see chat-context.ts) */ context?: unknown[] };
+export type Item = { id: string; kind: ItemKind; title?: string; text?: string; output?: string; status?: string; /** design context sent with a user message (see chat-context.ts) */ context?: unknown[]; /** ids of images attached to a user message (see chat-images.ts) */ images?: string[] };
 export type TurnStatus = "completed" | "interrupted" | "failed";
 /** A pending permission request. `id` is the provider's own request id, unique within one session. */
 export type Approval = { id: string; tool: string; detail: string; reason?: string };
@@ -47,6 +47,8 @@ export type Capabilities = {
 };
 /** `undefined` means the provider default. */
 export type TurnSettings = { model?: string; effort?: string };
+/** An image attached to the turn's message: a file under the project state, already checked to be PNG, JPEG, GIF or WebP. */
+export type TurnImage = { path: string; mime: string };
 export type StartOptions = {
   root: string;
   fullAccess: boolean;
@@ -63,7 +65,7 @@ export interface ProviderSession {
   /** Provider-side session id once known, so a dead process can be resumed with the same context. */
   sessionId?: string;
   /** Resolves once the provider accepted the turn; events keep arriving through `onEvent`. `fullAccess` applies to this turn only. */
-  send(text: string, fullAccess: boolean, settings: TurnSettings): Promise<void>;
+  send(text: string, fullAccess: boolean, settings: TurnSettings, images?: TurnImage[]): Promise<void>;
   /** Answers one pending approval; false when `id` is not pending (stale, duplicate or cancelled), in which case nothing is authorized. */
   respond(id: string, allow: boolean): boolean;
   /** Withdraws pending approvals, then interrupts the turn. */
@@ -280,12 +282,12 @@ class CodexSession implements ProviderSession {
     this.o.onEvent({ type: "approval.resolved", id, outcome: allow ? "allowed" : "denied" });
     return true;
   }
-  async send(text: string, fullAccess: boolean, settings: TurnSettings) {
+  async send(text: string, fullAccess: boolean, settings: TurnSettings, images: TurnImage[] = []) {
     const r = await this.call("turn/start", {
       threadId: this.thread,
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
-      input: [{ type: "text", text, text_elements: [] }],
+      input: [{ type: "text", text, text_elements: [] }, ...images.map((i) => ({ type: "localImage", path: i.path }))],
       approvalPolicy: fullAccess ? "never" : "on-request",
       sandboxPolicy: fullAccess ? { type: "dangerFullAccess" } : { type: "workspaceWrite" },
     }, 20000);

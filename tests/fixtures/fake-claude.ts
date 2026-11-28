@@ -111,6 +111,6 @@ for await (const chunk of process.stdin as any) {
       } else send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "unsupported " + sub } });
     } else if (m.type === "control_response") {
       if (answer && m.response?.request_id === pendingId) answer(m.response.response);
-    } else if (m.type === "user") { send({ type: "system", subtype: "init", cwd: process.cwd() }); run(m.message.content); }
+    } else if (m.type === "user") { send({ type: "system", subtype: "init", cwd: process.cwd() }); run(typeof m.message.content === "string" ? m.message.content : m.message.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n")); }
   }
 }

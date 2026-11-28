@@ -4,7 +4,9 @@ import { lsGet, lsSet, type CommentItem, type SidebarTab } from "./lib";
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
 type Provider = { id: string; label: string; state: string; message?: string; capabilities?: Capabilities };
-type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown };
+type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
+/** An image in the composer: shown at once from the local file, sendable once the upload returned its id. */
+type Attachment = { key: string; url: string; name: string; id?: string; error?: string };
 type Approval = { id: string; tool: string; detail: string; reason?: string };
 type Conv = {
   id: string;
@@ -36,7 +38,12 @@ const ICONS: Record<string, string> = {
   stop: "M7 7h10v10H7z",
   chevron: "M6 9l6 6 6-6",
   terminal: "M4 17l6-6-6-6M12 19h8",
+  attach: "M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.6-8.6a3.7 3.7 0 015.2 5.2l-8.6 8.6a1.8 1.8 0 01-2.6-2.6l7.9-7.9",
 };
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGES = 8;
+const MAX_IMAGE = 5 * 1024 * 1024;
+const imageUrl = (id: string) => "/__cd/chat/image/" + encodeURIComponent(id);
 const STATUS: Record<string, string> = {
   empty: "New chat: nothing sent yet",
   starting: "Starting the agent…",
@@ -228,6 +235,9 @@ export function ChatPane({
   const [answeredApprovals, setAnsweredApprovals] = useState<Set<string>>(() => new Set());
   const [atBottom, setAtBottom] = useState(true);
   const [draftText, setDraftText] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [dropping, setDropping] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const [autoCtx, setAutoCtx] = useState<{ page: ContextItem | null; selection: ContextItem | null }>({ page: null, selection: null });
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
@@ -444,7 +454,7 @@ export function ChatPane({
             base.fullAccess = ev.conversation.fullAccess;
             base.model = ev.conversation.model;
             base.effort = ev.conversation.effort;
-            base.items.push({ id: ev.itemId, kind: "user", text: ev.text, context: ev.context });
+            base.items.push({ id: ev.itemId, kind: "user", text: ev.text, context: ev.context, images: ev.images });
             return base;
           });
           break;
@@ -625,10 +635,42 @@ export function ChatPane({
     boxRef.current?.focus();
   };
 
+  /** Uploads right away so Send only names ids; the thumbnail shows from the local file meanwhile. */
+  const addImages = (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith("image/"));
+    if (!imgs.length) return;
+    const bad = imgs.find((f) => !IMAGE_TYPES.includes(f.type));
+    if (bad) showNote(`${bad.name || "That image"} is not PNG, JPEG, GIF or WebP, so it was not attached.`, true);
+    const big = imgs.find((f) => IMAGE_TYPES.includes(f.type) && f.size > MAX_IMAGE);
+    if (big) showNote(`${big.name || "That image"} is larger than 5 MB, so it was not attached.`, true);
+    const ok = imgs.filter((f) => IMAGE_TYPES.includes(f.type) && f.size <= MAX_IMAGE);
+    const room = MAX_IMAGES - attachments.length;
+    if (ok.length > room) showNote(`A message can carry at most ${MAX_IMAGES} images.`, true);
+    const added = ok.slice(0, Math.max(0, room)).map((f) => ({ key: Math.random().toString(36).slice(2), url: URL.createObjectURL(f), name: f.name || "pasted image", file: f }));
+    if (!added.length) return;
+    setAttachments((prev) => [...prev, ...added.map(({ file: _f, ...a }) => a)]);
+    for (const a of added) {
+      api("/image", { method: "POST", headers: { "content-type": a.file.type }, body: a.file })
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({}));
+          setAttachments((prev) => prev.map((x) => (x.key === a.key ? (r.ok && j.id ? { ...x, id: j.id } : { ...x, error: j.error || "Upload failed" }) : x)));
+        })
+        .catch(() => setAttachments((prev) => prev.map((x) => (x.key === a.key ? { ...x, error: "Could not reach cdesign" } : x))));
+    }
+  };
+  const removeAttachment = (key: string) =>
+    setAttachments((prev) => prev.filter((x) => (x.key === key ? (URL.revokeObjectURL(x.url), false) : true)));
+  const uploading = attachments.some((a) => !a.id && !a.error);
+  const imageIds = attachments.flatMap((a) => (a.id ? [a.id] : []));
+
   const send = async () => {
     const raw = boxRef.current?.value ?? draftText;
-    const text = raw.trim() || (commentIds().length ? "Apply the attached comments." : "");
+    const text =
+      raw.trim() ||
+      (commentIds().length ? "Apply the attached comments." : imageIds.length ? (imageIds.length > 1 ? "See the attached images." : "See the attached image.") : "");
     if (!text || busy || posting || !isReady) return;
+    if (uploading) return showNote("Wait for the images to finish uploading.");
+    if (attachments.some((a) => a.error)) return showNote("Remove the images that failed to upload, or attach them again.", true);
     setPosting(true);
     stateRef.current.posting = true;
     try {
@@ -642,15 +684,18 @@ export function ChatPane({
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
       const context = Object.keys(ctx).length ? ctx : undefined;
+      const images = imageIds.length ? imageIds : undefined;
       const r = await post(
         "/send",
         conv
-          ? { text, provider: selectedProvider, conversationId: conv.id, context }
-          : { text, provider: selectedProvider, fullAccess: fresh.fullAccess, model: fresh.model, effort: fresh.effort, context }
+          ? { text, provider: selectedProvider, conversationId: conv.id, context, images }
+          : { text, provider: selectedProvider, fullAccess: fresh.fullAccess, model: fresh.model, effort: fresh.effort, context, images }
       );
       if (r.ok) {
         if (boxRef.current) boxRef.current.value = "";
         setDraftText("");
+        attachments.forEach((a) => URL.revokeObjectURL(a.url));
+        setAttachments([]);
         const { conversationId } = await r.json().catch(() => ({}));
         if (stateRef.current.draft && conversationId) {
           stateRef.current.draft = false;
@@ -904,6 +949,15 @@ export function ChatPane({
                   data-status={it.kind === "notice" ? it.status || "" : undefined}
                 >
                   {it.kind === "message" ? <Markdown text={it.text || ""} /> : it.text || ""}
+                  {it.kind === "user" && it.images?.length ? (
+                    <div className="cc-imgs">
+                      {it.images.map((id) => (
+                        <a key={id} href={imageUrl(id)} target="_blank" rel="noreferrer" title="Open the image">
+                          <img src={imageUrl(id)} alt="Attached image" loading="lazy" />
+                        </a>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               );
             })
@@ -993,7 +1047,35 @@ export function ChatPane({
         })}
       </div>
 
-      <div className="cc-form">
+      <div
+        className={`cc-form${dropping ? " dropping" : ""}`}
+        onDragOver={(e) => {
+          if (![...e.dataTransfer.items].some((i) => i.kind === "file")) return;
+          e.preventDefault();
+          setDropping(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+        }}
+        onDrop={(e) => {
+          setDropping(false);
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          addImages([...e.dataTransfer.files]);
+        }}
+      >
+        {attachments.length > 0 && (
+          <div className="cc-atts" aria-label="Images sent with your message">
+            {attachments.map((a) => (
+              <span key={a.key} className={`cc-att${a.error ? " err" : a.id ? "" : " up"}`} title={a.error ? a.error : a.id ? a.name : "Uploading…"}>
+                <img src={a.url} alt={a.name} />
+                <button type="button" aria-label={"Remove " + a.name} onClick={() => removeAttachment(a.key)}>
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
           ref={boxRef}
           placeholder="Ask the agent to change this design… (/ for commands and skills)"
@@ -1016,6 +1098,12 @@ export function ChatPane({
             }
           }}
           onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
+          onPaste={(e) => {
+            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+            if (!files.length) return;
+            e.preventDefault();
+            addImages(files);
+          }}
           onKeyDown={(e) => {
             if (slashRows.length && !e.nativeEvent.isComposing) {
               const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
@@ -1046,6 +1134,27 @@ export function ChatPane({
           }}
         />
         <div className="cc-tools">
+          <input
+            ref={fileRef}
+            type="file"
+            accept={IMAGE_TYPES.join(",")}
+            multiple
+            hidden
+            onChange={(e) => {
+              addImages([...(e.currentTarget.files ?? [])]);
+              e.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            className="cc-icon cc-attach"
+            aria-label="Attach images"
+            title="Attach images (or paste / drop them here)"
+            disabled={attachments.length >= MAX_IMAGES}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Icon name="attach" />
+          </button>
           <button
             ref={pickBtnRef}
             type="button"
@@ -1068,7 +1177,7 @@ export function ChatPane({
             className="go cc-send"
             aria-label="Send"
             title="Send (Enter)"
-            disabled={busy || posting || !isReady || !(draftText.trim() || visibleCommentChips.length)}
+            disabled={busy || posting || !isReady || uploading || !(draftText.trim() || visibleCommentChips.length || imageIds.length)}
             onClick={send}
           >
             <Icon name="up" />

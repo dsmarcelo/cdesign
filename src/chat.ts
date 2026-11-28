@@ -1,10 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, ensureDataDir, update } from "./store";
-import { type Capabilities, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnSettings, type TurnStatus } from "./chat-providers";
+import { type Capabilities, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnImage, type TurnSettings, type TurnStatus } from "./chat-providers";
 import { folderGuidance } from "./context";
 import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
+import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
 export type { Conversation };
 
@@ -19,7 +20,7 @@ export class ChatError extends Error {
 }
 
 export type ChatEvent =
-  | { type: "turn.begin"; conversation: { id: string; title: string; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[] }
+  | { type: "turn.begin"; conversation: { id: string; title: string; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
   | ProviderEvent
   | { type: "reset" }
   | { type: "list" } // conversations were created, renamed or deleted: refetch the list
@@ -42,7 +43,7 @@ export function apply(conv: Conversation, ev: ChatEvent) {
   switch (ev.type) {
     case "turn.begin":
       conv.status = "running"; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
-      conv.items.push({ id: ev.itemId, kind: "user", text: ev.text, ...(ev.context?.length ? { context: ev.context } : {}) });
+      conv.items.push({ id: ev.itemId, kind: "user", text: ev.text, ...(ev.context?.length ? { context: ev.context } : {}), ...(ev.images?.length ? { images: ev.images } : {}) });
       break;
     case "turn.started": conv.turnId = ev.turnId; break;
     case "item.started": if (!find(ev.item.id)) conv.items.push({ ...ev.item }); break;
@@ -201,6 +202,12 @@ export class ProjectChat {
   }
   unsubscribe(c: ReadableStreamDefaultController) { this.clients.delete(c); }
 
+  /** Stores one attached image; uploads no saved message references are pruned once they are a day old. */
+  upload(bytes: Uint8Array) {
+    const keep = new Set([...this.convs.values()].flatMap((c) => c.items.flatMap((i) => i.images ?? [])));
+    return saveImage(this.root, bytes, keep);
+  }
+
   private conversation(id: unknown): Conversation {
     const c = typeof id === "string" ? this.convs.get(id) : undefined;
     if (!c) throw new ChatError(404, "That conversation no longer exists");
@@ -223,6 +230,8 @@ export class ProjectChat {
     // a command the agent runs itself (`/compact`) is sent exactly as typed: no design context, and the comments stay undelivered
     const local = !!provider.isLocal?.(text);
     const context = local ? [] : resolveContext(this.root, b.context);
+    const images = resolveImages(this.root, b.images);
+    if (local && images.length) throw new ChatError(400, "Images cannot be sent with a command the agent runs itself");
     if (this.active) {
       const at = this.activeId ? this.convs.get(this.activeId) : undefined;
       throw new ChatError(409, `The agent is already working in this project${at ? `, in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: this.activeId });
@@ -249,10 +258,10 @@ export class ProjectChat {
     // the agent now has these comments in its prompt: they leave the undelivered pool (resolve still marks them done)
     const ids = new Set(context.flatMap((r) => (r.kind === "comment" ? [r.id] : [])));
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
-    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}) });
+    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) });
     if (created) this.emit({ type: "list" }, null);
     const prompt = withContext(text, context);
-    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}`);
+    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}`, images.map(({ path, mime }) => ({ path, mime })));
     return { conversationId: conv.id };
   }
 
@@ -322,6 +331,9 @@ export class ProjectChat {
     this.convs.delete(conv.id);
     this.dirty.delete(conv.id);
     try { removeConversation(this.root, conv.id); } catch { /* already gone */ }
+    // the same upload may be named by another chat too: only images no remaining chat shows are deleted
+    const still = new Set([...this.convs.values()].flatMap((c) => c.items.flatMap((i) => i.images ?? [])));
+    removeImages(this.root, conv.items.flatMap((i) => i.images ?? []).filter((id) => !still.has(id)));
     this.emit({ type: "list" }, null);
   }
 
@@ -336,7 +348,7 @@ export class ProjectChat {
     if (!this.session.respond(b.approvalId, b.decision === "allow")) throw new ChatError(409, "That approval request is no longer pending");
   }
 
-  private async run(conv: Conversation, text: string) {
+  private async run(conv: Conversation, text: string, images: TurnImage[]) {
     const provider = PROVIDERS[conv.provider];
     const fullAccess = conv.fullAccess;
     const want: TurnSettings = { ...(conv.model ? { model: conv.model } : {}), ...(conv.effort ? { effort: conv.effort } : {}) };
@@ -371,7 +383,7 @@ export class ProjectChat {
       }
       gen = this.gen;
       this.session!.settings = want;
-      await this.session!.send(text, fullAccess, want);
+      await this.session!.send(text, fullAccess, want, images);
       if (this.stopping) await this.session!.interrupt().catch(() => {});
     } catch (e) {
       if (gen >= 0 && gen !== this.gen) return; // canceled or replaced meanwhile: must not fail a newer turn

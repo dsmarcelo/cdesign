@@ -554,3 +554,48 @@ test("a local command leaves attached comments undelivered", async () => {
   await idle(c);
   expect(await status()).toBe("sent");
 }, 30000);
+
+test("images: uploads are checked by their bytes, stored under the project state and reach both agents with the message", async () => {
+  const cx = logFile("fake-codex"), cl = logFile("fake-claude");
+  const c = await boot({ FAKE_CODEX_LOG: cx, FAKE_CLAUDE_LOG: cl });
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const up = (body: Uint8Array) => fetch(c.url("chat/image"), { method: "POST", headers: { "content-type": "image/png" }, body: Buffer.from(body) });
+
+  // the content-type header is not trusted: bytes that are not an image are refused
+  expect((await up(new TextEncoder().encode("<svg onload=alert(1)>"))).status).toBe(415);
+  const r = await up(png);
+  expect(r.status).toBe(201);
+  const { id } = await r.json() as { id: string };
+  expect(id).toMatch(/^[a-z0-9]{16}\.png$/);
+  const file = join(c.root, ".cdesign/chat-images", id);
+  expect(existsSync(file)).toBe(true);
+  const got = await fetch(c.url(`chat/image/${id}`));
+  expect(got.headers.get("content-type")).toBe("image/png");
+  expect(new Uint8Array(await got.arrayBuffer())).toEqual(png);
+  expect((await fetch(c.url("chat/image/..%2F..%2Fdesign%2Fcdesign.json"))).status).toBe(404);
+
+  // unknown ids and images on a local command are refused with the reason
+  expect((await c.post("chat/send", { text: "look", provider: "codex", images: ["aaaaaaaaaaaaaaaa.png"] })).status).toBe(400);
+  expect((await c.post("chat/send", { text: "/compact", provider: "claude", images: [id] })).status).toBe(400);
+
+  // Codex gets the stored file as a localImage input next to the text
+  expect((await c.post("chat/send", { text: "match this", provider: "codex", images: [id] })).status).toBe(202);
+  const s = await idle(c);
+  expect(texts(s, "user")[0].images).toEqual([id]);
+  const turn = jsonl(cx).find((l) => l.method === "turn/start");
+  expect(turn.params.input[0]).toMatchObject({ type: "text" });
+  expect(turn.params.input[1]).toEqual({ type: "localImage", path: file });
+
+  // Claude gets it as a base64 image block
+  expect((await c.post("chat/send", { text: "and this", provider: "claude", images: [id] })).status).toBe(202);
+  const s2 = await idle(c);
+  const content = jsonl(cl).filter((l) => l.type === "user").at(-1).message.content;
+  expect(content[0]).toMatchObject({ type: "text" });
+  expect(content[1]).toEqual({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(png).toString("base64") } });
+
+  // deleting a chat removes its images, but not one another chat still shows
+  await c.post("chat/delete", { conversationId: s2.conversation.id });
+  expect(existsSync(file)).toBe(true);
+  await c.post("chat/delete", { conversationId: s.conversation.id });
+  expect(existsSync(file)).toBe(false);
+}, 30000);

@@ -5,7 +5,7 @@
  *           --permission-prompt-tool stdio --permission-mode default --allow-dangerously-skip-permissions [--resume <id>]
  *           (without `--permission-prompt-tool stdio` the CLI never asks: it denies anything needing approval on its own)
  *   in      {type:"control_request",request_id,request:{subtype:"initialize"}}                 -> {type:"control_response",response:{subtype:"success",request_id}}
- *           {type:"user",message:{role:"user",content:"<text>"}}                               starts a turn
+ *           {type:"user",message:{role:"user",content:"<text>"|[{type:"text"},{type:"image",source:{type:"base64",media_type,data}}]}}  starts a turn
  *           {type:"control_request",request:{subtype:"interrupt"}}                             -> control_response success; pending permissions are withdrawn, turn ends with result/error_during_execution
  *           {type:"control_request",request:{subtype:"set_permission_mode",mode}}              -> success, or error (e.g. bypass not allowed by managed settings)
  *           {type:"control_response",response:{subtype:"success",request_id,response:{behavior:"allow",updatedInput}|{behavior:"deny",message}}}  answers can_use_tool
@@ -14,7 +14,8 @@
  *           {type:"control_request",request_id,request:{subtype:"can_use_tool",tool_name,input,description,blocked_path}}; {type:"control_cancel_request",request_id};
  *           {type:"result",subtype:"success"|"error_during_execution"|...,is_error,result}
  */
-import { MAX_LINE, atLeast, probe, rec, str, type Capabilities, type Item, type ItemKind, type Provider, type ProviderSession, type SlashCommand, type StartOptions, type TurnSettings } from "./chat-providers";
+import { readFileSync } from "node:fs";
+import { MAX_LINE, atLeast, probe, rec, str, type Capabilities, type Item, type ItemKind, type Provider, type ProviderSession, type SlashCommand, type StartOptions, type TurnImage, type TurnSettings } from "./chat-providers";
 
 const CLAUDE_MIN = "2.1.326";
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -249,7 +250,7 @@ class ClaudeSession implements ProviderSession {
     this.o.onEvent({ type: "approval.resolved", id, outcome: allow ? "allowed" : "denied" });
     return true;
   }
-  async send(text: string, fullAccess: boolean, _settings: TurnSettings) {
+  async send(text: string, fullAccess: boolean, _settings: TurnSettings, images: TurnImage[] = []) {
     const want = fullAccess ? "bypassPermissions" : "default";
     if (want !== this.mode) {
       try { await this.control({ subtype: "set_permission_mode", mode: want }, 10000); }
@@ -258,7 +259,11 @@ class ClaudeSession implements ProviderSession {
     }
     this.turn = "t" + this.next++;
     this.stopping = false;
-    this.write({ type: "user", message: { role: "user", content: text } });
+    // images go as Messages API content blocks; a text-only turn keeps the plain string the CLI also accepts for local commands
+    const content = images.length
+      ? [{ type: "text", text }, ...images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mime, data: readFileSync(i.path).toString("base64") } }))]
+      : text;
+    this.write({ type: "user", message: { role: "user", content } });
     this.o.onEvent({ type: "turn.started", turnId: this.turn });
   }
   async interrupt() {
