@@ -64,6 +64,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       // A viewport-dependent page with a bottom CTA, as in a phone checkout flow.
       const phonePage = (name: string) => `<style>body{margin:0}</style><main style="height:100vh;display:flex;flex-direction:column"><h1>${name}</h1><button id="cta" style="margin-top:auto;height:56px">Continue</button></main>`;
       for (const name of ["Cart", "Payment", "Edit"]) put(`design/pages/${name}.html`, phonePage(name));
+      put("design/flows/other.json", JSON.stringify({title: "Other", frames: [{id: "cart", page: "design/pages/Cart.html", x: 0, y: 0, w: 402, h: 874}]}));
       put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
       const saleFile = readFileSync(join(root, "design/flows/sale.json"), "utf8");
       await cmd("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
@@ -72,6 +73,14 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       const key = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({key, code, shiftKey, cancelable: true})}))`);
       const scale = async () => Number(await ev(`document.querySelector('.cv-canvas').style.transform.match(/scale\\(([^)]+)\\)/)?.[1]`));
       const camera = () => ev("document.querySelector('.cv-position').style.translate");
+      const onScreen = (id: string) => ev(`(() => {
+        const r = document.querySelector('[data-frame="${id}"] .frame-body').getBoundingClientRect(), v = document.querySelector('.cv-viewport').getBoundingClientRect();
+        return r.left >= v.left - 1 && r.right <= v.right + 1 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
+      })()`);
+      // A fresh narrow viewport starts on the first frame, not the whole tab.
+      expect(await onScreen("cart")).toBe(true);
+      expect(await onScreen("payment")).toBe(false);
+      expect(await scale()).toBeGreaterThan(0.5);
       const card = (id: string) => ev(`(() => {
         const f = document.querySelector('[data-frame="${id}"] iframe'), doc = f.contentDocument, cta = doc?.querySelector("#cta");
         if (!cta) return null;
@@ -152,6 +161,50 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await touch("touchEnd", []);
       expect(await camera()).not.toBe(before);
       await key("d", "KeyD");
+      // Every camera control fits on the toolbar without scrolling, clear of the browser chrome, at 390 and 320px.
+      const click = (selector: string) => ev(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      for (const width of [390, 320]) {
+        await cmd("Emulation.setDeviceMetricsOverride", {width, height: 700, deviceScaleFactor: 2, mobile: true});
+        await until(() => ev(`innerWidth === ${width}`));
+        expect(await ev(`(() => {
+          const t = document.querySelector('.cv-toolbar'), r = t.getBoundingClientRect();
+          const shown = [...t.querySelectorAll('button')].filter(b => b.offsetWidth).map(b => b.getAttribute('aria-label'));
+          return {fits: t.scrollWidth <= t.clientWidth && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, shown};
+        })()`)).toEqual({fits: true, shown: ["Select", "Hand", "Comment", "Zoom to 100%", "Fit all", "More canvas actions"]});
+        // A later frame is reached and fitted by name from the menu; Fit all returns to the overview.
+        await click('.cv-toolbar [aria-label="More canvas actions"]');
+        await until(() => ev(`document.querySelector('.cv-toolbar [aria-label="More canvas actions"]').getAttribute("aria-expanded") === "true"`));
+        expect(await ev(`(() => { const r = document.querySelector('.cv-more').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0; })()`)).toBe(true);
+        expect(await ev(`[...document.querySelectorAll('.cv-more [data-goto]')].map(b => b.textContent)`)).toEqual(["Cart", "Payment", "Edit"]);
+        await click('.cv-more [data-goto="edit"]');
+        await until(() => onScreen("edit"));
+        expect(await onScreen("cart")).toBe(false);
+        expect(await ev(`!!document.querySelector('.cv-more')`)).toBe(false);
+        await click('.cv-toolbar [aria-label="Fit all"]');
+        await until(async () => (await onScreen("cart")) && (await onScreen("payment")) && (await onScreen("edit")));
+        // The menu also holds the zoom steps, frame size and Add page.
+        await click('.cv-toolbar [aria-label="More canvas actions"]');
+        const z = await scale();
+        await click('.cv-more [aria-label="Zoom in"]');
+        expect(await scale()).toBeGreaterThan(z);
+        expect(await ev(`!!document.querySelector('.cv-more .cv-size') && !!document.querySelector('.cv-more .add')`)).toBe(true);
+        await key("Escape", "Escape");
+        await until(() => ev(`!document.querySelector('.cv-more')`));
+      }
+      // The saved pan and zoom come back on reload and on a tab switch.
+      await touch("touchStart", [{x: cx - 30, y: cy - 200, id: 8}, {x: cx + 30, y: cy - 200, id: 9}]);
+      await touch("touchMove", [{x: cx - 60, y: cy - 190, id: 8}, {x: cx + 60, y: cy - 190, id: 9}]);
+      await touch("touchEnd", []);
+      const saved = [await camera(), await scale()];
+      await ev("window.beforeReload = true");
+      await cmd("Page.reload");
+      await until(() => ev(`!window.beforeReload && !!document.querySelector('#map .frame iframe')`));
+      expect([await camera(), await scale()]).toEqual(saved);
+      await ev(`[...document.querySelectorAll(".tabs .tab")].find(t => t.textContent === "Other").click()`);
+      await until(() => ev(`location.hash === "#flow:other"`));
+      await ev(`[...document.querySelectorAll(".tabs .tab")].find(t => t.textContent === "Sale").click()`);
+      await until(() => ev(`location.hash === "#flow:sale" && !!document.querySelector('[data-frame="edit"]')`));
+      expect([await camera(), await scale()]).toEqual(saved);
       // Camera moves never edit the flow.
       expect(readFileSync(join(root, "design/flows/sale.json"), "utf8")).toBe(saleFile);
       return;

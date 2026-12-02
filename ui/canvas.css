@@ -82,9 +82,17 @@ body.drag .cv-hover{display:none}
 @media (hover:hover){.cv-toolbar button:not(.on):hover{background:#1f1f1f;color:#fafafa}}
 .cv-toolbar .pct{min-width:52px;font-variant-numeric:tabular-nums}
 .cv-toolbar .sep{flex:none;width:1px;height:20px;margin:0 4px;background:#2e2e2e}
-.cv-toolbar .cv-size{height:32px;max-width:200px;border:0;border-radius:8px;background:none;font-size:12px;padding:0 6px}
+.cv-toolbar .cv-size,.cv-more .cv-size{height:32px;max-width:200px;border:0;border-radius:8px;background:none;font-size:12px;padding:0 6px}
 @media (hover:hover){.cv-toolbar .cv-size:not(:disabled):hover{background:#1f1f1f}}
 .cv-add{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:6px;width:min(360px,calc(100% - 24px));max-height:min(420px,60%);padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-more{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:2px;width:min(320px,calc(100% - 24px));max-height:min(420px,60%);overflow:auto;padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-more small{padding:2px 8px 4px;color:var(--mut)}
+.cv-more button{display:flex;align-items:center;gap:6px;flex:none;min-width:40px;min-height:40px;padding:0 10px;border:0;border-radius:8px;background:none;color:#d4d4d4;font-size:13px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-more button svg{width:16px;height:16px;flex:none}
+@media (hover:hover){.cv-more button:hover{background:#1f1f1f;color:#fafafa}}
+.cv-more-row{display:flex;align-items:center;gap:2px;margin-top:6px;padding-top:8px;border-top:1px solid #2e2e2e}
+.cv-more-row .cv-size{flex:1 1 auto;min-width:0;height:40px}
+.cv-more .narrow{display:none}
 .cv-add input{width:100%;padding:8px;border:1px solid #333;border-radius:8px;background:#000;color:inherit;font:inherit}
 .cv-add-list{overflow:auto;min-height:0}
 .cv-add small{display:block;padding:8px;color:var(--mut)}
@@ -118,6 +126,18 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   .cv-toolbar{bottom:calc(12px + env(safe-area-inset-bottom))}
   .cv-toolbar .add span{display:none}
   .cv-toolbar button{min-width:40px;height:40px}
+  .cv-toolbar .wide{display:none}
+  .cv-toolbar .sep{margin:0 2px}
+  .cv-more{bottom:calc(64px + env(safe-area-inset-bottom))}
+  .cv-more .narrow{display:flex}
   .page-bar #w,.page-bar #devs{display:none}
 }
-@media (pointer:coarse){.board-comment textarea,.cv-add input{font-size:16px}}
+@media (pointer:coarse){.board-comment textarea,.cv-more{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:2px;width:min(320px,calc(100% - 24px));max-height:min(420px,60%);overflow:auto;padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-more small{padding:2px 8px 4px;color:var(--mut)}
+.cv-more button{display:flex;align-items:center;gap:6px;flex:none;min-width:40px;min-height:40px;padding:0 10px;border:0;border-radius:8px;background:none;color:#d4d4d4;font-size:13px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-more button svg{width:16px;height:16px;flex:none}
+@media (hover:hover){.cv-more button:hover{background:#1f1f1f;color:#fafafa}}
+.cv-more-row{display:flex;align-items:center;gap:2px;margin-top:6px;padding-top:8px;border-top:1px solid #2e2e2e}
+.cv-more-row .cv-size{flex:1 1 auto;min-width:0;height:40px}
+.cv-more .narrow{display:none}
+.cv-add input{font-size:16px}}

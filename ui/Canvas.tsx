@@ -199,6 +199,7 @@ export function Canvas({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<BoardElement | null>(null);
   const [adding, setAdding] = useState(false);
+  const [more, setMore] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
@@ -304,6 +305,9 @@ export function Canvas({
     fit([f]);
   };
 
+  /** Phones start on the first frame (the whole tab is too small to read there); wider screens fit every frame. */
+  const fitInitial = () => fit(matchMedia("(max-width: 700px)").matches ? framesRef.current.slice(0, 1) : undefined, false);
+
   // Restore the tab's camera, or fit its frames the first time it opens.
   useLayoutEffect(() => {
     if (!visible) return;
@@ -317,13 +321,13 @@ export function Canvas({
       panTo(saved.x, saved.y, false);
       return;
     }
-    fit(undefined, false);
+    fitInitial();
     const viewport = viewportRef.current;
     if (!viewport) return;
     let raf = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => { if (!lsGet(cameraKey)) fit(undefined, false); });
+      raf = requestAnimationFrame(() => { if (!lsGet(cameraKey)) fitInitial(); });
     });
     observer.observe(viewport);
     return () => {
@@ -336,6 +340,7 @@ export function Canvas({
     setSelected(null);
     setRenaming(null);
     setAdding(false);
+    setMore(false);
     pointers.current.clear();
     pinch.current = null;
     viewportRef.current?.classList.remove("panning");
@@ -412,6 +417,7 @@ export function Canvas({
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setMore(false);
     const touch = e.pointerType === "touch";
     const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add");
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
@@ -637,8 +643,9 @@ export function Canvas({
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add")))) return;
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      if (!modified && key === "escape" && (selected || picked || comment || adding)) {
-        if (adding) setAdding(false);
+      if (!modified && key === "escape" && (selected || picked || comment || adding || more)) {
+        if (more) setMore(false);
+        else if (adding) setAdding(false);
         else if (comment) closeComment();
         else {
           setSelected(null);
@@ -774,6 +781,27 @@ export function Canvas({
   const sizes = new Set(frames.map((f) => `${f.w}x${f.h}`));
   const shared = sizes.size === 1 ? [...sizes][0] : null;
   const preset = shared ? Object.keys(FRAME_PRESETS).find((k) => FRAME_PRESETS[k].join("x") === shared) ?? "custom" : frames.length ? "mixed" : "";
+
+  const sizeSelect = (cls: string) => (
+    <select
+      className={`cv-size ${cls}`}
+      aria-label="Frame size"
+      title="Frame size: applies to every frame in this tab"
+      value={preset}
+      disabled={!frames.length}
+      onChange={(e) => {
+        const p = FRAME_PRESETS[e.target.value];
+        if (p) applySize(p);
+      }}
+    >
+      {preset === "mixed" && <option value="mixed">Mixed sizes</option>}
+      {preset === "custom" && <option value="custom">{shared!.replace("x", " × ")}</option>}
+      {preset === "" && <option value="">Size</option>}
+      {Object.entries(FRAME_PRESETS).map(([k, [w, h]]) => (
+        <option key={k} value={k}>{k} · {w}×{h}</option>
+      ))}
+    </select>
+  );
 
   return (
     <div id="map" className={`cv ${interact ? "preview" : "design"}`} aria-label="Canvas" hidden={!visible}>
@@ -916,43 +944,54 @@ export function Canvas({
               <button type="button" className={!hand && mode === "comment" ? "on" : undefined} aria-pressed={!hand && mode === "comment"} title="Comment (C)" aria-label="Comment" onClick={() => { onInteract(false); chooseTool("comment"); }}>
                 <Icon d="M14 3H2v8h3v3l4-3h5z" />
               </button>
+              <span className="sep wide" />
+              {sizeSelect("wide")}
               <span className="sep" />
-              <select
-                className="cv-size"
-                aria-label="Frame size"
-                title="Frame size: applies to every frame in this tab"
-                value={preset}
-                disabled={!frames.length}
-                onChange={(e) => {
-                  const p = FRAME_PRESETS[e.target.value];
-                  if (p) applySize(p);
-                }}
-              >
-                {preset === "mixed" && <option value="mixed">Mixed sizes</option>}
-                {preset === "custom" && <option value="custom">{shared!.replace("x", " × ")}</option>}
-                {preset === "" && <option value="">Size</option>}
-                {Object.entries(FRAME_PRESETS).map(([k, [w, h]]) => (
-                  <option key={k} value={k}>{k} · {w}×{h}</option>
-                ))}
-              </select>
-              <span className="sep" />
-              <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => stepZoom(-1)}>
+              <button type="button" className="wide" aria-label="Zoom out" title="Zoom out (−)" onClick={() => stepZoom(-1)}>
                 <Icon d="M3.5 8h9" />
               </button>
               <button type="button" className="pct" aria-label="Zoom to 100%" title="Zoom to 100% (0)" onClick={() => setZoomAt(1)}>
                 {zoomPct}%
               </button>
-              <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => stepZoom(1)}>
+              <button type="button" className="wide" aria-label="Zoom in" title="Zoom in (+)" onClick={() => stepZoom(1)}>
                 <Icon d="M3.5 8h9M8 3.5v9" />
               </button>
-              <button type="button" aria-label="Fit to window" title="Zoom to fit (Shift+1)" onClick={() => fit()}>
+              <button type="button" aria-label="Fit all" title="Fit all frames (Shift+1)" onClick={() => fit()}>
                 <Icon d="M2.5 6V2.5H6m4 0h3.5V6m0 4v3.5H10m-4 0H2.5V10" />
               </button>
               <span className="sep" />
-              <button type="button" className={`add${adding ? " on" : ""}`} aria-expanded={adding} title="Add a page to this tab" onClick={() => setAdding((a) => !a)}>
+              <button type="button" className={`add wide${adding ? " on" : ""}`} aria-expanded={adding} title="Add a page to this tab" onClick={() => { setMore(false); setAdding((a) => !a); }}>
                 <Icon d="M8 3v10M3 8h10" />
                 <span>Add page</span>
               </button>
+              <button type="button" className={more ? "on" : undefined} aria-label="More canvas actions" aria-expanded={more} aria-controls="cv-more" title="Go to a frame and more" onClick={() => { setAdding(false); setMore((m) => !m); }}>
+                <Icon d="M3.5 8h.01M8 8h.01M12.5 8h.01" />
+              </button>
+            </div>
+          )}
+
+          {more && flow && (
+            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions">
+              {frames.length > 0 && <small>Go to frame</small>}
+              {frames.map((f) => (
+                <button type="button" key={f.id} data-goto={f.id} title={f.page} onClick={() => { setMore(false); focusFrame(f.id); }}>
+                  {frameTitle(f)}
+                </button>
+              ))}
+              {/* On a phone the toolbar keeps only the essentials; the rest of its actions live here. */}
+              <div className="cv-more-row narrow">
+                <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => stepZoom(-1)}>
+                  <Icon d="M3.5 8h9" />
+                </button>
+                <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => stepZoom(1)}>
+                  <Icon d="M3.5 8h9M8 3.5v9" />
+                </button>
+                {sizeSelect("")}
+                <button type="button" className="add" title="Add a page to this tab" onClick={() => { setMore(false); setAdding(true); }}>
+                  <Icon d="M8 3v10M3 8h10" />
+                  <span>Add page</span>
+                </button>
+              </div>
             </div>
           )}
 
