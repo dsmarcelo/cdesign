@@ -1,6 +1,6 @@
 import { legalPlacement } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
-import { showProposal, type ReviewFocus } from "./Review";
+import { reviewAPI, showProposal, type ReviewFocus } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -46,6 +46,8 @@ export const frameTitle = (f: FlowFrame) => {
   return state ? `${name} · ${state}` : name;
 };
 
+/** Takes and duplicates live in their own variant folder; removing one deletes that folder. */
+const isTake = (f: FlowFrame) => f.page.startsWith("design/prototype/variants/");
 const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || "frame";
 const uniqueId = (frames: FlowFrame[], base: string) => {
   let id = slug(base), n = 2;
@@ -620,8 +622,17 @@ export function Canvas({
   const removeFrame = (id: string) => {
     const list = framesRef.current;
     const next = list.filter((f) => f.id !== id);
-    setFrames(next);
-    save(next, list);
+    const take = list.find((f) => f.id === id);
+    if (take && isTake(take) && flowId) {
+      // A rejected take also loses its copied sources, so the server removes the frame and the files together.
+      reviewAPI(`/${flowId}/discard`, { frameId: id }).then(() => {
+        setFrames(framesRef.current.filter((f) => f.id !== id));
+        onToast?.(`Discarded ${frameTitle(take)}.`);
+      }).catch((e: Error) => onToast?.(e.message));
+    } else {
+      setFrames(next);
+      save(next, list);
+    }
     onPicks(picks.filter((p) => p.frameId !== id));
   };
 
@@ -967,9 +978,15 @@ export function Canvas({
                           <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
                             <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
                           </button>
-                          <button type="button" title="Remove from this tab (Delete)" aria-label="Remove frame" onClick={() => removeFrame(f.id)}>
-                            <Icon d="M4 4l8 8M12 4l-8 8" />
-                          </button>
+                          {isTake(f) ? (
+                            <button type="button" title="Discard this take and delete its files (Delete)" aria-label={`Discard ${frameTitle(f)}`} onClick={() => removeFrame(f.id)}>
+                              <Icon d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5M7 7v3.5M9 7v3.5" />
+                            </button>
+                          ) : (
+                            <button type="button" title="Remove from this tab (Delete)" aria-label="Remove frame" onClick={() => removeFrame(f.id)}>
+                              <Icon d="M4 4l8 8M12 4l-8 8" />
+                            </button>
+                          )}
                         </span>
                       </div>
                       <div

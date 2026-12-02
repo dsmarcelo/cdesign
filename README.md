@@ -92,7 +92,7 @@ Open **Chat** in the corner of a flow. **Review this flow** captures each frame 
 
 Use **Previous** and **Next** to move through findings and focus each referenced element or frame. Hold O or **Hold to see original** to compare a supported style proposal. Enter accepts a finding and D dismisses it. Feedback queues a revision for that finding while you continue navigating. **Apply to prototype** writes accepted style changes after checking the reviewed sources. Shared source changes require confirmation. **Copy implementation prompt** includes accepted decisions and identifies which have been applied.
 
-When you pick frames or elements, Chat offers actions for the selection and recent changes. **Duplicate and improve** and **5 takes** copy editable entries into `design/prototype/variants/` and stage their proposed changes in a review. **Make this change in other frames** shows compatible call sites for confirmation. Frames and variants remain freely positioned. If a drag or resize would cause an overlap, it stops at the last legal placement.
+When you pick frames or elements, Chat offers actions for the selection and recent changes. **Duplicate and improve** copies the entry into `design/prototype/variants/` and stages proposed changes in a review. **5 takes** makes five copies, each with its own direction (Compact, Editorial, Visual, Structured, Bold), and starts a Chat turn in which the agent redesigns each copy inside its own folder. A take or duplicate frame has a **Discard** button (or press Delete) that removes the frame and deletes its variant folder. **Make this change in other frames** shows compatible call sites for confirmation. Frames and variants remain freely positioned. If a drag or resize would cause an overlap, it stops at the last legal placement.
 
 Review uses the installed agent selected in Chat and shares its project turn limit. Chromium captures can read same-origin project resources such as images, styles, fonts, scripts, and fixtures. Apply requires a fresh review when the captured inputs change. The viewer reports resources it cannot verify, such as bundles that read outside the project and the installed cdesign runtime, and keeps the review available during the same daemon run.
 
@@ -273,6 +273,8 @@ Components are plain HTML fragments under `components/` or `features/`, resolved
 - `cdesign skills get cdesign-review`: review alignment, responsive behavior, accessibility and preview coverage.
 
 These teach workflows, not an app-specific visual style. Nothing is installed per project.
+
+**Skills in every chat.** The cdesign checkout is also a Claude Code plugin (`.claude-plugin/plugin.json`), and every folder under `skills/` is loaded in every cdesign Chat, in any project, alongside the user's own skills and the project's skills. Claude gets `--plugin-dir <cdesign>`, so the skills appear as `cdesign:<name>` under `/`; Codex gets the folder through `skills/extraRoots/set` (older Codex versions without that call keep only the user's and the project's skills). To ship another skill, add `skills/<name>/SKILL.md` with `name` and `description` frontmatter. Review turns load no skills. Nothing is written to `~/.claude`, `~/.codex` or the project. A packaged app whose files are not on disk as-is (for example inside an Electron `app.asar`) sets `CDESIGN_RESOURCES` to an absolute folder holding unpacked `skills/` and `.claude-plugin/`; `cdesign skills` and Chat then read from there.
 
 ## Chat with a local agent
 

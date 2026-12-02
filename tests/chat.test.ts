@@ -7,6 +7,7 @@ import { projectId } from "../src/store";
 const cli = join(import.meta.dir, "../src/cli.ts");
 const fixture = join(import.meta.dir, "fixtures/fake-codex.ts");
 const claudeFixture = join(import.meta.dir, "fixtures/fake-claude.ts");
+const cdesignRoot = join(import.meta.dir, "..");
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
@@ -90,6 +91,8 @@ test("send streams a turn: message deltas, tool activity, exact project root, fu
   expect(lines[0].cwd).toBe(realpath(c.root));
   const start = lines.find((l) => l.method === "thread/start");
   expect(start.params).toMatchObject({ cwd: c.root, approvalPolicy: "never", sandbox: "danger-full-access" });
+  // cdesign's own skills are added to every chat, on top of the user's and the project's
+  expect(lines.find((l) => l.method === "skills/extraRoots/set").params).toEqual({ extraRoots: [join(cdesignRoot, "skills")] });
   expect(lines.find((l) => l.method === "turn/start").params.input[0].text).toStartWith("hello there\n\n");
 });
 const realpath = (p: string) => require("node:fs").realpathSync(p);
@@ -288,11 +291,26 @@ test("Claude streams a turn through the installed CLI, keeps context in one sess
   const argv = lines[0].argv as string[];
   expect(argv).toEqual(expect.arrayContaining(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool", "stdio"]));
   expect(argv).not.toContain("--dangerously-skip-permissions");
+  expect(argv.slice(argv.indexOf("--plugin-dir"), argv.indexOf("--plugin-dir") + 2)).toEqual(["--plugin-dir", cdesignRoot]);
   expect(lines[0].cwd).toBe(realpath(c.root));
   expect(lines.filter((l) => l.argv)).toHaveLength(1); // one process served both turns
   const order = lines.map((l) => l.request?.subtype ?? l.type);
   expect(order.slice(1, 4)).toEqual(["initialize", "set_permission_mode", "user"]);
   expect(lines.find((l) => l.request?.subtype === "set_permission_mode").request.mode).toBe("bypassPermissions");
+}, 30000);
+
+test("CDESIGN_RESOURCES moves the shipped skills for both agents (a packaged app keeps them outside its archive)", async () => {
+  const resources = mkdtempSync(join(tmpdir(), "cdesign-resources-"));
+  cleanups.push(() => rmSync(resources, { recursive: true, force: true }));
+  const cl = logFile("fake-claude"), cx = logFile("fake-codex");
+  const c = await boot({ FAKE_CLAUDE_LOG: cl, FAKE_CODEX_LOG: cx, CDESIGN_RESOURCES: resources });
+  expect((await c.post("chat/send", { text: "hello", provider: "claude" })).status).toBe(202);
+  await idle(c);
+  expect((await c.post("chat/send", { text: "hello", provider: "codex" })).status).toBe(202);
+  await idle(c);
+  const argv = jsonl(cl).find((l) => l.argv).argv as string[];
+  expect(argv[argv.indexOf("--plugin-dir") + 1]).toBe(resources);
+  expect(jsonl(cx).find((l) => l.method === "skills/extraRoots/set").params).toEqual({ extraRoots: [join(resources, "skills")] });
 }, 30000);
 
 test("choosing another provider starts a new conversation and never reuses the other provider's session", async () => {

@@ -15,6 +15,7 @@
  *           {type:"result",subtype:"success"|"error_during_execution"|...,is_error,result}
  */
 import { readFileSync } from "node:fs";
+import { resourcesDir } from "./store";
 import { MAX_LINE, atLeast, probe, rec, str, type Capabilities, type Item, type ItemKind, type Provider, type ProviderSession, type SlashCommand, type StartOptions, type TurnImage, type TurnSettings } from "./chat-providers";
 
 const CLAUDE_MIN = "2.1.326";
@@ -64,7 +65,7 @@ class ClaudeSession implements ProviderSession {
       "--permission-prompt-tool", "stdio", "--permission-mode", "default"];
     if (o.reviewOnly) args.push("--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
       "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--no-session-persistence");
-    else args.push("--allow-dangerously-skip-permissions");
+    else args.push("--allow-dangerously-skip-permissions", "--plugin-dir", resourcesDir()); // shipped skills, as plugin `cdesign`
     if (o.model) args.push("--model", o.model);
     if (o.effort) args.push("--effort", o.effort);
     if (o.resume) args.push("--resume", o.resume);
@@ -296,7 +297,7 @@ export function parseClaudeHelp(help: string): { aliases: string[]; efforts: str
 async function listCommands(root: string): Promise<SlashCommand[]> {
   const bin = Bun.which("claude");
   if (!bin) return [];
-  const proc = Bun.spawn([bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "default"], { cwd: root, stdin: "pipe", stdout: "pipe", stderr: "ignore" }); // project skills live under the project
+  const proc = Bun.spawn([bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "default", "--plugin-dir", resourcesDir()], { cwd: root, stdin: "pipe", stdout: "pipe", stderr: "ignore" }); // project skills live under the project
   const stdin = proc.stdin as { write(s: string): unknown; flush?(): unknown };
   stdin.write(JSON.stringify({ type: "control_request", request_id: "cdcmds", request: { subtype: "initialize" } }) + "\n"); stdin.flush?.();
   const timer = setTimeout(() => proc.kill(), 15000);

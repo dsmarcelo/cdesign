@@ -40,7 +40,7 @@ src/
   export.ts     standalone website export;  publish.ts: deploys an export to a Vercel project (needs `vercel link` and an HTTPS publisher origin)
   store.ts      per-project `.cdesign/` state (comments.json, agent.json heartbeat) and `~/.cdesign` daemon/tunnel files
 ui/             viewer front end: index.html (shell), Canvas.tsx/canvas.css (free canvas of draggable page frames, Design/Preview modes), Chat.tsx, overlay.js (injected into previews; selection + comments)
-skills/         bundled agent skills (cdesign, cdesign-system, cdesign-review, cdesign-convert), printed by `cdesign skills get <name>`
+skills/         bundled agent skills (cdesign, cdesign-system, cdesign-review, cdesign-convert), printed by `cdesign skills get <name>`; also loaded into every non-review chat session (Claude `--plugin-dir` on the repo root via `.claude-plugin/plugin.json`, Codex `skills/extraRoots/set`). `resourcesDir()` in `store.ts` locates them; `CDESIGN_RESOURCES` overrides it for packaged apps
 tests/          bun:test suites, one per area
 design/         a sample design project (html mode) used by this repo itself; not application code
 install.sh / install.ps1   curl-pipe installers (Bun + launcher in ~/.local/bin + MCP registration)

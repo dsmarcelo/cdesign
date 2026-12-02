@@ -415,19 +415,21 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
 
     const takes = await api("/main/action", { actionId: "takes", targetId: "html", picks: selection });
     expect(takes.added).toHaveLength(5);
-    const alternatives: ReviewSession = await until(async () => {
-      const current = await api("/" + takes.review.id);
-      if (current.status === "failed") throw new Error(current.error);
-      return current.status === "complete" && current;
-    }, "Five independent HTML variants did not finish");
-    expect(alternatives.findings).toHaveLength(5);
-    const [firstTake, secondTake] = alternatives.findings;
-    const sourceOf = (finding: typeof firstTake) => JSON.parse(finding.elementId!)[0] as string;
-    expect(sourceOf(firstTake)).not.toBe(sourceOf(secondTake));
-    await api("/" + alternatives.id + "/decide", { findingId: firstTake.id, decision: "accepted" });
-    await api("/" + alternatives.id + "/apply", { confirmShared: true, findings: [[firstTake.id, firstTake.revision]] });
-    expect(readFileSync(join(root, sourceOf(firstTake)), "utf8")).toContain("24px");
-    expect(readFileSync(join(root, sourceOf(secondTake)), "utf8")).not.toContain("24px");
+    expect(takes.conversationId).toBeTruthy();
+    const takeFrames: { id: string; page: string; title?: string }[] = JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.filter((f: { id: string }) => takes.added.some((a: { frameId: string }) => a.frameId === f.id));
+    const folders = takeFrames.map((f) => f.page.split("/").slice(0, 4).join("/"));
+    expect(new Set(folders).size).toBe(5);
+    expect(new Set(takeFrames.map((f) => f.title)).size).toBe(5);
+    await until(async () => !(await (await fetch(base + "/__cd/chat")).json()).busy, "Takes turn did not finish");
+    const takesPrompt = readFileSync(log, "utf8");
+    for (const folder of folders) expect(takesPrompt).toContain(folder);
+    await api("/main/discard", { frameId: "html" }, 400);
+    const rejected = takeFrames[0];
+    await api("/main/discard", { frameId: rejected.id });
+    expect(existsSync(join(root, folders[0]))).toBe(false);
+    expect(existsSync(join(root, folders[1]))).toBe(true);
+    expect(JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.some((f: { id: string }) => f.id === rejected.id)).toBe(false);
+    await api("/main/discard", { frameId: rejected.id }, 409);
     expect(readFileSync(join(root, component), "utf8")).toBe(initialComponent);
 
     put("design/flows/broken.json", JSON.stringify({ title: "Broken", frames: [{ ...frames[0], page: "design/missing.html" }] }));

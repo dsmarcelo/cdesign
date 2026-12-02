@@ -10,7 +10,7 @@ import { componentIndex, htmlSourceTags } from "./render";
 const VARIANTS = "design/prototype/variants";
 const slash = (path: string) => path.split(sep).join("/");
 const stamp = (text: string) => createHash("sha256").update(text).digest("hex");
-const variantDir = (file: string) => file.match(/^design\/prototype\/variants\/[a-f0-9-]{36}\//)?.[0];
+export const variantDir = (file: string) => file.match(/^design\/prototype\/variants\/[a-f0-9-]{36}\//)?.[0];
 type Copy = { from: string; fromRevision: string; revision: string; locations: Record<string, string> };
 type Variant = { entry: string; source: string; direction: string; files: Record<string, Copy> };
 type Location = { file: string; cdId: string };
@@ -227,4 +227,11 @@ export function createReviewVariants(root: string, layout: FlowFrame[], sources:
     discard();
     throw e;
   }
+}
+
+/** Removes a take's copied sources once no flow frame shows it any more. */
+export function discardVariant(root: string, folder: string, frames: FlowFrame[]) {
+  if (!variantDir(folder) || frames.some((f) => baseFile(f.page).startsWith(folder)) || !insideProject(root, folder)) return false;
+  rmSync(join(root, folder), { recursive: true, force: true });
+  return true;
 }

@@ -6,6 +6,7 @@
  * `turn/interrupt`, notifications `turn/started`, `turn/completed`, `item/started`, `item/completed`, `item/agentMessage/delta`,
  * `item/commandExecution/outputDelta`, `serverRequest/resolved`, `localImage` turn input, and the server requests `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`.
  */
+import { skillsDir } from "./store";
 
 /** `notice` is a one-line system note in the log (a compaction, a cleared context), never agent speech. */
 export type ItemKind = "user" | "message" | "command" | "file" | "tool" | "notice";
@@ -170,6 +171,8 @@ class CodexSession implements ProviderSession {
   }
   async init() {
     await this.handshake();
+    // cdesign's shipped skills join the user's and project's in every non-review chat. Older Codex versions lack this call; their chats keep the user's and project's skills only.
+    if (!this.o.reviewOnly) await this.call("skills/extraRoots/set", { extraRoots: [skillsDir()] }, 5000).catch(() => {});
     let reviewConfig: Record<string, unknown> | undefined;
     if (this.o.reviewOnly) {
       const current = await this.call("config/read", { cwd: this.o.root, includeLayers: false }, 15000);

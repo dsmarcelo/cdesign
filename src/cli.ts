@@ -15,7 +15,7 @@ import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
 import { listFlows, readFlow, newFlow, flowText, addFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
-import { beat, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
+import { beat, skillsDir, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
 
 const [cmd = "restart-app", ...rest] = process.argv.slice(2);
 const flag = (n: string) => {
@@ -34,7 +34,7 @@ function setupOptions(): SetupOptions {
 
 // ---------- skills (bundled only: they explain how to use cdesign) ----------
 function printSkills(name?: string) {
-  const dir = join(import.meta.dir, "..", "skills");
+  const dir = skillsDir();
   if (name && !readdirSync(dir).includes(name)) throw new Error(`Unknown skill: ${name}`);
   for (const d of readdirSync(dir)) {
     const f = join(dir, d, "SKILL.md");

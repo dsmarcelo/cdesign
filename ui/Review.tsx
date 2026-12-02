@@ -148,6 +148,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       const result = await reviewAPI(`/${flowId}/action`, { ...action, picks, agent, theme, liveStates });
       if (result.added) onNewFrames(result.added);
       if (result.review) openReview(result.review);
+      if (result.conversationId) setNotice("The agent is redesigning each take. Follow it in Chat; discard a take with its trash button.");
       if (result.focus) onFocus({ frameId: result.focus, page: result.focusPage, original: true, turn: Date.now() });
       if (result.matches) { setMatch(result); setSelectedMatches(result.matches.map((_: Compatible, i: number) => i)); }
     } catch (e) { setError((e as Error).message); }
