@@ -132,12 +132,4 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   .cv-more .narrow{display:flex}
   .page-bar #w,.page-bar #devs{display:none}
 }
-@media (pointer:coarse){.board-comment textarea,.cv-more{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:2px;width:min(320px,calc(100% - 24px));max-height:min(420px,60%);overflow:auto;padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
-.cv-more small{padding:2px 8px 4px;color:var(--mut)}
-.cv-more button{display:flex;align-items:center;gap:6px;flex:none;min-width:40px;min-height:40px;padding:0 10px;border:0;border-radius:8px;background:none;color:#d4d4d4;font-size:13px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv-more button svg{width:16px;height:16px;flex:none}
-@media (hover:hover){.cv-more button:hover{background:#1f1f1f;color:#fafafa}}
-.cv-more-row{display:flex;align-items:center;gap:2px;margin-top:6px;padding-top:8px;border-top:1px solid #2e2e2e}
-.cv-more-row .cv-size{flex:1 1 auto;min-width:0;height:40px}
-.cv-more .narrow{display:none}
-.cv-add input{font-size:16px}}
+@media (pointer:coarse){.board-comment textarea,.cv-add input{font-size:16px}}

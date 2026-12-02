@@ -184,6 +184,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
         await until(async () => (await onScreen("cart")) && (await onScreen("payment")) && (await onScreen("edit")));
         // The menu also holds the zoom steps, frame size and Add page.
         await click('.cv-toolbar [aria-label="More canvas actions"]');
+        expect(await ev(`matchMedia("(pointer: coarse)").matches && [...document.querySelectorAll('.cv-more [aria-label^="Zoom"]')].filter(b => b.offsetWidth).length`)).toBe(2);
         const z = await scale();
         await click('.cv-more [aria-label="Zoom in"]');
         expect(await scale()).toBeGreaterThan(z);
