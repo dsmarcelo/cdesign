@@ -274,6 +274,8 @@ Components are plain HTML fragments under `components/` or `features/`, resolved
 
 These teach workflows, not an app-specific visual style. Nothing is installed per project.
 
+**Skills in every chat.** The cdesign checkout is also a Claude Code plugin (`.claude-plugin/plugin.json`), and every folder under `skills/` is loaded in every cdesign Chat, in any project, alongside the user's own skills and the project's skills. Claude gets `--plugin-dir <cdesign>`, so the skills appear as `cdesign:<name>` under `/`; Codex gets the folder through `skills/extraRoots/set` (older Codex versions without that call keep only the user's and the project's skills). To ship another skill, add `skills/<name>/SKILL.md` with `name` and `description` frontmatter. Review turns load no skills. Nothing is written to `~/.claude`, `~/.codex` or the project. A packaged app whose files are not on disk as-is (for example inside an Electron `app.asar`) sets `CDESIGN_RESOURCES` to an absolute folder holding unpacked `skills/` and `.claude-plugin/`; `cdesign skills` and Chat then read from there.
+
 ## Chat with a local agent
 
 On a standalone page the desktop left sidebar has **Chat** (selected first), **Files** and **Comments** tabs; drag its right edge to resize it, and use the header button or **Ctrl+B** to collapse it. In Chat, pick an installed agent, type a message and press Enter: the reply streams in, and **Stop** ends the turn while keeping what the agent already said. The agent runs in the exact project folder, so its edits reach the preview through the usual live reload.

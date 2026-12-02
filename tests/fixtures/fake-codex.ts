@@ -123,6 +123,7 @@ for await (const chunk of process.stdin as any) {
         { id: "fake-secret", model: "fake-secret", displayName: "Hidden", isDefault: false, hidden: true, defaultReasoningEffort: "low", supportedReasoningEfforts: [] },
       ], nextCursor: null } });
     }
+    else if (m.method === "skills/extraRoots/set") send({ id: m.id, result: {} });
     else if (m.method === "config/read") send({ id: m.id, result: { config: { mcp_servers: { fixture: {} } } } });
     else if (m.method === "mcpServerStatus/list") send({ id: m.id, result: { data: [], nextCursor: null } });
     else if (m.method === "thread/start") send({ id: m.id, result: { thread: { id: thr } } });

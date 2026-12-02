@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 export type Comment = {
   id: string;
@@ -64,6 +64,19 @@ export function listening(root: string): boolean {
     return false;
   }
 }
+
+// ---------- shipped resources ----------
+/**
+ * Folder holding `skills/` and `.claude-plugin/`. Agent CLIs read it from disk, so a packaged app (an Electron
+ * `app.asar`) sets CDESIGN_RESOURCES to an unpacked copy; a checkout or curl install uses its own root.
+ */
+export function resourcesDir() {
+  const dir = process.env.CDESIGN_RESOURCES;
+  if (!dir) return join(import.meta.dir, "..");
+  if (!isAbsolute(dir)) throw new Error(`CDESIGN_RESOURCES must be an absolute path, got "${dir}"`);
+  return dir;
+}
+export const skillsDir = () => join(resourcesDir(), "skills");
 
 // ---------- daemon registry (one viewer process for every project) ----------
 export const homeDir = () => process.env.CDESIGN_HOME ?? join(homedir(), ".cdesign");
