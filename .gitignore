@@ -1,2 +1,6 @@
 node_modules
 .cdesign
+dist-electron
+release
+build/app
+build/stage

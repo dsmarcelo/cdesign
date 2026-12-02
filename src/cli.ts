@@ -15,6 +15,7 @@ import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
 import { listFlows, readFlow, newFlow, flowText, addFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
+import { focusDesktop, planOpen, readDesktopInfo } from "./desktop";
 import { beat, skillsDir, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
 
 const [cmd = "restart-app", ...rest] = process.argv.slice(2);
@@ -393,10 +394,10 @@ switch (cmd) {
     console.log(`mode: ${config.mode}; Tailwind CSS: ${config.tailwind ? "enabled" : "disabled"}`);
     if (scaffolded) console.log("(design/ did not exist: scaffolded it. Create the design system next.)");
     try { rmSync(join(dataDir(root), "server.json")); } catch { /* legacy per-project server file */ }
-    if (!quiet && !reg.tabs) {
-      const opener = process.platform === "win32" ? ["cmd", "/c", "start", "", reg.url] : process.platform === "darwin" ? ["open", reg.url] : ["xdg-open", reg.url];
-      try { Bun.spawn(opener, { stdio: ["ignore", "ignore", "ignore"] }).unref(); } catch { /* no browser opener available */ }
-    }
+    const desktop = readDesktopInfo();
+    let route = planOpen({ quiet, tabs: reg.tabs, forceBrowser: rest.includes("--browser") || process.env.CDESIGN_BROWSER === "1", desktop, daemonPort: reg.port });
+    if (route === "desktop" && !(await focusDesktop(desktop!, reg.url))) route = reg.tabs ? "none" : "browser"; // the app went away or refused
+    if (route === "browser") openBrowser(reg.url);
     console.log(`cdesign viewer running: ${reg.url}\nproject: ${root}\n`);
     if (rest.includes("--tunnel")) await tunnel(reg).catch((e) => console.log(`tunnel not started: ${e.message}\n`));
     console.log(startup());
@@ -787,7 +788,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   status                                show daemon PID, port, tunnel URL, and open projects
   logs                                  print the daemon log (~/.cdesign/daemon.log)
   app                                   open the project picker and start the tunnel (used by the desktop launcher)
-  open [dir] [--mode react|html] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--tunnel] [--full]  open the viewer with compact agent directions; --full opts into the old guide/inventories
+  open [dir] [--mode react|html] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--browser] [--tunnel] [--full]  open the viewer (in the desktop app when it runs; --browser or CDESIGN_BROWSER=1 forces the system browser) with compact agent directions; --full opts into the old guide/inventories
   tunnel [dir] | tunnel stop [dir]      share the project (random link, no auth): fixed domain if set, else a random cloudflared quick tunnel
   tunnel set --provider ngrok --domain <name.ngrok-free.dev> | --provider cloudflare --hostname <h> --token <t> [--port n]
                                         use a fixed domain; tunnel show | tunnel unset

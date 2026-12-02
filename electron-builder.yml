@@ -1,0 +1,47 @@
+appId: com.cdesign.desktop
+productName: cdesign
+asar: true
+npmRebuild: false
+
+directories:
+  app: build/app
+  output: release
+  buildResources: build
+
+# runtime/ (cdesign's src, ui, skills, production node_modules), bun/, cli.cjs and icon.png sit unpacked
+# beside app.asar: the bundled bun and agent CLIs read them from disk.
+extraResources:
+  - from: build/stage
+    to: .
+
+publish:
+  - provider: github
+    owner: dsmarcelo
+    repo: cdesign
+    releaseType: release
+
+linux:
+  icon: build/icon.png
+  category: Development
+  synopsis: Local viewer for React and HTML prototypes with comments for coding agents
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: "cdesign-${version}-linux-${arch}.${ext}"
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "cdesign-Setup-${version}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: cdesign
+  perMachine: false

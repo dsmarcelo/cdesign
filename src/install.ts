@@ -2,7 +2,8 @@ import { join } from "node:path";
 
 const NAME = "cdesign";
 const CLI = join(import.meta.dir, "cli.ts");
-const CMD = [process.execPath, CLI, "mcp"];
+// The desktop app registers its stable launcher: the packaged bun/cli.ts paths move with every AppImage mount.
+const CMD = process.env.CDESIGN_LAUNCHER ? [process.env.CDESIGN_LAUNCHER, "mcp"] : [process.execPath, CLI, "mcp"];
 
 const run = (args: string[]) => {
   const p = Bun.spawnSync(args, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
