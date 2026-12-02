@@ -126,8 +126,8 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(consoleErrors.some((e) => /ResizeObserver/i.test(e))).toBe(false);
 
     // Zoom in steps smoothly around content instead of jumping into empty space
-    await ev("document.querySelector('button[aria-label=\"Fit to window\"]').click()");
-    const zoom = () => ev("parseFloat(document.querySelector('.cv-canvas').style.zoom)");
+    await ev("document.querySelector('button[aria-label=\"Fit all\"]').click()");
+    const zoom = () => ev("parseFloat(document.querySelector('.cv-canvas').style.transform.slice(6))");
     const initialZoom = Number(await zoom());
     await ev("document.querySelector('button[aria-label=\"Zoom in\"]').click()");
     const afterOne = Number(await zoom());
@@ -145,7 +145,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("(() => { const r = document.querySelector('.cv-toolbar').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()")).toBe(true);
 
     // Comment tool on an element inside a frame opens .board-comment instead of navigating
-    await ev("document.querySelector('button[aria-label=\"Fit to window\"]').click()");
+    await ev("document.querySelector('button[aria-label=\"Fit all\"]').click()");
     await until(() => ev("!!document.querySelector('.frame[data-frame=home] iframe')?.contentDocument?.querySelector('#cta')"));
     await ev("document.querySelector('.cv-toolbar button[aria-label=Comment]').click()");
     const ctaPos = await ev(`(() => {
