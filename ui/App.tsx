@@ -3,6 +3,7 @@ import { ChatPane } from "./Chat";
 import { placementVersion } from "../src/board-layout";
 import { Review, showProposal, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
+import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
@@ -218,6 +219,7 @@ export function App() {
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [tunnelBusyLabel, setTunnelBusyLabel] = useState("");
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const desktopUpdate = useDesktopUpdate(); // the desktop app updates itself; `/__cd/update` is for browser/CLI installs
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
   const [installVisible, setInstallVisible] = useState(false);
@@ -646,7 +648,7 @@ export function App() {
       const { available, instance } = await r.json();
       if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
       viewerInstanceRef.current = instance;
-      setUpdateAvailable(Boolean(available));
+      setUpdateAvailable(Boolean(available) && !window.cdesignDesktop);
     } catch {}
   }, []);
 
@@ -1170,6 +1172,7 @@ export function App() {
           <button type="button" className="update-app" hidden={!updateAvailable} disabled={updateBusy} onClick={applyUpdate}>
             Update cdesign
           </button>
+          <DesktopUpdate state={desktopUpdate} compact />
           <button
             id="project-tools-toggle"
             ref={toolsToggleRef}
@@ -1482,6 +1485,7 @@ export function App() {
             <button type="button" className="update-app" hidden={!updateAvailable} disabled={updateBusy} onClick={applyUpdate}>
               Update cdesign
             </button>
+            <DesktopUpdate state={desktopUpdate} />
             <p id="pick-tunnel" className="tunnel-status" role="status" aria-live="polite" title={tunnel?.url || tunnelMsg}>
               {tunnelMsg}
               {tunnel?.url && (
@@ -1498,6 +1502,7 @@ export function App() {
               </button>
             ))}
             <button onClick={addFolder}>Add folder…</button>
+            <InstallCliButton />
           </>
         )}
       </div>
