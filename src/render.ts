@@ -16,6 +16,17 @@ function walk(n: N, fn: (n: N) => void) {
   for (const c of n.childNodes ?? []) walk(c, fn);
 }
 
+export function htmlSourceTags(source: string) {
+  const text = normalize(source);
+  const options = { sourceCodeLocationInfo: true };
+  const tags: { name: string; id: string }[] = [];
+  walk(isDoc(text) ? parse(text, options) : parseFragment(text, options), (el) => {
+    const loc = el.sourceCodeLocation;
+    if (el.tagName && loc?.startTag) tags.push({ name: el.tagName, id: `${loc.startLine}:${loc.startCol}` });
+  });
+  return tags;
+}
+
 const COMPONENT_DIRS = new Set(["components", "features"]);
 export const isPreview = (name: string) => /\.preview\.(html|tsx)$/.test(name);
 /** `x/button.html` -> `x/previews/button.preview.html` */
@@ -83,14 +94,15 @@ const placeholder = (msg: string) =>
   parseFragment(`<div style="padding:8px;border:1px dashed #dc2626;color:#dc2626;font:12px monospace">${msg}</div>`).childNodes;
 
 type Styles = Map<string, N[]>; // component path -> its <style> nodes, hoisted into <head> once
+export type HtmlSource = (file: string) => string | undefined;
 
-function expand(parent: N, root: string, idx: Map<string, string>, stack: string[], styles: Styles) {
+function expand(parent: N, readSource: HtmlSource, idx: Map<string, string>, stack: string[], styles: Styles) {
   const kids: N[] = parent.childNodes;
   if (!kids) return;
   for (let i = 0; i < kids.length; i++) {
     const k = kids[i];
     if (!k.tagName) continue;
-    expand(k, root, idx, stack, styles); // slot content first, so it keeps its own file ids
+    expand(k, readSource, idx, stack, styles); // slot content first, so it keeps its own file ids
     if (!k.tagName.startsWith("c-")) continue;
     const name = k.tagName.slice(2);
     const rel = idx.get(name);
@@ -98,7 +110,7 @@ function expand(parent: N, root: string, idx: Map<string, string>, stack: string
     if (!rel) repl = placeholder(`Missing component: ${name}`);
     else if (stack.includes(rel)) repl = placeholder(`Component cycle: ${name}`);
     else {
-      const src = normalize(readFileSync(join(root, rel), "utf8"));
+      const src = normalize(requiredSource(readSource, rel));
       const frag = parseFragment(src, { sourceCodeLocationInfo: true }) as N;
       mark(frag, rel);
       const own = frag.childNodes.filter((n: N) => n.tagName === "style");
@@ -107,7 +119,7 @@ function expand(parent: N, root: string, idx: Map<string, string>, stack: string
       const props: Record<string, string> = {};
       for (const a of k.attrs) if (!a.name.startsWith("data-cd-")) props[a.name] = a.value;
       subst(frag, props);
-      expand(frag, root, idx, [...stack, rel], styles);
+      expand(frag, readSource, idx, [...stack, rel], styles);
       fillSlots(frag, k.childNodes);
       const use = `${attr(k, "data-cd-file")}:${attr(k, "data-cd-id")}`;
       for (const n of frag.childNodes) {
@@ -132,24 +144,33 @@ function expand(parent: N, root: string, idx: Map<string, string>, stack: string
   }
 }
 
-const headPartial = (root: string, output = false) => {
+const headPartial = (readSource: HtmlSource, output: boolean) => {
   for (const p of (output ? ["design/_head.html"] : ["design/_head.html", "design/prototype/_head.html", "design/prototypes/_head.html"])) {
-    const f = join(root, p);
-    if (existsSync(f)) return readFileSync(f, "utf8");
+    const text = readSource(p);
+    if (text !== undefined) return text;
   }
 };
 
+function requiredSource(readSource: HtmlSource, file: string) {
+  const text = readSource(file);
+  if (text === undefined) throw new Error(`Missing HTML source: ${file}`);
+  return text;
+}
+
 /** Fully rendered page: components expanded, ids stamped, shared head injected. */
-export function renderPage(root: string, rel: string, output = false): string {
-  const idx = componentIndex(root);
+export function renderPage(root: string, rel: string, output = false, index?: Map<string, string>, readSource: HtmlSource = file => {
+  const path = join(root, file);
+  if (existsSync(path)) return readFileSync(path, "utf8");
+}): string {
+  const idx = index ?? componentIndex(root);
   const styles: Styles = new Map();
-  const src = normalize(readFileSync(join(root, rel), "utf8"));
+  const src = normalize(requiredSource(readSource, rel));
   const opts = { sourceCodeLocationInfo: true };
   let doc: N;
   if (isDoc(src)) {
     doc = parse(src, opts);
     mark(doc, rel);
-    expand(doc, root, idx, [rel], styles);
+    expand(doc, readSource, idx, [rel], styles);
   } else {
     // fragment file (a component opened on its own): wrap it in a document
     const frag = parseFragment(src, opts) as N;
@@ -158,7 +179,7 @@ export function renderPage(root: string, rel: string, output = false): string {
       subst(frag, {});
       fillSlots(frag, []);
     }
-    expand(frag, root, idx, [rel], styles);
+    expand(frag, readSource, idx, [rel], styles);
     doc = parse("<!doctype html><html><head></head><body></body></html>");
     let body: N;
     walk(doc, (n) => n.tagName === "body" && (body = n));
@@ -168,7 +189,7 @@ export function renderPage(root: string, rel: string, output = false): string {
   // shared head partial first, then each used component's <style> once, then the page's own head
   // viewer's light/dark choice (same origin, so the shell's localStorage is readable) before first paint
   const pre: N[] = [...(parseFragment(`<script>try{var t=localStorage.getItem("cd-theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>`).childNodes as N[])];
-  const head = headPartial(root, output);
+  const head = headPartial(readSource, output);
   if (head) {
     const fragment = parseFragment(head);
     if (output) walk(fragment, n => { if (n.tagName) setAttr(n, "data-cd-file", "design/_head.html"); });

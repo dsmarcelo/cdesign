@@ -57,6 +57,55 @@ async function run(text: string, id: string) {
   note("item/completed", { threadId: thr, turnId: id, item: { ...msg, text: interrupted ? "Hello from" : parts.join("") } });
   note("turn/completed", { threadId: thr, turn: { id, status, items: [] } });
 }
+async function review(text: string, id: string, sandbox?: { type?: string; networkAccess?: boolean }) {
+  note("turn/started", { threadId: thr, turn: { id, status: "inProgress" } });
+  const key = 300 + turn;
+  send({ id: key, method: "item/fileChange/requestApproval", params: { itemId: id, threadId: thr, turnId: id } });
+  const answer: any = await new Promise((ok) => (decide = ok));
+  decide = null;
+  if (answer?.result?.decision === "accept" || sandbox?.type !== "readOnly" || sandbox.networkAccess !== false)
+    writeFileSync("review-should-never-write.txt", "A review unexpectedly had write access");
+  let result: any[] = [];
+  if (text.includes("Captured evidence JSON:")) {
+    const raw = JSON.parse(text.split("Captured evidence JSON:\n")[1]);
+    for (const f of raw.manifest) {
+      if (f.id === "html") {
+        const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "First");
+        if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "First button has weak contrast.", impact: "Hard to read the primary action.",
+          correction: "Improve First button contrast", verification: "First turns red while Second keeps its original style.",
+          priority: 5, relatedFrameIds: [], operation: { scope: "instance", changes: [{ prop: "color", value: "#b91c1c" }] } });
+      }
+      if (f.id === "tsx") {
+        const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "Action at #actions-menu-open");
+        if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "This action is below the first viewport.",
+          impact: "People can miss the open menu.", correction: "Emphasize the open menu action", verification: "Focus exactly the open action after scrolling.",
+          priority: 4, relatedFrameIds: [], operation: { scope: "element", changes: [{ prop: "font-weight", value: "700" }] } });
+      }
+      if (f.id === "html" && result.length) result.push({ ...result[0], elementId: "unknown" });
+      if (f.id === "linked") {
+        const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "Pick");
+        if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "The button color is weak.",
+          impact: "The button is hard to read.", correction: "Strengthen the button color", verification: "Check the button in the original and take.",
+          priority: 4, relatedFrameIds: [], operation: { scope: "element", changes: [{ prop: "color", value: "#991b1b" }] } });
+      }
+      if (f.id.startsWith("take-")) {
+        const node = f.nodes.find((n: any) => n.tag === "button");
+        if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "Variant button.", impact: "Improve variant hierarchy.",
+          correction: "Adjust this take", verification: "Variant style changes independently.", priority: 3, relatedFrameIds: [],
+          operation: { scope: "element", changes: [{ prop: "font-size", value: "24px" }] } });
+      }
+    }
+  } else if (text.includes("Original evidence:")) {
+    const finding = JSON.parse(text.split("Finding: ")[1].split("\nFeedback:")[0]);
+    result = [{ ...finding, correction: "Use a stronger First action color", operation: { scope: "instance", changes: [{ prop: "color", value: "#991b1b" }] } }];
+  } else if (text.includes("Choose up to three supplied")) {
+    const data = JSON.parse(text.split("JSON: ")[1]);
+    result = data.options.slice(0, 3);
+  }
+  note("item/completed", { threadId: thr, turnId: id, item: { id: "review-" + id, type: "agentMessage", text: JSON.stringify(result) } });
+  note("turn/completed", { threadId: thr, turn: { id, status: "completed", items: [] } });
+}
+
 const dec = new TextDecoder(); let buf = "";
 for await (const chunk of process.stdin as any) {
   buf += dec.decode(chunk);
@@ -74,6 +123,8 @@ for await (const chunk of process.stdin as any) {
         { id: "fake-secret", model: "fake-secret", displayName: "Hidden", isDefault: false, hidden: true, defaultReasoningEffort: "low", supportedReasoningEfforts: [] },
       ], nextCursor: null } });
     }
+    else if (m.method === "config/read") send({ id: m.id, result: { config: { mcp_servers: { fixture: {} } } } });
+    else if (m.method === "mcpServerStatus/list") send({ id: m.id, result: { data: [], nextCursor: null } });
     else if (m.method === "thread/start") send({ id: m.id, result: { thread: { id: thr } } });
     else if (m.method === "thread/resume") {
       if (process.env.FAKE_CODEX_RESUME === "fail") send({ id: m.id, error: { code: -32600, message: `no rollout found for thread id ${m.params.threadId}` } });
@@ -82,7 +133,8 @@ for await (const chunk of process.stdin as any) {
     else if (m.method === "turn/start") {
       const id = `${uid}t${++turn}`; interrupted = false;
       send({ id: m.id, result: { turn: { id, status: "inProgress", items: [] } } });
-      run(m.params.input[0].text, id);
+      if (m.params.sandboxPolicy?.type === "readOnly") void review(m.params.input[0].text, id, m.params.sandboxPolicy);
+      else void run(m.params.input[0].text, id);
     } else if (m.method === "turn/interrupt") { send({ id: m.id, result: {} }); if (!ignore) interrupted = true; }
   }
 }

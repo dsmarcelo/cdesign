@@ -14,10 +14,10 @@ export type Prop = "color" | "background-color" | "border-color" | "font-size" |
 export type Change = { prop: Prop; token?: string; value: string };
 export type Scope = "element" | "instance";
 type Target = { file: string; id: string };
-type Result = { ok: boolean; text?: string; reason?: string };
+type Result = { ok: boolean; text?: string; edits?: SourceEdit[]; reason?: string };
 type N = any;
 
-const PROPS: Prop[] = ["color", "background-color", "border-color", "font-size", "font-weight"];
+export const PROPS: Prop[] = ["color", "background-color", "border-color", "font-size", "font-weight"];
 const CAMEL: Record<Prop, string> = { color: "color", "background-color": "backgroundColor", "border-color": "borderColor", "font-size": "fontSize", "font-weight": "fontWeight" };
 const WEIGHTS: Record<string, string> = { "100": "thin", "200": "extralight", "300": "light", "400": "normal", "500": "medium", "600": "semibold", "700": "bold", "800": "extrabold", "900": "black" };
 const fail = (reason: string): Result => ({ ok: false, reason });
@@ -92,10 +92,10 @@ function jsxAt(src: ts.SourceFile, id: string): ts.JsxOpeningElement | ts.JsxSel
 }
 const jsxAttr = (el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, name: string) =>
   el.attributes.properties.find((a): a is ts.JsxAttribute => ts.isJsxAttribute(a) && a.name.getText() === name);
-type Edit = { start: number; end: number; text: string };
-const applyEdits = (text: string, edits: Edit[]) => edits.sort((a, b) => b.start - a.start).reduce((t, e) => t.slice(0, e.start) + e.text + t.slice(e.end), text);
+type SourceEdit = { start: number; end: number; text: string };
+const applyEdits = (text: string, edits: SourceEdit[]) => edits.sort((a, b) => b.start - a.start).reduce((t, e) => t.slice(0, e.start) + e.text + t.slice(e.end), text);
 
-function tsxClassEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, changes: Change[], ctx: Ctx): Edit[] | string {
+function tsxClassEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, changes: Change[], ctx: Ctx): SourceEdit[] | string {
   const props = new Set(changes.map((c) => c.prop)), add = changes.map((c) => utility(c, ctx.important));
   const attr = jsxAttr(el, "className");
   const quote = (s: string) => JSON.stringify(s);
@@ -110,7 +110,7 @@ function tsxClassEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelf
     return [{ start: lit.getStart(src), end: lit.end, text: ts.isNoSubstitutionTemplateLiteral(lit) ? "`" + next + "`" : quote(next) }];
   }
   if (ts.isTemplateExpression(init)) {
-    const edits: Edit[] = [];
+    const edits: SourceEdit[] = [];
     const parts: ts.Node[] = [init.head, ...init.templateSpans.map((s) => s.literal)];
     parts.forEach((p, i) => {
       const raw = (p as ts.TemplateLiteralLikeNode).rawText ?? "";
@@ -130,7 +130,7 @@ function tsxClassEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelf
     const others = init.arguments.filter((a) => !literal(a)).map((a) => a.getText(src)).join(" ");
     if (others && conflicts(others.replace(/[^\w\s:/[\]#.!-]/g, " "), props, ctx.sizes) && !ctx.important) return "className sets these styles conditionally in code";
     if (!lits.length) return [{ start: init.arguments.pos, end: init.arguments.pos, text: quote(add.join(" ")) + (init.arguments.length ? ", " : "") }];
-    const edits: Edit[] = [];
+    const edits: SourceEdit[] = [];
     lits.forEach((l, i) => {
       const keep = strip(l.text, props, ctx.sizes), body = i ? keep : [...keep, ...add];
       if (i && !conflicts(l.text, props, ctx.sizes)) return;
@@ -141,13 +141,13 @@ function tsxClassEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelf
   return "className is computed in code";
 }
 
-function tsxStyleEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, changes: Change[]): Edit[] | string {
+function tsxStyleEdits(src: ts.SourceFile, el: ts.JsxOpeningElement | ts.JsxSelfClosingElement, changes: Change[]): SourceEdit[] | string {
   const pairs = changes.map((c) => `${CAMEL[c.prop]}: ${JSON.stringify(cssValue(c))}`);
   const attr = jsxAttr(el, "style");
   if (!attr) return [{ start: el.attributes.end, end: el.attributes.end, text: ` style={{ ${pairs.join(", ")} }}` }];
   const init = attr.initializer && ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : undefined;
   if (!init || !ts.isObjectLiteralExpression(init)) return "style is computed in code";
-  const edits: Edit[] = [], append: string[] = [];
+  const edits: SourceEdit[] = [], append: string[] = [];
   changes.forEach((c, i) => {
     const p = init.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && [CAMEL[c.prop], c.prop].includes(p.name.text));
     if (p) edits.push({ start: p.initializer.getStart(src), end: p.initializer.end, text: JSON.stringify(cssValue(c)) });
@@ -167,7 +167,7 @@ function editTsx(text: string, file: string, id: string, changes: Change[], ctx:
   if (typeof edits === "string") return fail(edits);
   const out = applyEdits(text, edits);
   if ((sf(out, file) as any).parseDiagnostics?.length) return fail("the edit would break the file");
-  return { ok: true, text: out };
+  return { ok: true, text: out, edits };
 }
 
 // ---------- HTML ----------
@@ -210,14 +210,14 @@ function editHtml(text: string, id: string, changes: Change[], ctx: Ctx): Result
     try { next = editStyleText(cur ?? "", changes); } catch { return fail("the style attribute could not be parsed"); }
   }
   const at = loc.startTag.attrs?.[name];
-  const edit: Edit = at ? { start: toOriginal(at.startOffset), end: toOriginal(at.endOffset), text: `${name}="${escAttr(next)}"` }
+  const edit: SourceEdit = at ? { start: toOriginal(at.startOffset), end: toOriginal(at.endOffset), text: `${name}="${escAttr(next)}"` }
     : (() => { // before the closing > (or />) of the start tag, after the last attribute
       let o = loc.startTag.endOffset - 1;
       if (norm[o - 1] === "/") o--;
       while (/\s/.test(norm[o - 1])) o--;
       return { start: toOriginal(o), end: toOriginal(o), text: ` ${name}="${escAttr(next)}"` };
     })();
-  return { ok: true, text: applyEdits(text, [edit]) };
+  return { ok: true, text: applyEdits(text, [edit]), edits: [edit] };
 }
 
 // ---------- scopes ----------
@@ -234,8 +234,8 @@ const posOf = (id: string) => id.split(":").map(Number) as [number, number];
 const before = (a: string, b: string) => { const [x, y] = posOf(a), [u, v] = posOf(b); return x < u || (x === u && y < v); };
 
 /** Does the instance tag's class/style reach the picked element? (it must be the component's root and pass className/style through) */
-function forwards(root: string, el: Target, tailwind: boolean): string | null {
-  const text = read(root, el.file);
+function forwards(el: Target, tailwind: boolean, readSource: (file: string) => string): string | null {
+  const text = readSource(el.file);
   if (el.file.endsWith(".tsx")) {
     const src = sf(text, el.file), node = jsxAt(src, el.id);
     if (!node) return "element not found";
@@ -257,32 +257,86 @@ export type EditInfo = {
   /** set when the element belongs to a shared component */
   instance: { ok: boolean; reason?: string; file: string; where: string; component: string } | null;
 };
-export function editInfo(root: string, file: string, id: string, uses: string[] = []): EditInfo {
+export function editInfo(root: string, file: string, id: string, uses: string[] = [], readSource = (f: string) => read(root, f)): EditInfo {
   const ctx = context(root, false);
-  const probe = (t: Target, important: boolean) => plan(root, t, [{ prop: "color", value: "#000" }], { ...ctx, important });
+  const probe = (t: Target, important: boolean) => plan(t, [{ prop: "color", value: "#000" }], { ...ctx, important }, readSource);
   const el = probe({ file, id }, false);
   const info: EditInfo = { element: { ok: el.ok, reason: el.ok ? undefined : el.reason, file }, instance: null };
   const use = uses[0] ? parseUse(uses[0]) : null;
   if (!use) return info;
   // content passed into a component from the same file (children/slots) is not shared
   if (use.file === file && !before(id, use.id)) {
-    const text = read(root, file);
+    const text = readSource(file);
     if (file.endsWith(".tsx")) {
       const src = sf(text, file), tag = jsxAt(src, use.id);
       const elStart = jsxAt(src, id)?.getStart(src) ?? -1, parent = tag && ts.isJsxOpeningElement(tag) ? tag.parent : tag;
       if (parent && elStart > parent.getStart(src) && elStart < parent.end) return info;
     } else return info;
   }
-  const reason = forwards(root, { file, id }, ctx.tailwind) ?? (() => { const r = probe(use, true); return r.ok ? null : r.reason; })();
+  const reason = forwards({ file, id }, ctx.tailwind, readSource) ?? (() => { const r = probe(use, true); return r.ok ? null : r.reason; })();
   info.instance = { ok: !reason, reason: reason ?? undefined, file: use.file, where: `${use.file}:${use.id.split(":")[0]}`, component: componentName(file) };
   return info;
 }
 
-function plan(root: string, t: Target, changes: Change[], ctx: Ctx): Result {
+function plan(t: Target, changes: Change[], ctx: Ctx, readSource: (file: string) => string): Result {
   let text: string;
-  try { text = read(root, t.file); } catch (e) { return fail(String((e as Error).message)); }
+  try { text = readSource(t.file); } catch (e) { return fail(String((e as Error).message)); }
+  return planText(text, t, changes, ctx);
+}
+
+function planText(text: string, t: Target, changes: Change[], ctx: Ctx): Result {
   const resolved = changes.filter((c) => PROPS.includes(c.prop)).map((c) => resolveChange(c, ctx));
   return t.file.endsWith(".tsx") ? editTsx(text, t.file, t.id, resolved, ctx) : editHtml(text, t.id, resolved, ctx);
+}
+
+export type EditRequest = { file: string; cdId: string; uses?: string[]; scope?: Scope; changes: Change[] };
+
+function sourceTarget(root: string, req: EditRequest, readSource: (file: string) => string) {
+  if (req.scope !== "instance") return { file: req.file, id: req.cdId };
+  const info = editInfo(root, req.file, req.cdId, req.uses, readSource);
+  if (!info.instance?.ok) throw new Error(info.instance?.reason ?? "This element has no independently editable call site.");
+  return parseUse(req.uses![0])!;
+}
+
+/** Merge changes by source tag, then generate all replacements against their original offsets. */
+export function planEdits(root: string, requests: EditRequest[], source = (file: string) => read(root, file)): { file: string; before: string; after: string }[] {
+  const texts = new Map<string, string>();
+  const readSource = (file: string) => {
+    if (!texts.has(file)) texts.set(file, source(file));
+    return texts.get(file)!;
+  };
+  const byFile = new Map<string, Map<string, EditRequest>>();
+  for (const req of requests) {
+    const target = sourceTarget(root, req, readSource);
+    if (!byFile.has(target.file)) byFile.set(target.file, new Map());
+    const group = byFile.get(target.file)!;
+    const old = group.get(target.id);
+    const changes = new Map(old?.changes.map((c) => [c.prop, c]));
+    for (const change of req.changes) {
+      const other = changes.get(change.prop);
+      if (other && (other.value !== change.value || other.token !== change.token))
+        throw new Error(`Accepted changes disagree on ${target.file}:${target.id} (${change.prop}).`);
+      changes.set(change.prop, change);
+    }
+    group.set(target.id, { file: target.file, cdId: target.id, scope: old?.scope === "instance" ? old.scope : req.scope, changes: [...changes.values()] });
+  }
+  const plans = [];
+  for (const [file, group] of byFile) {
+    const before = readSource(file);
+    const edits: SourceEdit[] = [];
+    for (const [id, req] of group) {
+      const planned = planText(before, { file, id }, req.changes, context(root, req.scope === "instance"));
+      if (!planned.ok || !planned.edits) throw new Error(planned.reason ?? "The change could not be planned");
+      edits.push(...planned.edits);
+    }
+    edits.sort((a, b) => a.start - b.start || a.end - b.end);
+    if (edits.some((edit, i) => i > 0 && (edit.start < edits[i - 1].end || edit.start === edits[i - 1].start)))
+      throw new Error(`Accepted edits overlap in ${file}.`);
+    const after = applyEdits(before, edits);
+    if (file.endsWith(".tsx") && (sf(after, file) as any).parseDiagnostics?.length) throw new Error(`Combined edits would break ${file}.`);
+    plans.push({ file, before, after });
+  }
+  return plans;
 }
 
 export type Applied = { ok: true; file: string; before: string; after: string } | { ok: false; reason: string };
@@ -297,7 +351,7 @@ export function applyEdit(root: string, req: { file: string; cdId: string; uses?
     important = true; // the instance's classes must beat the component's own ones
   }
   const ctx = context(root, important);
-  const r = plan(root, target, req.changes, ctx);
+  const r = plan(target, req.changes, ctx, (file) => read(root, file));
   if (!r.ok) return { ok: false, reason: r.reason! };
   const path = resolve(root, target.file), prev = readFileSync(path, "utf8");
   if (prev !== r.text) writeFileSync(path, r.text!);

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
 import { readConfig, configure, type SetupOptions } from "./project";
-import { invalidateReact, reactAsset } from "./react";
+import { buildReact, invalidateReact, reactAsset } from "./react";
 import { uiAsset } from "./ui";
 import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, readComments, readProjects, readTunnelConfig, readTunnelRuntime, update, writeProjects, writeTunnelRuntime, type Comment } from "./store";
 
@@ -13,6 +13,8 @@ import { colorTokens, sizeTokens } from "./tokens";
 import { applyEdit, editInfo } from "./edit";
 import { contextChips } from "./chat-context";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
+import { activeReviewCapture, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
+import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
@@ -56,6 +58,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   const projects = new Map<string, Project>();
   const chats = new Map<string, ProjectChat>(); // private per-project chat: its own streams, never `push`ed to preview clients
   const chatOf = (p: Project) => chats.get(p.id) ?? (chats.set(p.id, new ProjectChat(p.root)), chats.get(p.id)!);
+  const reviews = new Map<string, DesignReview>();
+  const reviewOf = (p: Project) => reviews.get(p.id) ?? (reviews.set(p.id, new DesignReview(p.root, chatOf(p))), reviews.get(p.id)!);
   const idleMs = +(process.env.CDESIGN_IDLE_SECONDS ?? 120) * 1000;
   const tunnelIdleMs = +(process.env.CDESIGN_TUNNEL_IDLE_SECONDS ?? 43200) * 1000; // 12h while a tunnel is active
   const updater = new Updater();
@@ -124,6 +128,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     chats.delete(p.id);
     invalidateReact(p.root);
     projects.delete(p.id);
+    reviews.delete(p.id);
     persist();
   }
   const persist = () => writeProjects([...projects.values()].map((p) => p.root));
@@ -310,16 +315,39 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       }
     }
 
+    const token = req.headers.get(REVIEW_CAPTURE_HEADER);
+    const capture = token && project && !via && !remote ? activeReviewCapture(project.root, token) : undefined;
+    if (token && (!capture || !reviewResource(p, req.method))) return new Response("forbidden", { status: 403 });
+    const captureFailure = (error: unknown, status = 409) => {
+      capture?.fail(error);
+      return new Response(error instanceof Error ? error.message : String(error), { status });
+    };
+    const captureBody = (body: Buffer | string, type: string, headers?: Record<string, string>) => new Response(
+      req.method === "HEAD" ? null : typeof body === "string" ? body : Uint8Array.from(body),
+      { headers: { "content-type": type, "cache-control": "no-store", "content-length": String(Buffer.byteLength(body)), ...headers } },
+    );
+    const fixedAsset = (name: string, mime: string, cache = "no-cache") => {
+      const file = Bun.file(join(UI, name));
+      if (!capture) return new Response(file, { headers: { "content-type": mime, "cache-control": cache } });
+      try {
+        const bytes = readFileSync(file.name!);
+        capture.generated(p, bytes);
+        return captureBody(bytes, mime);
+      } catch (e) { return captureFailure(e); }
+    };
+    if (capture && (p === "/" || p === "/sw.js"))
+      return captureFailure("Viewer shells and service workers cannot supply verifiable review evidence.");
+
     if (p === "/__cd/overlay.js") return new Response(Bun.file(join(UI, "overlay.js")), { headers: { "cache-control": "no-store" } });
     if (p.startsWith("/__cd/app/")) {
       const asset = await uiAsset(UI, p.slice("/__cd/app/".length));
       if (!asset) return new Response("not found", { status: 404 });
       return new Response(asset, { headers: { "cache-control": "no-store" } });
     }
-    if (p === "/manifest.webmanifest") return new Response(Bun.file(join(UI, "manifest.webmanifest")), { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-store" } });
+    if (p === "/manifest.webmanifest") return fixedAsset("manifest.webmanifest", "application/manifest+json; charset=utf-8", "no-store");
     if (p === "/sw.js") return new Response(Bun.file(join(UI, "sw.js")), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "service-worker-allowed": "/" } });
-    if (p === "/__cd/icon.svg" || p === "/favicon.ico") return new Response(Bun.file(join(UI, "icon.svg")), { headers: { "content-type": "image/svg+xml", "cache-control": "no-cache" } });
-    if (p === "/__cd/icon-192.png" || p === "/__cd/icon-512.png" || p === "/__cd/apple-touch-icon.png") return new Response(Bun.file(join(UI, p.slice(6))), { headers: { "content-type": "image/png", "cache-control": "no-cache" } });
+    if (p === "/__cd/icon.svg" || p === "/favicon.ico") return fixedAsset("icon.svg", "image/svg+xml");
+    if (p === "/__cd/icon-192.png" || p === "/__cd/icon-512.png" || p === "/__cd/apple-touch-icon.png") return fixedAsset(p.slice(6), "image/png");
     if (p === "/") return new Response(Bun.file(join(UI, "index.html")), { headers: { "cache-control": "no-store" } });
 
     // ----- daemon-level API -----
@@ -431,6 +459,39 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null }), project!.tabs.get(id)!);
     const current = () => [...project!.tabs.values()].filter((t) => t.file).sort((a, b) => b.at - a.at)[0] ?? null;
 
+    if (p === "/__cd/design-review" || p.startsWith("/__cd/design-review/")) {
+      if (via || remote) return json({ error: "Design review is available only in the local viewer" }, 403);
+      const review = reviewOf(project);
+      const route = /^\/__cd\/design-review(?:\/([a-z0-9-]+)(?:\/([a-z-]+))?)?$/.exec(p);
+      if (!route) return json({ error: "Not found" }, 404);
+      const [, id, action] = route;
+      try {
+        if (req.method === "GET" && !id) return json({ change: review.changeVersion });
+        if (req.method === "GET" && id && !action) return json(review.view(id));
+        if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id) });
+        if (req.method === "POST") {
+          if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");
+          if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");
+          const raw = await req.text();
+          if (raw.length > MAX_BODY) throw new ChatError(413, "Request too large");
+          let body: any;
+          try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
+          const origin = `http://${project.id}.localhost:${server.port}`;
+          if (!id) return json(review.start(origin, body), 202);
+          if (action === "options") return json({ actions: review.actions(id, body) });
+          if (action === "rank") return json({ actions: await review.rankActions(id, body) });
+          if (action === "action") return json(await review.action(origin, id, body));
+          if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
+          if (action === "decide") return json(review.decide(id, body));
+          if (action === "refine") return json(review.refine(id, body), 202);
+          if (action === "apply") return json(await review.apply(origin, id, body));
+        }
+      } catch (e) {
+        return json({ error: e instanceof Error ? e.message : String(e) }, e instanceof ChatError ? e.status : 422);
+      }
+      return json({ error: "Not found" }, 404);
+    }
+
     if (p === "/__cd/chat" || p.startsWith("/__cd/chat/")) {
       if (via || remote) return json({ error: "Chat is available only in the local viewer" }, 403);
       const origin = req.headers.get("origin");
@@ -527,7 +588,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (p === "/__cd/config") return json(readConfig(root));
     if (p === "/__cd/flows" && req.method === "GET") return json({ flows: listFlows(root) });
     if (p.startsWith("/__cd/flows") && req.method === "POST") {
-      const b = (await req.json().catch(() => ({}))) as { title?: unknown; frames?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { title?: unknown; frames?: unknown; placementVersion?: unknown };
       const m = p.match(/^\/__cd\/flows(?:\/([a-z0-9-]+)(\/delete)?)?$/);
       if (!m) return json({ error: "not found" }, 404);
       try {
@@ -561,12 +622,25 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       return json({ ok: true, file: last.file, undo: project.undo.length });
     }
     if (p.startsWith("/__cd/react/")) {
+      if (capture) {
+        const asset = capture.assets.get(p);
+        if (!asset) return captureFailure("This bundle asset did not come from the current review capture.", 404);
+        try {
+          const bytes = Buffer.from(await asset.arrayBuffer());
+          // Compiler plugins can affect CSS without adding a reported build input.
+          if (!p.endsWith(".js")) capture.generated(p, bytes);
+          return captureBody(bytes, asset.type);
+        } catch (e) { return captureFailure(e); }
+      }
       const asset = await reactAsset(root, p);
       return asset ? new Response(asset, { headers: { "cache-control": "no-store" } }) : new Response("not found", { status: 404 });
     }
     if (p === "/__cd/tailwind.css") {
-      try { return new Response(await tailwindCss(root), { headers: { "content-type": "text/css", "cache-control": "no-store" } }); }
-      catch (e) { return new Response(String(e), { status: 500 }); }
+      try {
+        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput);
+        capture?.generated(p, css);
+        return capture ? captureBody(css, "text/css") : new Response(css, { headers: { "content-type": "text/css", "cache-control": "no-store" } });
+      } catch (e) { return capture ? captureFailure(e) : new Response(String(e), { status: 500 }); }
     }
 
     if (p === "/__cd/preview-heartbeat" && req.method === "GET") {
@@ -677,12 +751,31 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const abs = resolve(root, rel);
     if (!abs.startsWith(root + sep) && abs !== root) return new Response("forbidden", { status: 403 });
     const f = Bun.file(abs);
+    const isPreview = /\.(html|tsx)$/.test(abs) && p.startsWith("/p/");
+    if (capture) {
+      if (abs === root) return captureFailure("A directory cannot supply verifiable review evidence.");
+      const file = relative(root, abs).split(sep).join("/");
+      try {
+        const bytes = capture.read(file);
+        if (!bytes) return new Response("not found", { status: 404 });
+        if (!isPreview) return captureBody(bytes, f.type);
+      } catch (e) { return captureFailure(e); }
+    }
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
-    if (/\.(html|tsx)$/.test(abs) && p.startsWith("/p/")) {
+    if (isPreview) {
       if (!listPages(root).includes(rel)) return new Response("not a preview entry for this mode", { status: 404 });
       let html: string;
-      try { html = await adapter(root).render(root, rel); } catch (e) { html = errorDocument(e); }
+      try {
+        if (capture && rel.endsWith(".tsx")) {
+          const bundle = await buildReact(root, rel, undefined, capture.readBundleInput);
+          for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
+          html = bundle.html;
+        } else html = await adapter(root).render(root, rel, capture?.readText);
+      } catch (e) {
+        if (capture) return captureFailure(e);
+        html = errorDocument(e);
+      }
       let tag = "";
       if (!url.searchParams.has("raw")) {
         if (url.searchParams.has("full")) {
@@ -715,8 +808,16 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           tag = `<script src="/__cd/overlay.js"></script>`;
         }
       }
+      const captureTheme = url.searchParams.get("cd-capture");
+      if (captureTheme === "light" || captureTheme === "dark") {
+        html = html.replace(/<head[^>]*>/i, (head) => head + `<script>localStorage.setItem("cd-theme", "${captureTheme}");document.documentElement.dataset.theme="${captureTheme}";</script>`);
+        const headers = { "content-security-policy": `sandbox allow-scripts allow-same-origin; connect-src http://${hostHeader}; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'` };
+        return capture ? captureBody(html, "text/html; charset=utf-8", headers)
+          : new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...headers } });
+      }
       const body = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => tag + "</body>") : html + tag;
-      return new Response(body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      return capture ? captureBody(body, "text/html; charset=utf-8")
+        : new Response(body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }
     return new Response(f, { headers: { "cache-control": "no-store" } });
   };

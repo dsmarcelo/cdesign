@@ -37,11 +37,13 @@ export function errorDocument(error: unknown): string {
 const themeScript = `<script>try{var t=localStorage.getItem('cd-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>`;
 
 /** Build Tailwind locally; use complete source tokens (including arbitrary variants), never a CDN runtime. */
-export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false): Promise<string> {
-  const sources = projectFiles(root, join(root, "design")).filter(f => /\.(tsx|ts|html|css)$/.test(f) && (!exporting || !/\/(prototype|prototypes|previews)\//.test(f))).map(f => readFileSync(join(root, f), "utf8"));
+type ReviewBundleReader = (path: string) => Buffer | undefined;
+export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false, readInput?: ReviewBundleReader): Promise<string> {
+  const readText = (path: string) => readInput?.(path)?.toString("utf8") ?? readFileSync(path, "utf8");
+  const sources = projectFiles(root, join(root, "design")).filter(f => /\.(tsx|ts|html|css)$/.test(f) && (!exporting || !/\/(prototype|prototypes|previews)\//.test(f))).map(f => readText(join(root, f)));
   const tokens = loadTokens(root);
-  const entry = hasTailwindTokens(root) ? readFileSync(tailwindPath(root), "utf8") : null;
-  const compiler = await compile((entry ?? `@import "tailwindcss" source(none);\n${tokens ? buildTailwind(tokens) : '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));'}`) + `\n${extraCss}`, { base: entry !== null ? join(root, "design") : import.meta.dir, customCssResolver: async (id) => id === "tailwindcss" ? Bun.resolveSync("tailwindcss/index.css", import.meta.dir) : undefined, onDependency(path) { if (exporting && relative(root, path).split(/[\\/]/).some(p => ["prototype", "prototypes", "previews", ".cdesign"].includes(p))) throw new Error(`Excluded export dependency: ${path}`); } });
+  const entry = hasTailwindTokens(root) ? readText(tailwindPath(root)) : null;
+  const compiler = await compile((entry ?? `@import "tailwindcss" source(none);\n${tokens ? buildTailwind(tokens) : '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));'}`) + `\n${extraCss}`, { base: entry !== null ? join(root, "design") : import.meta.dir, customCssResolver: async (id) => id === "tailwindcss" ? Bun.resolveSync("tailwindcss/index.css", import.meta.dir) : undefined, onDependency(path) { readInput?.(path); if (exporting && relative(root, path).split(/[\\/]/).some(p => ["prototype", "prototypes", "previews", ".cdesign"].includes(p))) throw new Error(`Excluded export dependency: ${path}`); } });
   return compiler.build([...new Set([...sources, ...extraSources].join("\n").split(/[\s"'`<>={}]+/))]);
 }
 
@@ -68,14 +70,14 @@ export function renderReact(root: string, file: string): Promise<Bundle> {
   return result;
 }
 
-export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }): Promise<Bundle> {
+export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }, review?: ReviewBundleReader): Promise<Bundle> {
   const preview = isReactComponent(file) ? componentPreview(root, file) : { file, inline: false };
   if (!preview) return {
     html: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><main id="__cd-empty"><h1>No component preview yet</h1><p>Add a named <code>Preview</code> export to <code>${escape(file)}</code>, or create <code>${escape(previewOf(file))}</code> with a default export.</p><p>cdesign does not render reusable components without example props.</p></main><script>window.__cdReady=true;</script></body></html>`,
     assets: new Map(),
   };
   const config = readConfig(root), entry = resolve(root, preview.file), sources: string[] = [];
-  const id = createHash("sha256").update(root + file + Date.now() + Math.random()).digest("hex").slice(0, 16);
+  const id = createHash("sha256").update(review ? file : root + file + Date.now() + Math.random()).digest("hex").slice(0, 16);
   const prefix = output?.prefix ?? `/__cd/react/${id}/`;
   const styles = existsSync(join(root, "design/styles.css")) ? `import ${JSON.stringify(join(root, "design/styles.css"))};` : "";
   const entrySource = `import React from 'react';
@@ -102,7 +104,8 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
       // Use cdesign's React consistently, including imports originating in the host project.
       builder.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, args => ({ path: Bun.resolveSync(args.path, import.meta.dir) }));
       builder.onLoad({ filter: /\.jsx$/ }, args => { throw new Error(`JSX files are not supported: ${args.path}. Use TSX.`); });
-      builder.onLoad({ filter: output ? /\.(?:[cm]?[jt]sx?|css|json|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf)$/ : /\.tsx$/ }, async args => {
+      builder.onLoad({ filter: review ? /.*/ : output ? /\.(?:[cm]?[jt]sx?|css|json|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf)$/ : /\.tsx$/ }, async args => {
+        const verified = review?.(args.path);
         if (output) {
           output.validate(args.path);
           if (/\.[cm]?[jt]sx?$/.test(args.path) && !args.path.includes(`${sep}node_modules${sep}`)) {
@@ -111,10 +114,17 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
           }
           return;
         }
-        if (!args.path.endsWith(".tsx")) return;
-        if (args.path.includes(`${sep}node_modules${sep}`)) return;
-        const source = await Bun.file(args.path).text(); sources.push(source);
-        return { contents: instrument(source, relative(root, args.path).split(sep).join("/")), loader: "js", resolveDir: dirname(args.path) };
+        const resolveDir = dirname(args.path);
+        if (args.path.endsWith(".tsx") && !args.path.includes(`${sep}node_modules${sep}`)) {
+          const source = verified?.toString("utf8") ?? await Bun.file(args.path).text();
+          sources.push(source);
+          return { contents: instrument(source, relative(root, args.path).split(sep).join("/")), loader: "js", resolveDir };
+        }
+        if (verified) {
+          // Bun reports the JS loader for media imports even though its native build copies them.
+          const media = /^(?:image|audio|video|font)\//.test(Bun.file(args.path).type);
+          return { contents: verified, loader: args.loader === "js" && media ? "file" : args.loader, resolveDir };
+        }
       });
     } }],
   }).catch(error => { throw new Error(error.errors?.map((e: Error) => e.message).join("\n") || String(error)); });
@@ -124,7 +134,7 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
   let css = [...assets.keys()].filter(p => p.endsWith(".css")).map(p => `<link rel="stylesheet" href="${p}">`).join("");
   if (config.tailwind) {
     const bundledCss = await Promise.all([...assets].filter(([p]) => p.endsWith(".css")).map(([, b]) => b.text()));
-    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output)], { type: "text/css" }));
+    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output, review)], { type: "text/css" }));
     css = `<link rel="stylesheet" href="${prefix}tailwind.css">`;
   }
   const tokens = !config.tailwind && existsSync(join(root, "design/tokens.css")) ? '<link rel="stylesheet" href="/design/tokens.css">' : "";

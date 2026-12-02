@@ -86,6 +86,16 @@ Navigation follows Figma: two-finger trackpad scroll or the mouse wheel pans, pi
 
 A frame's `page` may carry a URL state (`nova-venda.tsx#venda/cliente`) so a dialog or sheet is shown open on its page. Flow files in the older `steps`/`links` format still open: their screens become frames and arrows, decisions and wireframes are ignored.
 
+### Guided design review
+
+Open **Chat** in the corner of a flow. **Review this flow** captures each frame at its saved size, state and theme. **Review selection** limits the findings to your picks. Shift-click or use Ctrl/Command-click to add to the canvas selection. A frame selection covers the elements inside it. For one standalone preview, use **Review this page**. Press Esc or **Clear selection** to clear picks.
+
+Use **Previous** and **Next** to move through findings and focus each referenced element or frame. Hold O or **Hold to see original** to compare a supported style proposal. Enter accepts a finding and D dismisses it. Feedback queues a revision for that finding while you continue navigating. **Apply to prototype** writes accepted style changes after checking the reviewed sources. Shared source changes require confirmation. **Copy implementation prompt** includes accepted decisions and identifies which have been applied.
+
+When you pick frames or elements, Chat offers actions for the selection and recent changes. **Duplicate and improve** and **5 takes** copy editable entries into `design/prototype/variants/` and stage their proposed changes in a review. **Make this change in other frames** shows compatible call sites for confirmation. Frames and variants remain freely positioned. If a drag or resize would cause an overlap, it stops at the last legal placement.
+
+Review uses the installed agent selected in Chat and shares its project turn limit. Chromium captures can read same-origin project resources such as images, styles, fonts, scripts, and fixtures. Apply requires a fresh review when the captured inputs change. The viewer reports resources it cannot verify, such as bundles that read outside the project and the installed cdesign runtime, and keeps the review available during the same daemon run.
+
 ## React or HTML mode
 
 New projects default to **React with Tailwind CSS**. First-time terminal setup and the viewer's Add folder flow offer React/HTML and Tailwind/plain CSS choices. Noninteractive setup uses the defaults; MCP `open` accepts `mode` and `tailwind` options.
@@ -266,7 +276,7 @@ These teach workflows, not an app-specific visual style. Nothing is installed pe
 
 ## Chat with a local agent
 
-On a desktop screen the left sidebar has **Chat** (selected first), **Files** and **Comments** tabs; drag its right edge to resize it, and use the header button or **Ctrl+B** to collapse it. In Chat, pick an installed agent, type a message and press Enter: the reply streams in, and **Stop** ends the turn while keeping what the agent already said. The agent runs in the exact project folder, so its edits reach the preview through the usual live reload.
+On a standalone page the desktop left sidebar has **Chat** (selected first), **Files** and **Comments** tabs; drag its right edge to resize it, and use the header button or **Ctrl+B** to collapse it. In Chat, pick an installed agent, type a message and press Enter: the reply streams in, and **Stop** ends the turn while keeping what the agent already said. The agent runs in the exact project folder, so its edits reach the preview through the usual live reload.
 
 - **Codex and Claude.** The selector lists both with their real state (ready, not installed, not logged in, update needed); discovery runs only `--version` and the login-status command, never a model turn. A conversation keeps its agent for good; choose **New** to start one with the other agent. A provider's session is never reused by another provider.
   - **Codex** runs `codex app-server` over stdio JSON-RPC with your existing `codex login`. Tested with codex-cli 0.169.0, which is also the minimum (`thread/start`, `turn/start` with per-turn `approvalPolicy`/`sandboxPolicy`, `turn/interrupt`, command and file-change approval requests).

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane } from "./Chat";
+import { placementVersion } from "../src/board-layout";
+import { Review, showProposal, type ReviewFocus } from "./Review";
+import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
@@ -107,6 +110,19 @@ function FileTree({
 
 const getTheme = () => lsGet("cd-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
+const liveReviewFrameStates = () => Array.from(document.querySelectorAll<HTMLIFrameElement>("#map [data-frame] iframe[src]")).flatMap((iframe) => {
+  const frame = iframe.closest<HTMLElement>("[data-frame]");
+  const configuredPage = frame?.dataset.screen;
+  if (!configuredPage || !frame.dataset.frame) return [];
+  try {
+    const live = iframe.contentWindow?.location;
+    const saved = new URL(previewPath(configuredPage), location.href);
+    if (live?.origin === saved.origin && live.pathname === saved.pathname && live.search === saved.search)
+      return [{ frameId: frame.dataset.frame, configuredPage, hash: live.hash }];
+  } catch { /* The iframe has navigated away from its preview entry. */ }
+  return [];
+});
+
 export function App() {
   const tabIdRef = useRef(Math.random().toString(36).slice(2, 10));
   const openedWithoutHashRef = useRef(!location.hash.slice(1));
@@ -136,9 +152,9 @@ export function App() {
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
-    return isMapHash(h) ? null : h || null;
+    return isMapHash(h) ? null : splitState(h)[0] || null;
   });
-  const [curFragment, setCurFragment] = useState("");
+  const [curFragment, setCurFragment] = useState(() => splitState(pageHash())[1]);
   const [mapRoute, setMapRoute] = useState<string | null>(() => {
     const h = pageHash();
     return isMapHash(h) ? h : null;
@@ -152,6 +168,15 @@ export function App() {
   const [mode, setModeState] = useState<ViewerMode>(null);
   const [theme, setTheme] = useState<string>(getTheme);
 
+  const [cornerOpen, setCornerOpen] = useState(() => ssGet("cd-flow-chat") === "1");
+  const [reviewFocus, setReviewFocus] = useState<ReviewFocus | null>(null);
+  const [reviewActive, setReviewActive] = useState(false);
+  const reviewIntent = useRef("");
+  const onReviewIntent = useCallback((text: string) => { reviewIntent.current = text; }, []);
+  const getReviewIntent = useCallback(() => reviewIntent.current, []);
+  const [reviewAgent, setReviewAgent] = useState<{ id: string; model?: string | null; effort?: string | null }>({ id: "codex" });
+  const [boardPicks, setBoardPicks] = useState<Record<string, ReviewPick[]>>({});
+  const [pagePicks, setPagePicks] = useState<ReviewPick[]>([]);
   const [activeTab, setActiveTab] = useState<SidebarTab>(() => {
     const t = lsGet("cd-ltab");
     return t === "files" || t === "comments" ? t : "chat";
@@ -213,9 +238,43 @@ export function App() {
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
 
-  const leftHidden = mob ? mobHideLeft : deskHideLeft;
+
   const inMap = mapRoute !== null;
   const activeFlow = flowsData.flows.find((f) => f.id === flowOfHash(mapRoute)) ?? flowsData.flows[0] ?? null;
+
+  const corner = inMap && !!activeFlow;
+  const leftHidden = corner ? !cornerOpen : mob ? mobHideLeft : deskHideLeft;
+  const scopeKey = corner ? "flow:" + activeFlow.id : "page:" + (cur ?? "") + "#" + curFragment;
+  const picks = useMemo<ReviewPick[]>(() => {
+    if (!corner) return inMap ? [] : pagePicks;
+    let stored = boardPicks[scopeKey];
+    if (!stored) {
+      try { stored = JSON.parse(ssGet("cd-picks:" + scopeKey) || "[]"); } catch { stored = []; }
+    }
+    return (stored ?? []).filter((p) => activeFlow.frames.some((f) => f.id === p.frameId));
+  }, [corner, inMap, scopeKey, boardPicks, pagePicks, activeFlow]);
+  const setPicks = useCallback((next: ReviewPick[]) => {
+    if (!corner) { setPagePicks(next); return; }
+    ssSet("cd-picks:" + scopeKey, JSON.stringify(next));
+    setBoardPicks((old) => ({ ...old, [scopeKey]: next }));
+  }, [corner, scopeKey]);
+  const cornerToggle = useCallback(() => {
+    setCornerOpen((old) => { ssSet("cd-flow-chat", old ? "" : "1"); return !old; });
+  }, []);
+  const boardRef = useRef({ corner, toggle: cornerToggle });
+  boardRef.current = { corner, toggle: cornerToggle };
+
+  useEffect(() => {
+    if (inMap || !reviewFocus) return;
+    const iframe = fr1Ref.current;
+    const el = iframe?.contentDocument && reviewNodes(iframe.contentDocument).find(({ node }) => node.id === reviewFocus.elementId)?.element;
+    if (el && "style" in el) {
+      const restore = showProposal(el as HTMLElement, reviewFocus);
+      el.classList.add("__cd-review");
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      return () => { el.classList.remove("__cd-review"); restore?.(); };
+    }
+  }, [inMap, reviewFocus]);
 
   const toast = useCallback((t: string) => {
     setToastText(t);
@@ -283,8 +342,10 @@ export function App() {
       curRef.current = p;
       setCurState(p);
       setCurFragment(state);
+      setPagePicks([]);
       setMapRoute(null);
-      if (pageHash() !== p) location.hash = pagePath(p);
+      const route = state ? p + "#" + state : p;
+      if (pageHash() !== route) location.hash = pagePath(route);
       loadPreview(p, viewRef.current, state);
       report();
     },
@@ -328,12 +389,13 @@ export function App() {
     const l: string[] = await (await fetch("/__cd/files")).json();
     setFiles(l);
     const had = curRef.current;
-    let next = had;
+    const [existing] = splitState(had ?? "");
+    let next = existing || null;
     if (!next || !l.includes(next)) next = l[0] ?? null;
     if (next !== had) {
       curRef.current = next;
       setCurState(next);
-      if (next && !isMapHash(pageHash())) history.replaceState(null, "", "#" + pagePath(next));
+      if (next && !l.includes(existing) && !isMapHash(pageHash())) history.replaceState(null, "", "#" + pagePath(next));
       report();
     }
     return next;
@@ -352,13 +414,13 @@ export function App() {
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
-  const fetchMap = useCallback(async () => {
+  const fetchMap = useCallback(async (force = false) => {
     const d: FlowsData | null = await fetch("/__cd/flows").then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!d) return { changed: false, hasFlows: false };
     const key = JSON.stringify(d);
     const changed = key !== mapKeyRef.current;
     mapKeyRef.current = key;
-    if (changed) setFlowsData(d);
+    if (changed || force) setFlowsData(d);
     return { changed, hasFlows: d.flows.length > 0 };
   }, []);
 
@@ -383,7 +445,7 @@ export function App() {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
         toast(j.error || "Could not update the tab");
-        fetchMap();
+        fetchMap(true);
         return null;
       }
       return j as { flow?: { id: string } };
@@ -392,9 +454,9 @@ export function App() {
   );
 
   const saveFrames = useCallback(
-    (id: string, frames: FlowFrame[]) => {
+    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => {
       setFlowsData((d) => ({ flows: d.flows.map((f) => (f.id === id ? { ...f, frames } : f)) }));
-      flowRequest("/" + id, { frames });
+      flowRequest("/" + id, { frames, placementVersion: placementVersion(previous) });
     },
     [flowRequest]
   );
@@ -434,13 +496,14 @@ export function App() {
   useEffect(() => {
     document.body.classList.toggle("hl", leftHidden);
     document.body.classList.toggle("map", inMap);
+    document.body.classList.toggle("review-board", corner);
     document.body.classList.toggle("resp", view === "resp");
     document.body.classList.toggle("tablet", view === "768px");
     document.body.classList.toggle("phone", view === "phone");
     document.body.classList.toggle("split", view === "split");
     document.body.classList.toggle("remote", remote);
     document.body.classList.toggle("nop", currentProject === null);
-  }, [leftHidden, inMap, view, remote, currentProject]);
+  }, [leftHidden, inMap, view, remote, currentProject, corner]);
 
   // Theme application
   useEffect(() => {
@@ -692,7 +755,7 @@ export function App() {
       };
 
       const initialFile = await fetchFiles();
-      loadPreview(initialFile);
+      loadPreview(initialFile, viewRef.current, curFragmentRef.current);
       fetchComments();
       fetchAgent();
       await fetchMap();
@@ -724,7 +787,8 @@ export function App() {
         return;
       }
       setMapRoute(null);
-      if (h && h !== curRef.current) setCur(h);
+      if (h && h !== (curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : ""))) setCur(h);
+      else if (h && fr1Ref.current?.contentDocument?.location.pathname === "about:blank") setCur(h);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -751,10 +815,24 @@ export function App() {
     };
     const onVis = () => { if (!document.hidden) report(); };
     const onMsg = (e: MessageEvent) => {
+      if (e.data?.cd === "review-pick" && !mapRouteRef.current && e.origin === location.origin) {
+        const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
+        const doc = iframe?.contentDocument;
+        const target = doc?.querySelector(".__cd-sel");
+        const node = doc && target && reviewNodes(doc).find((n) => n.element === target)?.node;
+        if (node) setPagePicks([{ frameId: "page", elementId: node.id, label: node.text || node.tag }]);
+      }
+      if (e.data?.cd === "review-clear" && !mapRouteRef.current && e.origin === location.origin &&
+        [fr1Ref.current, fr2Ref.current].some((f) => !!f && f.contentWindow === e.source)) setPagePicks([]);
       if (e.data?.cd === "picked") {
         allFrames().forEach((f) => f.contentWindow !== e.source && f.contentWindow?.postMessage({ cd: "unpick" }, "*"));
       }
       if (e.data?.cd === "sidebar" && e.source && allFrames().some((f) => f.contentWindow === e.source)) toggleLeft();
+      if (e.data?.cd === "hash" && e.source === fr1Ref.current?.contentWindow && !mapRouteRef.current) {
+        const value = typeof e.data.hash === "string" ? e.data.hash.slice(1) : "";
+        setCurFragment(value);
+        setPagePicks([]);
+      }
       if (e.data?.cd === "hash" && viewRef.current === "split") {
         const other = e.source === fr1Ref.current?.contentWindow ? fr2Ref.current : e.source === fr2Ref.current?.contentWindow ? fr1Ref.current : null;
         try {
@@ -779,6 +857,7 @@ export function App() {
   }, [allFrames, goMap, report, setCur, setMode]);
 
   const toggleLeft = () => {
+    if (boardRef.current.corner) return boardRef.current.toggle();
     if (mob) setMobHideLeft((h) => !h);
     else {
       setDeskHideLeft((h) => {
@@ -999,7 +1078,8 @@ export function App() {
           onClick={() => {
             const isMob = matchMedia("(max-width:700px)").matches;
             if (isMob && !mob) setMob(true);
-            setMobHideLeft((h) => !h);
+            if (corner) cornerToggle();
+            else setMobHideLeft((h) => !h);
           }}
         >
           <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
@@ -1129,7 +1209,11 @@ export function App() {
         </div>
       </header>
 
-      <aside className="l" id="lside" ref={lsideRef} data-tab={activeTab}>
+      {corner && <button type="button" className="review-launch" aria-controls="lside" aria-expanded={cornerOpen} onClick={() => {
+        if (!cornerOpen) selectTab("chat");
+        cornerToggle();
+      }}>{cornerOpen ? "Hide panel" : "Chat"}{!cornerOpen && picks.length > 0 ? ` · ${picks.length}` : ""}</button>}
+      <aside className={`l${corner ? " review-corner" : ""}`} id="lside" ref={lsideRef} data-tab={activeTab}>
         <div id="ltabs" role="tablist">
           <button id="tab-chat" role="tab" aria-selected={activeTab === "chat"} onClick={() => selectTab("chat")}>
             Chat
@@ -1183,7 +1267,15 @@ export function App() {
           )}
         </div>
 
-        <ChatPane tabId={tabIdRef.current} activeTab={activeTab} comments={comments} />
+        {!remote && <Review key={scopeKey} visible={!leftHidden && activeTab === "chat"} scopeKey={scopeKey}
+          scopeTitle={corner ? activeFlow.title : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
+          flowId={corner ? activeFlow.id : undefined} page={!inMap && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
+          frameCount={corner ? activeFlow.frames.length : 0}
+          getFrameStates={corner ? liveReviewFrameStates : undefined}
+          getViewport={!inMap ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
+          theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={() => { setPicks([]); selectBoardElement(null); if (!corner) sendToFrames({ cd: "clear" }); }}
+          onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} />}
+        <ChatPane tabId={tabIdRef.current} activeTab={activeTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent} />
 
         <div id="cm" role="tabpanel">
           {!comments.length ? (
@@ -1222,6 +1314,10 @@ export function App() {
         onToast={toast}
         onFrameLoad={onFrameLoad}
         onNewTab={newTab}
+        picks={picks}
+        onPicks={setPicks}
+        reviewFocus={reviewFocus}
+        reviewActive={reviewActive}
       />
 
       <main ref={mainRef}>
@@ -1373,7 +1469,7 @@ export function App() {
         </div>
       </main>
 
-      {mob && !leftHidden && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
+      {mob && !leftHidden && !corner && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
 
       <div id="pick">
         {currentProject === null && (
