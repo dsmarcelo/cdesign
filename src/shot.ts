@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 
 export type ShotOpts = {
   url: string;
@@ -12,6 +13,7 @@ export type ShotOpts = {
   maxEdge: number; // longest side of the image in px (Claude downsizes anything above ~1568)
   maxHeight: number; // page shots taller than this (CSS px) are cropped from the top; 0 = never crop
   y: number; // page shots: start this many CSS px from the top
+  captureReview?: { height: number; inspect: string; inspectOnly?: boolean; token: string };
   responsive?: boolean; // one image with mobile, tablet (portrait) and desktop side by side; `width` is ignored
 };
 /** Device viewports for `responsive` shots: iPhone-size phone, tablet in portrait, desktop. */
@@ -20,7 +22,7 @@ export const RESPONSIVE_SIZES = [
   { label: "Tablet (portrait)", width: 768, height: 1024 },
   { label: "Desktop", width: 1280, height: 800 },
 ] as const;
-export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number };
+export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown };
 
 const CANDIDATES = [
   process.env.CDESIGN_CHROME,
@@ -86,8 +88,12 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
   };
   const send = (method: string, params: object = {}, sessionId?: string) =>
     new Promise<any>((ok, fail) => { const id = ++n; waiting.set(id, { ok, fail }); sock.send(JSON.stringify({ id, method, params, sessionId })); });
-  const until = (method: string, ms: number) =>
-    new Promise<void>((ok) => { const t = setTimeout(ok, ms); events.push((m) => m.method === method && (clearTimeout(t), ok())); });
+  const until = (method: string, ms: number, id: string) => new Promise<void>((ok) => {
+    const done = () => { clearTimeout(t); events.splice(events.indexOf(listener), 1); ok(); };
+    const listener = (m: any) => { if (m.method === method && m.sessionId === id) done(); };
+    const t = setTimeout(done, ms);
+    events.push(listener);
+  });
 
   // One page load + capture at a given viewport, in its own tab.
   const shoot = async (o: ShotOpts, height: number): Promise<ShotResult> => {
@@ -101,12 +107,52 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     };
 
     await cmd("Page.enable");
-    await cmd("Emulation.setDeviceMetricsOverride", { width: o.width, height, deviceScaleFactor: 1, mobile: o.width <= 500 });
+    let responseStatus = 0;
+    const inFlight = new Set<string>();
+    let networkChange = Date.now();
+    if (o.captureReview) {
+      await cmd("Network.enable");
+      await cmd("Network.setCacheDisabled", { cacheDisabled: true });
+      await cmd("Network.setBypassServiceWorker", { bypass: true });
+      events.push((m) => {
+        if (m.sessionId !== sessionId) return;
+        if (m.method === "Network.responseReceived" && m.params.type === "Document") responseStatus = m.params.response.status;
+        if (m.method === "Network.requestWillBeSent") {
+          inFlight.add(m.params.requestId);
+          networkChange = Date.now();
+        } else if (m.method === "Network.loadingFinished" || m.method === "Network.loadingFailed") {
+          inFlight.delete(m.params.requestId);
+          networkChange = Date.now();
+        }
+      });
+      await cmd("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+      events.push((m) => {
+        if (m.method !== "Fetch.requestPaused" || m.sessionId !== sessionId) return;
+        const { request, requestId } = m.params;
+        const target = new URL(request.url);
+        let path: string | undefined;
+        try { path = decodeURIComponent(target.pathname); } catch { /* Malformed paths are not review resources. */ }
+        const allowed = path && target.origin === new URL(o.url).origin && reviewResource(path, request.method);
+        const headers = Object.entries(request.headers as Record<string, string>)
+          .filter(([name]) => name.toLowerCase() !== REVIEW_CAPTURE_HEADER)
+          .map(([name, value]) => ({ name, value }));
+        headers.push({ name: REVIEW_CAPTURE_HEADER, value: o.captureReview!.token });
+        void (allowed ? cmd("Fetch.continueRequest", { requestId, headers })
+          : cmd("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })).catch(() => {});
+      });
+    }
+    await cmd("Emulation.setDeviceMetricsOverride", { width: o.width, height, deviceScaleFactor: 1, mobile: !o.captureReview && o.width <= 500 });
     if (o.theme) await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: o.theme }] });
-    const loaded = until("Page.loadEventFired", 20000);
+    const loaded = until("Page.loadEventFired", 12000, sessionId);
     const nav = await cmd("Page.navigate", { url: o.url });
     if (nav.errorText) throw new Error(`could not load ${o.url}: ${nav.errorText}`);
     await loaded;
+    if (o.captureReview) {
+      if ((await ev("location.pathname")) !== new URL(o.url).pathname)
+        throw new Error("Preview redirected during capture");
+      if (nav.isDownload) throw new Error("Preview downloaded instead of rendering");
+      if (responseStatus >= 400) throw new Error(`Preview returned HTTP ${responseStatus}.`);
+    }
     if (o.theme) await ev(`document.documentElement.setAttribute("data-theme", ${JSON.stringify(o.theme)})`);
     await ev(`new Promise((resolve, reject) => {
       const start = Date.now();
@@ -119,10 +165,18 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     const previewError = await ev(`document.getElementById('__cd-error')?.textContent`);
     if (previewError) throw new Error(previewError);
     // fonts and images settle, then two frames so layout/transitions are done
-    await ev(`Promise.all([document.fonts.ready, ...[...document.images].map(i => i.decode().catch(() => {}))]).then(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 150)))`);
+    await ev(`Promise.race([new Promise(r => setTimeout(r, 2000)), Promise.all([document.fonts.ready, ...[...document.images].map(i => i.decode().catch(() => {}))])]).then(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 150)))`);
+    if (o.captureReview) {
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline && (inFlight.size || Date.now() - networkChange < 120)) await Bun.sleep(30);
+      if (inFlight.size) throw new Error("Preview requests did not finish before review evidence could be verified.");
+    }
 
     let x = 0, y = 0, w: number, h: number, note = "";
-    if (o.selector) {
+    const review = o.captureReview ? await ev(o.captureReview.inspect) : undefined;
+    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review };
+    if (o.captureReview) { w = o.width; h = height; }
+    else if (o.selector) {
       const r = await ev(`(() => {
         const el = document.querySelector(${JSON.stringify(o.selector)});
         if (!el) return null;
@@ -153,11 +207,11 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     const { data } = await cmd("Page.captureScreenshot", params);
     if (scale < 1 && !note) note = `scaled to ${Math.round(scale * 100)}% to fit ${o.maxEdge}px`;
     send("Target.closeTarget", { targetId }).catch(() => {});
-    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h };
+    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review };
   };
 
   try {
-    if (!o.responsive) return await shoot(o, 900);
+    if (!o.responsive) return await shoot(o, o.captureReview?.height ?? 900);
     // Capture each device at its natural size (lossless, never downscaled), then compose one labelled image.
     const parts: { label: string; width: number; shot: ShotResult }[] = [];
     for (const d of RESPONSIVE_SIZES)

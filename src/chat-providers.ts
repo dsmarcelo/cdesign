@@ -52,6 +52,7 @@ export type TurnImage = { path: string; mime: string };
 export type StartOptions = {
   root: string;
   fullAccess: boolean;
+  reviewOnly?: boolean;
   model?: string;
   effort?: string;
   /** Provider session to continue after its process died (only providers that can resume use it). */
@@ -141,7 +142,7 @@ class CodexSession implements ProviderSession {
   private asked = new Map<string, { rpcId: unknown }>(); // pending approvals, keyed by String(request id)
   private titles = new Map<string, string>(); // itemId -> what the item is, to describe file-change approvals
   constructor(private o: StartOptions, bin: string) {
-    this.proc = Bun.spawn([bin, "app-server"], { cwd: o.root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    this.proc = Bun.spawn([bin, "app-server", ...(o.reviewOnly ? ["-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.code_mode=false"] : [])], { cwd: o.root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     this.read(this.proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     this.drainErr(this.proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
     this.proc.exited.then((code) => {
@@ -169,7 +170,15 @@ class CodexSession implements ProviderSession {
   }
   async init() {
     await this.handshake();
-    const policy = { cwd: this.o.root, ...(this.o.model ? { model: this.o.model } : {}), approvalPolicy: this.o.fullAccess ? "never" : "on-request", sandbox: this.o.fullAccess ? "danger-full-access" : "workspace-write" };
+    let reviewConfig: Record<string, unknown> | undefined;
+    if (this.o.reviewOnly) {
+      const current = await this.call("config/read", { cwd: this.o.root, includeLayers: false }, 15000);
+      if (!rec(current?.config)) throw new Error("Codex could not read its effective tool configuration.");
+      const names = Object.keys(rec(current.config.mcp_servers) ?? {});
+      if (names.some((name) => !/^[a-z0-9_-]+$/i.test(name))) throw new Error("Codex has an external tool name that cannot be disabled safely.");
+      reviewConfig = Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, false]));
+    }
+    const policy = { cwd: this.o.root, ...(this.o.model ? { model: this.o.model } : {}), approvalPolicy: this.o.reviewOnly || this.o.fullAccess ? "never" : "on-request", sandbox: this.o.reviewOnly ? "read-only" : this.o.fullAccess ? "danger-full-access" : "workspace-write", ...(this.o.reviewOnly ? { ephemeral: true, config: reviewConfig } : {}) };
     // a saved conversation continues its own thread (never "the latest one")
     const r = this.o.resume ? await this.call("thread/resume", { threadId: this.o.resume, ...policy }, 15000) : await this.call("thread/start", policy, 15000);
     // (turn/start repeats the policy per turn, so a mode change between turns needs no new thread)
@@ -177,6 +186,17 @@ class CodexSession implements ProviderSession {
     if (!id) throw new Error("Codex returned no thread id (unsupported app-server protocol)");
     this.thread = id;
     this.sessionId = id;
+    if (this.o.reviewOnly) {
+      let cursor: string | undefined;
+      for (let page = 0; page < 5; page++) {
+        const result = await this.call("mcpServerStatus/list", { threadId: id, limit: 50, cursor }, 15000);
+        if (!Array.isArray(result?.data) || result.data.some((entry: any) => entry?.runtimeStatus !== "disabled"))
+          throw new Error("Codex could not confirm that external tools are disabled for review.");
+        cursor = str(result.nextCursor);
+        if (!cursor) return;
+      }
+      throw new Error("Codex has too many external tools to verify safely.");
+    }
   }
   private write(msg: object) {
     try {
@@ -258,6 +278,7 @@ class CodexSession implements ProviderSession {
     }
   }
   private serverRequest(rpcId: unknown, method: string, params: Record<string, any>) {
+    if (this.o.reviewOnly) { this.write({ id: rpcId, error: { code: -32601, message: "Requests are disabled during review" } }); return; }
     const key = String(rpcId);
     const known = method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval";
     if (known && (params.threadId === undefined || params.threadId === this.thread) && (params.turnId === undefined || !this.turn || params.turnId === this.turn)) {
@@ -288,8 +309,8 @@ class CodexSession implements ProviderSession {
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
       input: [{ type: "text", text, text_elements: [] }, ...images.map((i) => ({ type: "localImage", path: i.path }))],
-      approvalPolicy: fullAccess ? "never" : "on-request",
-      sandboxPolicy: fullAccess ? { type: "dangerFullAccess" } : { type: "workspaceWrite" },
+      approvalPolicy: this.o.reviewOnly || fullAccess ? "never" : "on-request",
+      sandboxPolicy: this.o.reviewOnly ? { type: "readOnly", networkAccess: false } : fullAccess ? { type: "dangerFullAccess" } : { type: "workspaceWrite" },
     }, 20000);
     const id = str(rec(r?.turn)?.id);
     if (id && !this.turn) { this.turn = id; this.o.onEvent({ type: "turn.started", turnId: id }); }

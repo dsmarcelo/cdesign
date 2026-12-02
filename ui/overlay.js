@@ -12,6 +12,7 @@
   @media (forced-colors:none){
     :is(.__cd-pop,.__cd-insp),:is(.__cd-pop,.__cd-insp) *{scrollbar-width:thin;scrollbar-color:#737373 transparent}
   }
+  .__cd-review{outline:3px solid #6366f1!important;outline-offset:3px}
   .__cd-hl{outline:2px solid #fafafa!important;outline-offset:1px;cursor:crosshair!important}
   .__cd-sel{outline:2px dashed #fafafa!important;outline-offset:2px}
   .__cd-pin{position:absolute;z-index:2147483646;width:22px;height:22px;border-radius:50%;background:#fafafa;color:#000;pointer-events:none;
@@ -89,6 +90,7 @@
   };
   const pick = (el) => {
     highlight(el);
+    parent.postMessage({ cd: "review-pick" }, location.origin);
     parent.postMessage({ cd: "picked" }, "*"); // the other split preview drops its outline
     post(selectionOf(el));
     inspect(el);
@@ -469,7 +471,7 @@
       if (mode !== "comment") document.querySelector(".__cd-pop")?.remove();
       if (mode !== "select") closeInsp();
     }
-    if (e.data?.cd === "clear" && (picked || tab)) { unpick(); post(null); }
+    if (e.data?.cd === "clear" && (picked || tab)) { unpick(); post(null); parent.postMessage({ cd: "review-clear" }, location.origin); }
     if (e.data?.cd === "pins") { pins(); restore(); }
     if (e.data?.cd === "unpick") unpick();
     if (e.data?.cd === "focus") {

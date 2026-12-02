@@ -204,10 +204,14 @@ export function ChatPane({
   tabId,
   activeTab,
   comments,
+  onAgent,
+  onIntent,
 }: {
   tabId: string;
   activeTab: SidebarTab;
   comments: CommentItem[];
+  onAgent?: (agent: { id: string; model?: string | null; effort?: string | null }) => void;
+  onIntent?: (intent: string) => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -229,12 +233,16 @@ export function ChatPane({
     model: null,
     effort: null,
   });
+  useEffect(() => {
+    onAgent?.(conv?.id ? { id: conv.id } : { id: selectedProvider || "codex", model: fresh.model, effort: fresh.effort });
+  }, [conv?.id, selectedProvider, fresh.model, fresh.effort, onAgent]);
   const [note, setNote] = useState<{ text: string; err: boolean; go?: string }>({ text: "", err: false });
   const [menu, setMenu] = useState<null | "convs" | "picker">(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [answeredApprovals, setAnsweredApprovals] = useState<Set<string>>(() => new Set());
   const [atBottom, setAtBottom] = useState(true);
   const [draftText, setDraftText] = useState("");
+  useEffect(() => { onIntent?.(draftText); }, [draftText, onIntent]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);

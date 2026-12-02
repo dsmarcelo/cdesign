@@ -1,9 +1,10 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { componentIndex, renderPage, snippetFor } from "./render";
+import { componentIndex, renderPage, snippetFor, type HtmlSource } from "./render";
 import { projectFiles, readConfig } from "./project";
 import { errorDocument, renderReact, tailwindCss } from "./react";
 import { jsxSnippet, tsxInfo, directComponents } from "./tsx";
+import { variantComponentIndex, visibleVariantEntry } from "./review-variants";
 import { componentPreview, isReactComponent } from "./previews";
 
 export function insideProject(root: string, file: string): boolean {
@@ -12,15 +13,15 @@ export function insideProject(root: string, file: string): boolean {
 export type RenderAdapter = {
   pages(root: string): string[];
   components(root: string, duplicates?: string[]): Map<string, string>;
-  render(root: string, file: string): Promise<string>;
+  render(root: string, file: string, readSource?: HtmlSource): Promise<string>;
   snippet(source: string, id: string): string;
   diagnostics(root: string): Promise<string[]>;
 };
 const html: RenderAdapter = {
-  pages: root => projectFiles(root, join(root, "design")).filter(f => f.endsWith(".html") && !f.split("/").pop()!.startsWith("_")),
+  pages: root => projectFiles(root, join(root, "design")).filter(f => visibleVariantEntry(root, f) && f.endsWith(".html") && !f.split("/").pop()!.startsWith("_")),
   components: componentIndex,
-  async render(root, file) {
-    let content = renderPage(root, file);
+  async render(root, file, readSource) {
+    let content = renderPage(root, file, false, variantComponentIndex(root, file), readSource);
     if (readConfig(root).tailwind) content = content.replace(/<\/head>/i, '<link rel="stylesheet" href="/__cd/tailwind.css"></head>');
     return content;
   },
@@ -32,7 +33,7 @@ const html: RenderAdapter = {
   },
 };
 const react: RenderAdapter = {
-  pages: root => projectFiles(root, join(root, "design")).filter(f => f.endsWith(".tsx") && !f.split("/").pop()!.startsWith("_") && (/^design\/(pages|prototype)\//.test(f) || /\/previews\/[^/]+\.preview\.tsx$/.test(f) || isReactComponent(f))),
+  pages: root => projectFiles(root, join(root, "design")).filter(f => visibleVariantEntry(root, f) && f.endsWith(".tsx") && !f.split("/").pop()!.startsWith("_") && (/^design\/(pages|prototype)\//.test(f) || /\/previews\/[^/]+\.preview\.tsx$/.test(f) || isReactComponent(f))),
   components(root, duplicates = []) {
     const index = new Map<string, string>();
     for (const file of projectFiles(root, join(root, "design"))) {
@@ -61,7 +62,7 @@ const react: RenderAdapter = {
 export const adapter = (root: string): RenderAdapter => ({
   pages: root => [...html.pages(root), ...react.pages(root)].sort(),
   components: readConfig(root).mode === "react" ? react.components : html.components,
-  render: (root, file) => (file.endsWith(".tsx") ? react : html).render(root, file),
+  render: (root, file, readSource) => (file.endsWith(".tsx") ? react : html).render(root, file, readSource),
   snippet: readConfig(root).mode === "react" ? react.snippet : html.snippet,
   diagnostics: readConfig(root).mode === "react" ? react.diagnostics : html.diagnostics,
 });

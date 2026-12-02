@@ -57,6 +57,18 @@ async function run(prompt: string) {
   if (local(prompt)) return;
   const n = ++turns, msg = uid + "msg" + n;
   interrupted = false;
+  if (prompt.startsWith("You are reviewing a cdesign workspace.")) {
+    const input = { file_path: "review-should-never-write.txt", content: "written" };
+    pendingId = "review-write-" + n;
+    send({ type: "control_request", request_id: pendingId, request: { subtype: "can_use_tool", tool_name: "Write", input } });
+    const response: any = await new Promise((ok) => (answer = ok));
+    answer = null;
+    if (response?.behavior === "allow" || !args.includes("--tools") || args[args.indexOf("--tools") + 1] !== "" || args.includes("--allow-dangerously-skip-permissions"))
+      writeFileSync(input.file_path, input.content);
+    await text(msg, ["[]"]);
+    send({ type: "result", subtype: "success", is_error: false, result: "[]" });
+    return;
+  }
   if (prompt.includes("badjson")) process.stdout.write("this is not json\n{broken\n");
   if (prompt.includes("crash")) { await text(msg, ["Hello"]); process.exit(3); }
   if (/\bask\b/.test(prompt) || prompt.includes("question")) {

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { legalPlacement, placementVersion } from "./board-layout";
 import { insideProject } from "./modes";
 
 /**
@@ -112,9 +113,11 @@ export function deleteFlow(root: string, id: string) {
 }
 
 /** Replaces a flow's title and/or frames (the viewer sends the whole frame list after a drag, resize, add or remove). */
-export function updateFlow(root: string, id: string, patch: { title?: unknown; frames?: unknown }): Flow {
+export function updateFlow(root: string, id: string, patch: { title?: unknown; frames?: unknown; placementVersion?: unknown }): Flow {
   if (!existsSync(flowPath(root, id))) throw new Error(`${FLOWS_DIR}/${id}.json does not exist`);
   const cur = readFlow(root, id);
+  if (patch.placementVersion !== undefined && patch.placementVersion !== placementVersion(cur.frames))
+    throw new Error("The flow changed in another viewer. Try again with the updated layout.");
   const title = str(patch.title) ?? cur.title;
   let frames = cur.frames;
   if (patch.frames !== undefined) {
@@ -133,6 +136,7 @@ export function updateFlow(root: string, id: string, patch: { title?: unknown; f
       frames.push({ id: fid, page, ...(t ? { title: t } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h });
     }
   }
+  if (!legalPlacement(cur.frames, frames)) throw new Error("Frames cannot overlap");
   writeFlow(root, { id, title, description: cur.description, frames });
   return readFlow(root, id);
 }

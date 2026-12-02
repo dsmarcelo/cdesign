@@ -150,6 +150,64 @@ export class ProjectChat {
 
   get busy() { return this.active; }
 
+  private reviewQueue: Promise<unknown> = Promise.resolve();
+  private reviewAbort?: (reason: Error) => void;
+
+  /** A review reserves the same project slot as chat, including capture and all batches. */
+  review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number) => Promise<string>) => Promise<T>) {
+    const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
+    const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
+    const providerId = selected?.provider ?? (typeof config.id === "string" ? config.id : "codex");
+    const provider = Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined;
+    if (!provider) throw new ChatError(400, "Unknown review agent");
+    const settings = { model: selected?.model ?? settingOf(config.model, "model") ?? undefined, effort: selected?.effort ?? settingOf(config.effort, "effort") ?? undefined };
+    const result = this.reviewQueue.then(async () => {
+      if (!selected && (settings.model || settings.effort)) await checkSettings(provider.id, settings.model ?? null, settings.effort ?? null);
+      while (this.active && !this.closed) await Bun.sleep(100);
+      if (this.closed) throw new ChatError(409, "The project was closed");
+      this.active = true;
+      this.emit({ type: "list" }, null);
+      try {
+        return await job((prompt, images = [], timeout = 120_000) => this.reviewTurn(provider, settings, prompt, images, timeout));
+      } finally {
+        this.active = false;
+        this.emit({ type: "list" }, null);
+      }
+    });
+    this.reviewQueue = result.catch(() => {});
+    return result;
+  }
+
+  private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number) {
+    if (this.closed) throw new ChatError(409, "The project was closed");
+    let child: { close(): void } | undefined;
+    let done = false;
+    const task = new Promise<string>((resolve, reject) => {
+      const abort = (error: Error) => { done = true; child?.close(); reject(error); };
+      this.reviewAbort = abort;
+      const messages: string[] = [];
+      void provider.start({
+        root: this.root, ...settings, fullAccess: false, reviewOnly: true,
+        onSpawn: (spawned) => { child = spawned; if (done) child.close(); },
+        onExit: (error) => abort(new ChatError(502, error)),
+        onEvent: (event) => {
+          if (event.type === "item.completed" && event.item.kind === "message" && event.item.text)
+            messages.push(event.item.text);
+          if (event.type === "turn.completed") {
+            if (event.status === "completed") resolve(messages.at(-1) ?? "");
+            else abort(new ChatError(502, event.error ?? "Review turn did not complete"));
+          }
+        },
+      }).then(async (session) => {
+        child = session;
+        if (done || this.closed) return session.close();
+        await session.send(prompt, false, settings, images);
+      }).catch((e) => abort(new ChatError(502, e.message)));
+    });
+    const timeout = setTimeout(() => this.reviewAbort?.(new ChatError(504, "The review agent timed out")), maxTime);
+    return task.finally(() => { done = true; clearTimeout(timeout); this.reviewAbort = undefined; child?.close(); });
+  }
+
   private list() {
     return [...this.convs.values()].sort((a, b) => b.updatedAt - a.updatedAt)
       .map((c) => ({ id: c.id, title: c.title, provider: c.provider, updatedAt: c.updatedAt, status: c.status, last: c.last }));
@@ -435,7 +493,8 @@ export class ProjectChat {
   /** Daemon shutdown or project removal: a running turn ends as interrupted (saved), its agent process is killed, pending requests close. */
   close() {
     clearTimeout(this.stopTimer);
-    if (this.active) {
+    this.reviewAbort?.(new ChatError(409, "The project was closed"));
+    if (this.active && this.activeId) {
       this.gen++;
       this.noteSession();
       this.killStarting();

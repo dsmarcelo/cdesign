@@ -133,3 +133,7 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   .page-bar #w,.page-bar #devs{display:none}
 }
 @media (pointer:coarse){.board-comment textarea,.cv-add input{font-size:16px}}
+.cv-blocked{position:absolute;z-index:6;top:56px;left:50%;translate:-50% 0;color:#fed7aa;background:#431407;border:1px solid #fb923c;border-radius:7px;padding:6px 10px;pointer-events:none}
+.cv .frame.blocked{outline:3px solid #fb923c}
+.frame:focus-within .frame-acts{display:inline-flex}
+.cv .cv-review-target{outline:calc(2px / var(--z,1)) solid #818cf8;background:#818cf80d}

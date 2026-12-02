@@ -61,7 +61,10 @@ class ClaudeSession implements ProviderSession {
   private seen = 0;
   constructor(private o: StartOptions, bin: string) {
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-      "--permission-prompt-tool", "stdio", "--permission-mode", "default", "--allow-dangerously-skip-permissions"];
+      "--permission-prompt-tool", "stdio", "--permission-mode", "default"];
+    if (o.reviewOnly) args.push("--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+      "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--no-session-persistence");
+    else args.push("--allow-dangerously-skip-permissions");
     if (o.model) args.push("--model", o.model);
     if (o.effort) args.push("--effort", o.effort);
     if (o.resume) args.push("--resume", o.resume);
@@ -225,6 +228,7 @@ class ClaudeSession implements ProviderSession {
     const id = String(m.request_id);
     const req = rec(m.request) ?? {};
     if (req.subtype === "can_use_tool") {
+      if (this.o.reviewOnly) { this.reply(id, { behavior: "deny", message: "Tools are disabled during review." }); return; }
       const tool = str(req.tool_name) ?? "tool";
       if (QUESTION_TOOLS.has(tool)) { // a question the user would have to answer in the terminal: never approve, tell the agent
         this.reply(id, { behavior: "deny", message: "The user cannot answer questions in this chat. Continue with your best judgment or explain what you need." });

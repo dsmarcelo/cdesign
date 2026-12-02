@@ -1,3 +1,6 @@
+import { legalPlacement } from "../src/board-layout";
+import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
+import { showProposal, type ReviewFocus } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -162,6 +165,10 @@ export function Canvas({
   onToast,
   onFrameLoad,
   onNewTab,
+  picks,
+  onPicks,
+  reviewFocus,
+  reviewActive,
 }: {
   visible: boolean;
   flow: Flow | null;
@@ -172,10 +179,14 @@ export function Canvas({
   onToolChange: (tool: "select" | "comment") => void;
   onElementSelect: (element: BoardElement | null) => void;
   onOpen: (page: string) => void;
-  onSave: (flow: string, frames: FlowFrame[]) => void;
+  onSave: (flow: string, frames: FlowFrame[], previous: FlowFrame[]) => void;
   onToast?: (msg: string) => void;
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onNewTab: () => void;
+  picks: ReviewPick[];
+  onPicks: (picks: ReviewPick[]) => void;
+  reviewFocus: ReviewFocus | null;
+  reviewActive: boolean;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -192,10 +203,14 @@ export function Canvas({
   const iframesRef = useRef<Set<HTMLIFrameElement>>(new Set());
   const [hand, setHand] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = picks.find((p) => !p.elementId)?.frameId ?? null;
+  const setSelected = (id: string | null) => onPicks(id ? [{ frameId: id, label: frameTitle(framesRef.current.find((f) => f.id === id)!) }] : []);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const [reviewBox, setReviewBox] = useState<Box | null>(null);
+  const reviewCamera = useRef<number | null>(null);
   const [hover, setHover] = useState<Box | null>(null);
-  const [picked, setPicked] = useState<Box | null>(null);
-  const pickedEl = useRef<Element | null>(null);
+  const [pickedBoxes, setPickedBoxes] = useState<Box[]>([]);
+  const picked = pickedBoxes.at(-1) ?? null;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<BoardElement | null>(null);
   const [adding, setAdding] = useState(false);
@@ -217,13 +232,11 @@ export function Canvas({
     framesRef.current = next;
     setFramesState(next);
   };
-  const save = (next = framesRef.current) => {
-    if (flowId) onSave(flowId, next);
+  const save = (next: FlowFrame[], previous: FlowFrame[]) => {
+    if (flowId) onSave(flowId, next, previous);
   };
 
   const clearPick = useCallback(() => {
-    pickedEl.current = null;
-    setPicked(null);
     const frame = pickedFrame.current;
     if (!frame) return;
     frame.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
@@ -275,10 +288,13 @@ export function Canvas({
   };
 
   /** Centres a canvas rectangle (canvas units) and zooms to fit it, leaving room for the labels and toolbars. */
-  const fitRect = (x: number, y: number, w: number, h: number, maxZoom: number, persist = true) => {
+  const fitRect = (x: number, y: number, w: number, h: number, maxZoom: number, persist = true, review = false) => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const vw = viewport.clientWidth, vh = viewport.clientHeight;
+    const panel = review ? document.querySelector(".review-corner")?.getBoundingClientRect() : undefined;
+    const narrow = viewport.clientWidth <= 700;
+    const vw = viewport.clientWidth - (panel && !narrow ? panel.width + 16 : 0);
+    const vh = viewport.clientHeight - (panel && narrow ? panel.height : 0);
     // Room above for the frame labels and below for the floating toolbar.
     const top = 44, bottom = 84;
     const z = Math.max(0.02, Math.min(maxZoom, (vw - 64) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
@@ -337,7 +353,7 @@ export function Canvas({
   }, [visible, cameraKey, frames.length === 0]);
 
   useEffect(() => {
-    setSelected(null);
+    setBlocked(null);
     setRenaming(null);
     setAdding(false);
     setMore(false);
@@ -493,28 +509,41 @@ export function Canvas({
     if (!f0) return;
     el.setPointerCapture(e.pointerId);
     const x0 = e.clientX, y0 = e.clientY;
+    const initial = framesRef.current;
+    const ids = new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId));
+    const keptGroup = ids.has(id);
+    if (!keptGroup) ids.clear();
+    ids.add(id);
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     let moved = false;
     dragged.current = false;
     busy.current = true;
     document.body.classList.add("drag");
     const move = (m: PointerEvent) => {
+      if (m.pointerId !== e.pointerId) return;
       if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return;
       if (!moved) {
         moved = true;
         dragged.current = true;
-        setSelected(id);
+        if (!keptGroup) setSelected(id);
       }
       const z = zoomRef.current;
-      setFrames(framesRef.current.map((f) => f.id === id ? { ...f, x: Math.round(f0.x + (m.clientX - x0) / z), y: Math.round(f0.y + (m.clientY - y0) / z) } : f));
+      const x = Math.round((m.clientX - x0) / z), y = Math.round((m.clientY - y0) / z);
+      const next = initial.map((f) => ids.has(f.id) ? { ...f, x: f.x + x, y: f.y + y } : f);
+      const legal = legalPlacement(framesRef.current, next);
+      setBlocked(legal ? null : id);
+      if (legal) setFrames(next);
     };
-    const up = () => {
+    const up = (end: PointerEvent) => {
+      if (end.pointerId !== e.pointerId) return;
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
       document.body.classList.remove("drag");
       busy.current = false;
-      if (moved) save();
-      else if (!body) setSelected(id);
+      setBlocked(null);
+      if (moved) save(framesRef.current, initial);
+      else if (!body) { clearPick(); onPicks(changeSelection(picks, { frameId: id, label: frameTitle(f0) }, additive)); }
     };
     // On window, not the element: capture can be dropped mid-drag when the frame re-renders as selected.
     addEventListener("pointermove", move);
@@ -531,23 +560,30 @@ export function Canvas({
     if (!f0) return;
     el.setPointerCapture(e.pointerId);
     const x0 = e.clientX, y0 = e.clientY;
+    const initial = framesRef.current;
     busy.current = true;
     document.body.classList.add("drag");
     const move = (m: PointerEvent) => {
+      if (m.pointerId !== e.pointerId) return;
       const z = zoomRef.current;
-      setFrames(framesRef.current.map((f) => f.id !== id ? f : {
+      const next = framesRef.current.map((f) => f.id !== id ? f : {
         ...f,
         w: dx ? Math.round(Math.max(200, Math.min(4000, f0.w + (m.clientX - x0) / z))) : f.w,
         h: dy ? Math.round(Math.max(200, Math.min(4000, f0.h + (m.clientY - y0) / z))) : f.h,
-      }));
+      });
+      const legal = legalPlacement(framesRef.current, next);
+      setBlocked(legal ? null : id);
+      if (legal) setFrames(next);
     };
-    const up = () => {
+    const up = (end: PointerEvent) => {
+      if (end.pointerId !== e.pointerId) return;
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", up);
       document.body.classList.remove("drag");
       busy.current = false;
-      save();
+      setBlocked(null);
+      save(framesRef.current, initial);
     };
     addEventListener("pointermove", move);
     addEventListener("pointerup", up);
@@ -556,15 +592,17 @@ export function Canvas({
 
   /** One size for every frame of the tab; positions scale with it so a row of frames keeps its gaps. */
   const applySize = ([w, h]: [number, number]) => {
-    const next = framesRef.current.map((f) => ({
+    const list = framesRef.current;
+    const next = list.map((f) => ({
       ...f,
       x: Math.round(f.x * (w + GAP) / (f.w + GAP)),
       y: Math.round(f.y * (h + GAP) / (f.h + GAP)),
       w,
       h,
     }));
+    if (!legalPlacement(list, next)) { onToast?.("Frame size blocked by a nearby frame."); return; }
     setFrames(next);
-    save(next);
+    save(next, list);
     requestAnimationFrame(() => fit());
   };
 
@@ -574,24 +612,26 @@ export function Canvas({
     const f: FlowFrame = { id: uniqueId(list, page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, "")), page, ...nextSlot(list), w: last?.w ?? DEFAULT_SIZE[0], h: last?.h ?? DEFAULT_SIZE[1] };
     const next = [...list, f];
     setFrames(next);
-    save(next);
+    save(next, list);
     setAdding(false);
     requestAnimationFrame(() => focusFrame(f.id));
   };
 
   const removeFrame = (id: string) => {
-    const next = framesRef.current.filter((f) => f.id !== id);
+    const list = framesRef.current;
+    const next = list.filter((f) => f.id !== id);
     setFrames(next);
-    save(next);
-    if (selected === id) setSelected(null);
+    save(next, list);
+    onPicks(picks.filter((p) => p.frameId !== id));
   };
 
   const renameFrame = (id: string, title: string) => {
     setRenaming(null);
     const t = title.trim();
-    const next = framesRef.current.map((f) => f.id !== id ? f : { ...f, ...(t ? { title: t } : { title: undefined }) });
+    const list = framesRef.current;
+    const next = list.map((f) => f.id !== id ? f : { ...f, ...(t ? { title: t } : { title: undefined }) });
     setFrames(next);
-    save(next);
+    save(next, list);
   };
 
   const reloadFrame = (id: string) => {
@@ -639,11 +679,11 @@ export function Canvas({
     };
     const keyDown = (e: KeyboardEvent) => {
       const target = e.target;
-      if (e.defaultPrevented || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
+      if (e.defaultPrevented || (reviewActive && ["enter", "d", "o"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add")))) return;
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      if (!modified && key === "escape" && (selected || picked || comment || adding || more)) {
+      if (!modified && key === "escape" && (picks.length || comment || adding || more)) {
         if (more) setMore(false);
         else if (adding) setAdding(false);
         else if (comment) closeComment();
@@ -652,7 +692,7 @@ export function Canvas({
           clearPick();
         }
       } else if (!modified && e.code === "Space") {
-        if (target instanceof Element && target.closest("button,a")) return;
+        if (target instanceof Element && target.closest("button,a,[role=button]")) return;
         space.current = true;
         setSpaceHeld(true);
       } else if (!modified && key === "h") setHand(true);
@@ -714,7 +754,7 @@ export function Canvas({
     if (target.closest(".frame-label,.rz")) return;
     if (interact || (mode === "comment" && comment)) return;
     // A click inside a frame picks the element under it; the frame itself is selected from its label.
-    setSelected(null);
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
     viewportRef.current?.focus({ preventScroll: true });
 
     const frame = card.querySelector("iframe");
@@ -729,8 +769,10 @@ export function Canvas({
           detail: (value: BoardElement) => {
             if (pickedFrame.current !== frame) pickedFrame.current?.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
             pickedFrame.current = frame;
-            pickedEl.current = element;
-            setPicked(boxOf(card.dataset.frame!, element));
+            const node = reviewNodes(preview).find((entry) => entry.element === element)?.node;
+            if (node && mode !== "comment") onPicks(changeSelection(picks, {
+              frameId: card.dataset.frame!, elementId: node.id, label: node.text || node.tag,
+            }, additive));
             onElementSelect(value);
             if (mode === "comment") setComment(value);
             found = true;
@@ -750,28 +792,73 @@ export function Canvas({
       return;
     }
     clearPick();
-    setSelected(card.dataset.frame!);
+    const frameEntry = framesRef.current.find((f) => f.id === card.dataset.frame);
+    if (frameEntry) onPicks(changeSelection(picks, { frameId: frameEntry.id, label: frameTitle(frameEntry) }, additive));
   };
 
-  /** Keep the picked element's box on it while the page lays out, re-finding it after a reload. */
-  useEffect(() => {
-    if (!picked) return;
-    let raf = 0;
-    const tick = () => {
-      let el = pickedEl.current;
-      if (el && !el.isConnected) {
-        const doc = pickedFrame.current?.contentDocument;
-        const id = el.getAttribute("data-cd-id"), file = el.getAttribute("data-cd-file");
-        el = pickedEl.current = [...doc?.querySelectorAll(`[data-cd-id="${id}"]`) ?? []].find((x) => x.getAttribute("data-cd-file") === file) ?? null;
-      }
-      if (!el) { setPicked(null); return; }
-      const next = boxOf(picked.frame, el);
-      setPicked((p) => p && !sameBox(p, next) ? next : p);
-      raf = requestAnimationFrame(tick);
+  const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
+    `[data-frame="${CSS.escape(id)}"] iframe`
+  );
+
+  useLayoutEffect(() => {
+    const elements = picks.filter((p) => p.elementId);
+    if (!visible || !elements.length) { setPickedBoxes([]); return; }
+    const update = () => {
+      const groups = new Map<string, ReturnType<typeof reviewNodes>>();
+      const boxes = elements.flatMap((p) => {
+        const doc = iframeFor(p.frameId)?.contentDocument;
+        if (!doc) return [];
+        if (!groups.has(p.frameId)) groups.set(p.frameId, reviewNodes(doc));
+        const el = groups.get(p.frameId)?.find(({ node }) => node.id === p.elementId)?.element;
+        return el ? [boxOf(p.frameId, el)] : [];
+      });
+      setPickedBoxes((old) => old.length === boxes.length && old.every((b, i) => sameBox(b, boxes[i])) ? old : boxes);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [picked?.frame, !!picked]);
+    update();
+    const timer = setInterval(update, 160);
+    return () => clearInterval(timer);
+  }, [visible, picks]);
+
+  useEffect(() => {
+    setReviewBox(null);
+    if (!visible || !reviewFocus) { reviewCamera.current = null; return; }
+    const frame = framesRef.current.find((f) => f.id === reviewFocus.frameId);
+    if (!frame) return;
+    const iframe = iframeFor(frame.id);
+    if (!iframe) return;
+    const wanted = new URL(previewPath(reviewFocus.page ?? frame.page), location.href);
+    try {
+      if (!iframe.getAttribute("src")) iframe.src = wanted.href;
+      else if (iframe.contentWindow?.location.href !== wanted.href) iframe.contentWindow?.location.replace(wanted.href);
+    } catch { iframe.src = wanted.href; }
+    const center = reviewCamera.current !== reviewFocus.turn;
+    let preview: (() => void) | undefined;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const focus = () => {
+      const doc = iframe.contentDocument;
+      const found = doc && reviewFocus.elementId && reviewNodes(doc).find(({ node }) => node.id === reviewFocus.elementId);
+      if (!found && reviewFocus.elementId && ++attempts < 50) {
+        timer = setTimeout(focus, 100);
+        return;
+      }
+      if (found && "style" in found.element) {
+        const el = found.element as HTMLElement;
+        preview = showProposal(el, reviewFocus);
+        if (center) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        const b = boxOf(frame.id, el);
+        setReviewBox(b);
+        if (center) fitRect(frame.x + b.x, frame.y + b.y, b.w, b.h, 1.7, false, true);
+      } else {
+        setReviewBox({ frame: frame.id, x: 0, y: 0, w: frame.w, h: frame.h, tag: "" });
+        if (center) fitRect(frame.x, frame.y, frame.w, frame.h, 1.25, false, true);
+        if (reviewFocus.elementId) onToast?.("The reviewed element is no longer visible in this frame.");
+      }
+      reviewCamera.current = reviewFocus.turn;
+    };
+    timer = setTimeout(focus, 35);
+    return () => { clearTimeout(timer); preview?.(); };
+  }, [visible, flowId, reviewFocus]);
 
   const boxStyle = (b: Box, f: FlowFrame) => {
     const x = Math.max(0, b.x), y = Math.max(0, b.y);
@@ -839,13 +926,13 @@ export function Canvas({
             <div className="cv-position">
               <div className="cv-canvas" ref={canvasRef}>
                 {frames.map((f) => {
-                  const sel = selected === f.id;
+                  const sel = picks.some((p) => p.frameId === f.id && !p.elementId);
                   return (
                     <div
                       key={f.id}
                       data-frame={f.id}
                       data-screen={f.page}
-                      className={`frame${sel ? " sel" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
+                      className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
                       style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
                     >
                       <div
@@ -869,7 +956,9 @@ export function Canvas({
                             }}
                           />
                         ) : (
-                          <span className="frame-name" title={f.page}>{frameTitle(f)}</span>
+                          <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
+                            onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
+                          >{frameTitle(f)}</span>
                         )}
                         <span className="frame-acts">
                           <button type="button" title="Open full page (Enter)" aria-label={`Open ${frameTitle(f)}`} onClick={() => onOpen(f.page)}>
@@ -898,11 +987,12 @@ export function Canvas({
                         />
                       </div>
                       {!interact && hover?.frame === f.id && !sameBox(hover, picked) && <i className="cv-hover" style={boxStyle(hover, f)} />}
-                      {!interact && picked?.frame === f.id && (
-                        <i className="cv-pick" style={boxStyle(picked, f)}>
-                          <span className="cv-pick-tag">{picked.tag} · {Math.round(picked.w)} × {Math.round(picked.h)}</span>
+                      {!interact && pickedBoxes.filter((box) => box.frame === f.id).map((box, i) => (
+                        <i key={i} className="cv-pick" style={boxStyle(box, f)}>
+                          <span className="cv-pick-tag">{box.tag} · {Math.round(box.w)} × {Math.round(box.h)}</span>
                         </i>
-                      )}
+                      ))}
+                      {reviewBox?.frame === f.id && <i className="cv-pick cv-review-target" style={boxStyle(reviewBox, f)} />}
                       {sel && (
                         <>
                           <i className="rz e" title="Drag to resize" onPointerDown={startResize(f.id, 1, 0)} />
@@ -931,6 +1021,7 @@ export function Canvas({
             {flow && flow.errors.length > 0 && <div className="cv-errors" role="alert">{flow.errors.join("\n")}</div>}
           </div>
 
+          {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
           {adding && flow && <AddPage files={files} onAdd={addFrame} onClose={() => setAdding(false)} />}
 
           {flow && (
