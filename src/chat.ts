@@ -178,6 +178,14 @@ export class ProjectChat {
     return result;
   }
 
+  /** A viewer action that edits files: a new chat with the review agent's provider and settings, so progress and approvals show in Chat. */
+  task(agent: unknown, text: string) {
+    const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
+    const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
+    const provider = selected?.provider ?? (typeof config.id === "string" && Object.hasOwn(PROVIDERS, config.id) ? config.id : "codex");
+    return this.send({ text, provider, model: selected?.model ?? config.model ?? null, effort: selected?.effort ?? config.effort ?? null });
+  }
+
   private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number) {
     if (this.closed) throw new ChatError(409, "The project was closed");
     let child: { close(): void } | undefined;

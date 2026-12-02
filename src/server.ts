@@ -481,6 +481,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "options") return json({ actions: review.actions(id, body) });
           if (action === "rank") return json({ actions: await review.rankActions(id, body) });
           if (action === "action") return json(await review.action(origin, id, body));
+          if (action === "discard") return json(review.discard(id, body));
           if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
           if (action === "decide") return json(review.decide(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
