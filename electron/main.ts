@@ -88,7 +88,13 @@ function showWindow(url?: string): void {
 
 function createWindow(): BrowserWindow {
   const icon = fs.existsSync(runtimePaths().icon) ? runtimePaths().icon : undefined;
-  const childOptions = { autoHideMenuBar: true, backgroundColor: "#0a0a0a", ...(icon ? { icon } : {}) };
+  // Popups on a daemon origin get the same hardening and no preload, so they never see the desktop bridge.
+  const childOptions = {
+    autoHideMenuBar: true,
+    backgroundColor: "#0a0a0a",
+    ...(icon ? { icon } : {}),
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  };
   const win = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -98,12 +104,7 @@ function createWindow(): BrowserWindow {
     backgroundColor: "#0a0a0a",
     show: !isSmokeTest,
     ...childOptions,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences: { ...childOptions.webPreferences, preload: path.join(__dirname, "preload.cjs") },
   });
 
   // The veto itself stands; the update action just has to become usable again.
