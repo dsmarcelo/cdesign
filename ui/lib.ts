@@ -69,3 +69,15 @@ export const lsGet = (k: string) => { try { return localStorage.getItem(k); } ca
 export const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 export const ssGet = (k: string) => { try { return sessionStorage.getItem(k); } catch { return null; } };
 export const ssSet = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch {} };
+
+/**
+ * Where "Add project" gets its folder: the native picker in the desktop app, the path prompt in a browser.
+ * `native` tells the caller it cannot use prompt(), which Electron does not implement.
+ */
+export async function chooseProjectFolder(
+  bridge: { pickFolder: () => Promise<string | null> } | undefined,
+  ask: (message: string) => string | null
+): Promise<{ root: string | null; native: boolean }> {
+  if (bridge) return { root: await bridge.pickFolder().catch(() => null), native: true };
+  return { root: ask("Absolute path of the project folder")?.trim() || null, native: false };
+}

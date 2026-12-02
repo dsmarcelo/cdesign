@@ -7,6 +7,7 @@ import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialog
 import {
   DEVICES,
   flowOfHash,
+  chooseProjectFolder,
   isMapHash,
   lsGet,
   lsSet,
@@ -937,13 +938,13 @@ export function App() {
   };
 
   const addFolder = async () => {
-    const root = prompt("Absolute path of the project folder");
+    const { root, native } = await chooseProjectFolder(window.cdesignDesktop, prompt);
     if (!root) return;
     const setupRes = await fetch("/__cd/setup?root=" + encodeURIComponent(root));
     const setup = await setupRes.json();
     if (!setupRes.ok) return alert(setup.error);
     const options: Record<string, unknown> = {};
-    if (!setup.existing) {
+    if (!setup.existing && !native) { // Electron has no prompt(): the app creates new projects with the default mode
       const m = prompt("Project mode: react or html", "react");
       if (m === null) return;
       if (!["react", "html"].includes(m.trim().toLowerCase())) return alert("Choose react or html");
