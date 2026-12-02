@@ -184,6 +184,8 @@ export function Canvas({
   const zoomRef = useRef(1);
   const space = useRef(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  /** The two-finger pinch's baseline (finger spread, midpoint, camera), reset whenever the finger count changes. */
+  const pinch = useRef<{ d: number; mx: number; my: number; z: number; x: number; y: number } | null>(null);
   const dragged = useRef(false);
   const busy = useRef(false);
   const obsRef = useRef<IntersectionObserver | null>(null);
@@ -335,6 +337,7 @@ export function Canvas({
     setRenaming(null);
     setAdding(false);
     pointers.current.clear();
+    pinch.current = null;
     viewportRef.current?.classList.remove("panning");
     dragged.current = false;
     space.current = false;
@@ -416,6 +419,7 @@ export function Canvas({
     if (!pan) return;
     if (!touch) e.preventDefault();
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    pinch.current = null;
     // Defer capture on touch so a stationary tap still reaches its original target.
     if (!touch || pointers.current.size > 1) {
       for (const id of pointers.current.keys()) e.currentTarget.setPointerCapture(id);
@@ -444,14 +448,24 @@ export function Canvas({
     dragged.current = true;
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.classList.add("panning");
+    const r = e.currentTarget.getBoundingClientRect();
+    const spread = () => {
+      const [a, b] = [...points.values()];
+      return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top };
+    };
+    // The baseline is taken before this move lands, from where both fingers were when the pinch began.
+    if (points.size === 2 && !pinch.current) {
+      const s = spread();
+      pinch.current = { ...s, d: Math.max(1, s.d), z: zoomRef.current, ...position.current };
+    }
     points.set(e.pointerId, current);
-    const other = [...points].find(([id]) => id !== e.pointerId)?.[1];
-    if (other && points.size === 2) {
-      const before = Math.hypot(previous.x - other.x, previous.y - other.y);
-      const after = Math.hypot(current.x - other.x, current.y - other.y);
-      const r = e.currentTarget.getBoundingClientRect();
-      setZoomAt(zoomRef.current * after / Math.max(1, before),
-        (previous.x + other.x) / 2 - r.left, (previous.y + other.y) / 2 - r.top, dx / 2, dy / 2);
+    if (points.size === 2 && pinch.current) {
+      // Zoom by the spread since the pinch began and keep the canvas point under the starting midpoint under the
+      // moving one, so steps never compound and fingers moving together only pan.
+      const p = pinch.current, { d, mx, my } = spread();
+      applyZoom(Math.max(0.02, Math.min(16, p.z * d / p.d)));
+      const ratio = zoomRef.current / p.z;
+      panTo(mx - (p.mx - p.x) * ratio, my - (p.my - p.y) * ratio);
     } else if (points.size === 1) {
       panTo(position.current.x + dx, position.current.y + dy);
     }
@@ -459,7 +473,7 @@ export function Canvas({
 
   const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "lostpointercapture" && e.target !== e.currentTarget) return;
-    pointers.current.delete(e.pointerId);
+    if (pointers.current.delete(e.pointerId)) pinch.current = null;
     if (!pointers.current.size) e.currentTarget.classList.remove("panning");
   };
 
@@ -610,6 +624,8 @@ export function Canvas({
     };
     const gestureChange = (e: Event) => {
       e.preventDefault();
+      // iOS Safari also sends pointer events for a touch pinch; those drive the camera, so only a trackpad zooms here.
+      if (pointers.current.size) return;
       const { scale, clientX, clientY } = e as MouseEvent & { scale: number };
       const r = viewport.getBoundingClientRect();
       setZoomAt(zoomRef.current * scale / previousScale, clientX - r.left, clientY - r.top);

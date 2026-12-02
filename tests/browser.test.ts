@@ -90,6 +90,68 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
         expect(Math.abs(c.h - 874 * z)).toBeLessThan(1);
         expect(Math.abs(c.gap)).toBeLessThan(1.5);
       }
+      // Touch: one input path per gesture, measured from a stable baseline.
+      const pos = async () => (await camera()).split(" ").map(parseFloat) as [number, number];
+      // Touch input is delivered with the next frame; wait for it before measuring.
+      const touch = async (type: string, touchPoints: {x: number; y: number; id: number}[]) => {
+        await cmd("Input.dispatchTouchEvent", {type, touchPoints});
+        await ev("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      };
+      const {cx, cy, left, top} = await ev(`(() => { const r = document.querySelector('.cv-viewport').getBoundingClientRect(); return {cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2), left: r.left, top: r.top}; })()`);
+      const canvasPoint = async (x: number, y: number) => { const [px, py] = await pos(), z = await scale(); return [(x - left - px) / z, (y - top - py) / z]; };
+      await key("0", "Digit0");
+      await key("-", "Minus");
+      const z0 = await scale(), anchor0 = await canvasPoint(cx, cy);
+      await touch("touchStart", [{x: cx - 50, y: cy, id: 1}, {x: cx + 50, y: cy, id: 2}]);
+      for (const d of [60, 70, 80, 90, 100]) await touch("touchMove", [{x: cx - d, y: cy, id: 1}, {x: cx + d, y: cy, id: 2}]);
+      expect(Math.abs(await scale() - z0 * 2)).toBeLessThan(0.001); // a slow pinch scales by exactly the finger spread
+      const anchor1 = await canvasPoint(cx, cy);
+      expect(Math.abs(anchor1[0] - anchor0[0]) + Math.abs(anchor1[1] - anchor0[1])).toBeLessThan(0.5);
+      // A Safari gesture event during a pointer pinch must not zoom a second time.
+      const z1 = await scale();
+      await ev(`document.querySelector('.cv-viewport').dispatchEvent(Object.assign(new Event("gesturechange", {cancelable: true}), {scale: 3, clientX: ${cx}, clientY: ${cy}}))`);
+      expect(await scale()).toBe(z1);
+      // Both fingers moving together pan without zooming.
+      const [px0, py0] = await pos();
+      await touch("touchMove", [{x: cx - 100 + 30, y: cy + 20, id: 1}, {x: cx + 100 + 30, y: cy + 20, id: 2}]);
+      expect(await scale()).toBe(z1);
+      let [px1, py1] = await pos();
+      expect([Math.round(px1 - px0), Math.round(py1 - py0)]).toEqual([30, 20]);
+      // Lifting one finger hands over to a one-finger pan without a jump.
+      await touch("touchEnd", [{x: cx + 130, y: cy + 20, id: 2}]); // lifts only finger 2
+      expect(await scale()).toBe(z1);
+      expect(await pos()).toEqual([px1, py1]);
+      await touch("touchMove", [{x: cx - 55, y: cy + 10, id: 1}]);
+      const [px2, py2] = await pos();
+      expect([Math.round(px2 - px1), Math.round(py2 - py1)]).toEqual([15, -10]);
+      await touch("touchEnd", []);
+      // A cancelled pinch leaves the camera alone and selects nothing.
+      await touch("touchStart", [{x: cx - 40, y: cy, id: 3}, {x: cx + 40, y: cy, id: 4}]);
+      await touch("touchCancel", []);
+      expect(await scale()).toBe(z1);
+      expect(await pos()).toEqual([px2, py2]);
+      expect(await ev(`!!document.querySelector(".cv-pick, .frame.sel")`)).toBe(false);
+      // A tap still picks the element under the finger.
+      await key("!", "Digit1", true);
+      const cta = await ev(`(() => { const f = document.querySelector('[data-frame="cart"] iframe'), r = f.getBoundingClientRect(), s = r.width / f.clientWidth, c = f.contentDocument.querySelector("#cta").getBoundingClientRect(); return {x: Math.round(r.left + (c.left + c.width / 2) * s), y: Math.round(r.top + (c.top + c.height / 2) * s)}; })()`);
+      await touch("touchStart", [{...cta, id: 5}]);
+      await touch("touchEnd", []);
+      await until(() => ev(`document.querySelector('[data-frame="cart"] .cv-pick-tag')?.textContent.startsWith("button")`));
+      // Preview hands touches to the page; Hand gives them back to the canvas.
+      await key("p", "KeyP");
+      await until(() => ev(`getComputedStyle(document.querySelector('#map iframe')).pointerEvents === "auto"`));
+      const before = await camera();
+      await touch("touchStart", [{...cta, id: 6}]);
+      await touch("touchMove", [{x: cta.x + 30, y: cta.y - 40, id: 6}]);
+      await touch("touchEnd", []);
+      expect(await camera()).toBe(before);
+      await ev(`document.querySelector('.cv-toolbar button[aria-label="Hand"]').click()`);
+      await until(() => ev(`getComputedStyle(document.querySelector('#map iframe')).pointerEvents === "none"`));
+      await touch("touchStart", [{...cta, id: 7}]);
+      await touch("touchMove", [{x: cta.x + 30, y: cta.y - 40, id: 7}]);
+      await touch("touchEnd", []);
+      expect(await camera()).not.toBe(before);
+      await key("d", "KeyD");
       // Camera moves never edit the flow.
       expect(readFileSync(join(root, "design/flows/sale.json"), "utf8")).toBe(saleFile);
       return;
