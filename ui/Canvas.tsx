@@ -15,7 +15,7 @@ const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
 
-/** An element's box in its frame's own CSS pixels (the iframe is unscaled inside the zoomed canvas). */
+/** An element's box in its frame's own CSS pixels (the iframe lays out unscaled inside the transformed canvas). */
 type Box = { frame: string; x: number; y: number; w: number; h: number; tag: string };
 const boxOf = (frame: string, el: Element): Box => {
   const r = el.getBoundingClientRect();
@@ -237,7 +237,8 @@ export function Canvas({
     zoomRef.current = z;
     const canvas = canvasRef.current;
     if (canvas) {
-      (canvas.style as CSSStyleDeclaration & { zoom: string }).zoom = String(z);
+      // A transform, not CSS zoom: WebKit lays out iframes under a zoomed ancestor at the wrong size (bug 301148).
+      canvas.style.transform = `scale(${z})`;
       canvas.style.setProperty("--z", String(Math.max(z, 0.1)));
     }
     setZoomPct(Math.round(z * 100));

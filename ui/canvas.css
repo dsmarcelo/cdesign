@@ -32,7 +32,7 @@
 @media (hover:hover){.cv-modes button:hover{color:#fafafa}}
 .cv-viewport{position:relative;flex:1;min-height:0;overflow:clip;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;outline:0}
 .cv-position{position:absolute;inset:0 auto auto 0}
-.cv-canvas{position:absolute;top:0;left:0}
+.cv-canvas{position:absolute;top:0;left:0;transform-origin:0 0}
 .cv-viewport.hand,.cv-viewport.hand *{cursor:grab!important}
 .cv-viewport.panning,.cv-viewport.panning *{cursor:grabbing!important}
 .cv-viewport.hand iframe{pointer-events:none!important}

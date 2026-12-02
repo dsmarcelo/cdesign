@@ -16,7 +16,7 @@ async function until<T>(fn: () => T | Promise<T>, timeout = 15000): Promise<NonN
   throw new Error("Timed out waiting for browser state");
 }
 
-async function runBrowserChecks(mapsOnly = false) {
+async function runBrowserChecks(mapsOnly = false, mobile = false) {
   const root = mkdtempSync(join(tmpdir(), "cdesign-browser-"));
   const home = join(root, ".cdesign/home"), profile = join(root, ".cdesign/chrome");
   mkdirSync(home, {recursive: true});
@@ -60,6 +60,40 @@ async function runBrowserChecks(mapsOnly = false) {
       await until(async () => ev(`document.readyState==='complete' && document.querySelector(${JSON.stringify(selector)}) && window.__cdReady!==false`));
     };
     await cmd("Page.enable");
+    if (mobile) {
+      // A viewport-dependent page with a bottom CTA, as in a phone checkout flow.
+      const phonePage = (name: string) => `<style>body{margin:0}</style><main style="height:100vh;display:flex;flex-direction:column"><h1>${name}</h1><button id="cta" style="margin-top:auto;height:56px">Continue</button></main>`;
+      for (const name of ["Cart", "Payment", "Edit"]) put(`design/pages/${name}.html`, phonePage(name));
+      put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
+      const saleFile = readFileSync(join(root, "design/flows/sale.json"), "utf8");
+      await cmd("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+      await cmd("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5});
+      await navigate("/#flow:sale", "#map .frame iframe");
+      const key = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({key, code, shiftKey, cancelable: true})}))`);
+      const scale = async () => Number(await ev(`document.querySelector('.cv-canvas').style.transform.match(/scale\\(([^)]+)\\)/)?.[1]`));
+      const camera = () => ev("document.querySelector('.cv-position').style.translate");
+      const card = (id: string) => ev(`(() => {
+        const f = document.querySelector('[data-frame="${id}"] iframe'), doc = f.contentDocument, cta = doc?.querySelector("#cta");
+        if (!cta) return null;
+        const r = f.getBoundingClientRect(), s = r.width / f.clientWidth, c = cta.getBoundingClientRect();
+        return {inner: [doc.defaultView.innerWidth, doc.defaultView.innerHeight], w: r.width, h: r.height, gap: r.bottom - (r.top + c.bottom * s), cssZoom: getComputedStyle(document.querySelector('.cv-canvas')).zoom};
+      })()`);
+      // The live preview lays out at 402×874 at every zoom and fills its scaled card, CTA at the bottom.
+      await until(() => card("cart"));
+      for (const [steps, z] of [["-", 0.5], ["", 1], ["+", 2]] as const) {
+        await key("0", "Digit0");
+        while (Math.abs(await scale() - z) > 0.001) await key(steps, steps === "-" ? "Minus" : "Equal");
+        const c = await card("cart");
+        expect(c.inner).toEqual([402, 874]);
+        expect(c.cssZoom).toBe("1");
+        expect(Math.abs(c.w - 402 * z)).toBeLessThan(1);
+        expect(Math.abs(c.h - 874 * z)).toBeLessThan(1);
+        expect(Math.abs(c.gap)).toBeLessThan(1.5);
+      }
+      // Camera moves never edit the flow.
+      expect(readFileSync(join(root, "design/flows/sale.json"), "utf8")).toBe(saleFile);
+      return;
+    }
     if (mapsOnly) {
       put("design/pages/Unassigned.html", "<main><h1>Unassigned page</h1></main>");
       put("design/pages/AnotherFlow.html", "<main><h1>Another flow</h1></main>");
@@ -86,7 +120,7 @@ async function runBrowserChecks(mapsOnly = false) {
 
       const key = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({key, code, shiftKey, cancelable: true})}))`);
       const camera = () => ev("document.querySelector('.cv-position').style.translate");
-      const zoom = () => ev("document.querySelector('.cv-canvas').style.zoom");
+      const zoom = () => ev("document.querySelector('.cv-canvas').style.transform.match(/scale\\(([^)]+)\\)/)?.[1]");
       const before = await camera();
       expect(Number(await zoom())).toBeLessThan(1);
       await key("ArrowLeft", "ArrowLeft");
@@ -98,10 +132,11 @@ async function runBrowserChecks(mapsOnly = false) {
         const canvas = document.querySelector('.cv-canvas');
         const {left, top} = viewport.getBoundingClientRect();
         const x = Math.round(left + 100), y = Math.round(top + 100);
-        const before = canvas.getBoundingClientRect();
+        const scale = () => Number(canvas.style.transform.match(/scale\\(([^)]+)\\)/)[1]);
+        const before = canvas.getBoundingClientRect(), z0 = scale();
         viewport.dispatchEvent(new WheelEvent('wheel', {clientX: x, clientY: y, deltaY: -60, ctrlKey: true, cancelable: true}));
         const after = canvas.getBoundingClientRect();
-        return Math.abs((x - before.left) - (x - after.left) / Number(canvas.style.zoom));
+        return Math.abs((x - before.left) - (x - after.left) * z0 / scale());
       })()`);
       expect(anchorError).toBeLessThan(1);
       expect(Number(await zoom())).toBeGreaterThan(1);
@@ -472,4 +507,5 @@ async function runBrowserChecks(mapsOnly = false) {
 }
 
 test.skipIf(!chrome)("browser: canvas tabs, frame drag/resize/size, Design and Preview modes, element comments", () => runBrowserChecks(true), 60000);
+test.skipIf(!chrome)("browser: mobile canvas renders full-frame previews and navigates by touch", () => runBrowserChecks(true, true), 60000);
 test.skipIf(!chrome)("browser: React hooks, styling, original source comments, reloads, errors, screenshots and conversion parity", () => runBrowserChecks(), 60000);
