@@ -1,0 +1,20 @@
+{
+  "title": "cdesign viewer",
+  "description": "Top row: the shipped viewer copied from ui/ (baseline). Bottom row: the proposed redesign of the same screens.",
+  "frames": [
+    { "id": "cur-canvas", "title": "Current · canvas", "page": "design/pages/viewer/current/canvas.tsx", "x": 0, "y": 0, "w": 1440, "h": 900 },
+    { "id": "cur-selected", "title": "Current · frame selected", "page": "design/pages/viewer/current/canvas.tsx#selected", "x": 1520, "y": 0, "w": 1440, "h": 900 },
+    { "id": "cur-chat", "title": "Current · chat panel", "page": "design/pages/viewer/current/canvas.tsx#chat", "x": 3040, "y": 0, "w": 1440, "h": 900 },
+    { "id": "cur-pick", "title": "Current · element comment", "page": "design/pages/viewer/current/canvas.tsx#pick", "x": 4560, "y": 0, "w": 1440, "h": 900 },
+    { "id": "cur-empty", "title": "Current · empty tab", "page": "design/pages/viewer/current/canvas.tsx#empty", "x": 6080, "y": 0, "w": 1440, "h": 900 },
+    { "id": "cur-page", "title": "Current · full page", "page": "design/pages/viewer/current/full-page.tsx#phone", "x": 7600, "y": 0, "w": 1440, "h": 900 },
+    { "id": "new-canvas", "title": "Proposed · canvas", "page": "design/pages/viewer/proposed/canvas.tsx", "x": 0, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-comments", "title": "Proposed · comments + element comment", "page": "design/pages/viewer/proposed/canvas.tsx#comments/pick", "x": 1520, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-preview", "title": "Proposed · files + preview", "page": "design/pages/viewer/proposed/canvas.tsx#files/preview", "x": 3040, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-share", "title": "Proposed · share", "page": "design/pages/viewer/proposed/canvas.tsx#share", "x": 4560, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-empty", "title": "Proposed · empty flow", "page": "design/pages/viewer/proposed/canvas.tsx#empty", "x": 6080, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-page", "title": "Proposed · full page split", "page": "design/pages/viewer/proposed/full-page.tsx#split", "x": 7600, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-light", "title": "Proposed · light", "page": "design/pages/viewer/proposed/canvas.tsx#light", "x": 9120, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-picker", "title": "Proposed · project picker", "page": "design/pages/viewer/proposed/project-picker.tsx", "x": 10640, "y": 1060, "w": 1440, "h": 900 }
+  ]
+}
