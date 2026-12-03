@@ -74,6 +74,25 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `context [list\|find <words>\|get <id>\|for <path>] [--offset n]` | Discover guidance, read a topic/contract, or map direct dependencies. `--full` opts into legacy inventories |
 | `serve [dir] [--port n]` | Run the viewer in the foreground (it normally starts by itself) |
 
+## Desktop app (Linux AppImage, Windows installer)
+
+Tagged releases publish `cdesign-<version>-linux-x86_64.AppImage` and `cdesign-Setup-<version>-x64.exe` on [GitHub Releases](https://github.com/dsmarcelo/cdesign/releases). The app bundles Bun and the cdesign runtime, runs the same single daemon, and keeps it running in the system tray after you close the window, so agents using `cdesign wait` or MCP keep working until you choose **Quit**.
+
+- **Add folder** uses the native folder picker. **Install CLI / Register MCP** (picker page or File menu) writes a `cdesign` launcher to `~/.local/bin` (`cdesign.cmd` on Windows, added to your user PATH) and registers `cdesign mcp` with the agents it finds. The Linux launcher points at the AppImage file and is rewritten on every app start, so moving the AppImage or updating it is safe.
+- `cdesign open` focuses the desktop window on the project; `cdesign open --browser` (or `CDESIGN_BROWSER=1`) uses your system browser.
+- Updates come from GitHub Releases. They download in the background and install only from **Restart & Update**, which is refused while an agent turn or website export is running. A failed install keeps the app running and offers a retry. Browsers and CLI installs keep the existing update button.
+- The window only loads cdesign's own `localhost` / `<id>.localhost` origins; other links open in your browser.
+
+Development (Electron is a devDependency, so `install.sh` stays light):
+
+```bash
+bun install
+bun run dev                # plain browser workflow: http://localhost:4747, no Electron
+bun run dev:electron       # the Electron shell against the local daemon
+bun run smoke:electron     # headless-style smoke test of navigation, popups and IPC (needs a display)
+bun run dist:linux         # release/*.AppImage   (dist:win builds the NSIS installer on Windows)
+```
+
 ## Canvas and flows
 
 The viewer opens on a free canvas. Each tab in the top bar is a flow (`design/flows/<id>.json`); `+` adds a tab, double-click renames it. A tab's pages are live frames you place anywhere: drag a frame by its label (or its body in Design mode), and drag the handles on the selected frame to resize it. The size menu in the bottom toolbar (Phone, Tablet, Laptop, Desktop…) resizes every frame in the tab at once. **Add page** puts another page or `page.tsx#state` in the tab. Positions and sizes are saved to the flow file.

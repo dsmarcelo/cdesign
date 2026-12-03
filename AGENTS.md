@@ -8,9 +8,12 @@ cdesign is a local viewer for React TSX / HTML prototypes with element-level com
 bun install                 # full install (devDependencies needed for typecheck)
 bun test                    # all tests (36 tests, ~15s)
 bun test tests/edit.test.ts # one file
-bun run typecheck           # tsc --noEmit over src/*.ts tests/*.ts (no tsconfig.json)
+bun run typecheck           # tsc --noEmit over src, tests, ui, electron, scripts (no tsconfig.json)
 bun src/cli.ts <command>    # run the CLI from the checkout (bin: cdesign -> src/cli.ts)
 CDESIGN_SRC=$PWD ./install.sh   # dev install: symlinks ~/.local/share/cdesign to this checkout
+bun run dev:electron        # Electron shell on the local daemon (plain `bun run dev` = browser, no Electron)
+bun run smoke:electron      # Electron smoke test; needs a display. `-- --packaged <AppImage>` tests a build
+bun run dist:linux          # stage-app + electron-builder -> release/*.AppImage (dist:win on Windows)
 ```
 
 - **Lint/format:** none configured (no ESLint, Biome or Prettier, no tsconfig). Don't invent a lint step.
@@ -41,6 +44,9 @@ src/
   store.ts      per-project `.cdesign/` state (comments.json, agent.json heartbeat) and `~/.cdesign` daemon/tunnel files
 ui/             viewer front end: index.html (shell), Canvas.tsx/canvas.css (free canvas of draggable page frames, Design/Preview modes), Chat.tsx, overlay.js (injected into previews; selection + comments)
 skills/         bundled agent skills (cdesign, cdesign-system, cdesign-review, cdesign-convert), printed by `cdesign skills get <name>`; also loaded into every non-review chat session (Claude `--plugin-dir` on the repo root via `.claude-plugin/plugin.json`, Codex `skills/extraRoots/set`). `resourcesDir()` in `store.ts` locates them; `CDESIGN_RESOURCES` overrides it for packaged apps
+electron/       desktop shell (main.ts, preload.ts, security.ts navigation/IPC guards, control.ts `cdesign open` focus endpoint, daemon.ts sidecar spawn/attach, launcher.ts CLI shim, updater.ts, tray.ts, cli-entry.ts = AppImage CLI); bundled by scripts/build-electron.ts, packed by electron-builder.yml
+scripts/        build-electron, stage-app (build/stage: runtime + bun + cli.cjs), dev-electron, smoke-electron, generate-icons
+.github/workflows/desktop-release.yml   typecheck + tests, AppImage + NSIS builds, GitHub Release on v* tags
 tests/          bun:test suites, one per area
 design/         a sample design project (html mode) used by this repo itself; not application code
 install.sh / install.ps1   curl-pipe installers (Bun + launcher in ~/.local/bin + MCP registration)
@@ -71,4 +77,5 @@ install.sh / install.ps1   curl-pipe installers (Bun + launcher in ~/.local/bin 
 - **Export/publish:** `forbidden()` in `export.ts` excludes dot-paths, `prototype/`, `previews/` and `node_modules/` from website exports, and the React build also throws if a dependency pulls one of them in. Website names must match `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`.
 - **Installer:** `install.sh` / `install.ps1` replace `~/.local/share/cdesign`; with `CDESIGN_SRC` it symlinks to a checkout instead, and tracked Bash installs retain their install type on update. Keep both scripts in sync when changing install behaviour.
 - **Flows (canvas tabs):** each `design/flows/<id>.json` is `{title, description?, frames:[{id,title?,page,x,y,w,h}]}`; the viewer rewrites it on drag/resize, and the server's watcher sends a `flows` SSE event (not `reload`) for flow JSON so frames keep their state. Old `steps`/`links` files are read as frames of their screen steps and rewritten in the new format on the next save. There are no wireframes, arrows or sync state. Frames are live iframes at device size inside `.cv-canvas`, scaled with a top-left `transform: scale()` (never CSS `zoom`: WebKit mis-sizes iframes under a zoomed ancestor), so labels counter-scale with `--z`. In Design mode iframes get `pointer-events:none` and clicks are forwarded as a `cd-board-pick` event; in Preview the parent sets `__cd-live` on each frame's `<html>` so overlay.js stops locking scroll. Hash routes: `#flow:<id>` is the canvas (legacy `#map:flows`/`#map:pages` open the first tab), `#<page path>` is the full-page view (`isMapHash`, `flowOfHash` in `ui/lib.ts`). A frame `page` may end in `#state` (`baseFile` in `flows.ts`, `splitState` in `ui/lib.ts`): validation uses the file before `#` and the iframe gets the state as its URL hash.
+- **Desktop app:** Electron is a devDependency only (`install.sh` runs `bun install --production`). The app spawns or attaches to the daemon (`electron/daemon.ts`; it stops only a daemon it spawned, with `CDESIGN_IDLE_SECONDS=0` and `CDESIGN_OWNER_PID`) and writes `~/.cdesign/desktop.json` (0600: control port + token) so `cdesign open` can focus the window (`src/desktop.ts`, `--browser`/`CDESIGN_BROWSER=1` bypass). Every navigation, popup and IPC handler is limited to `http://localhost:<port>` and `http://<id>.localhost:<port>` (`electron/security.ts`); keep new IPC behind `handleTrusted`. `electron/updater.ts` sets `autoInstallOnAppQuit=false`; install is refused while `/__cd/health` reports `busy`. Bundled `__dirname`/`module.filename` are frozen at build time, so `cli-entry.ts` locates resources from `process.execPath`. The viewer must not call `prompt()` when `window.cdesignDesktop` exists (Electron has none). Packaged-app checks: `smoke:electron --packaged`, and a local generic feed via `CDESIGN_UPDATE_URL`.
 - **Skills and README:** the agent-facing guidance in `skills/*/SKILL.md` and the CLI table in `README.md` describe real commands; update them in the same change as the command or flag they document.
