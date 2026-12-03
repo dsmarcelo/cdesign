@@ -110,6 +110,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
 
     const type = async (text: string) => {
       await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await until(() => ev("!document.querySelector('.cc-form .go').disabled"));
       await ev("document.querySelector('.cc-form .go').click()");
     };
 
@@ -177,6 +178,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     await ev("{document.querySelector('.cc-pick').click();const k=[...document.querySelector('.cc-pmenu').children];k.slice(k.findIndex((n)=>n.textContent==='Claude')).find((n)=>n.classList.contains('cc-opt')).click()}");
     expect(await ev("document.querySelector('.cc-pick-name').textContent.startsWith('Claude')")).toBe(true);
     await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change', {bubbles: true}))}");
+    await until(() => ev("document.querySelector('.cc-badge').title.startsWith('Normal')"));
     await type("please ask first");
     await until(() => ev(`!!${card}`));
     expect(await ev(`${card}.textContent`)).toContain("touch fake-claude-approved.txt");

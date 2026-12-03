@@ -10,7 +10,12 @@ const cli = join(import.meta.dir, "../src/cli.ts");
 async function until<T>(fn: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
   const start = Date.now();
   while (Date.now() - start < timeout) {
-    const value = await fn(); if (value) return value as NonNullable<T>;
+    try {
+      const value = await fn(); if (value) return value as NonNullable<T>;
+    } catch (error) {
+      // A reload can replace the execution context between polls.
+      if (!/Inspected target navigated or closed|Execution context was destroyed|Cannot find context/.test(String(error))) throw error;
+    }
     await Bun.sleep(30);
   }
   throw new Error("Timed out waiting for browser state");
