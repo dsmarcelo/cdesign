@@ -40,15 +40,16 @@ const D = {
   terminal: "M3 4.5 6.5 8 3 11.5M8 12h5",
   clip: "M13 7.5 8 12.5a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.6 11a1 1 0 0 1-1.4-1.4L10 4.8",
   send: "M8 13V3M3.5 7.5 8 3l4.5 4.5",
+  files: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
 };
 
 const btn = "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 text-[13px] text-[#fafafa] hover:bg-[#262626]";
 const ic = "inline-grid size-7 shrink-0 place-items-center rounded-[6px] hover:bg-[#262626]";
 
-export type CurrentTopBarProps = { project?: string; tabs?: string[]; active?: number; sidebarOn?: boolean; agent?: "on" | "working" | "off" };
+export type CurrentTopBarProps = { project?: string; tabs?: string[]; active?: number; sidebarOn?: boolean; showFiles?: boolean; filesOn?: boolean; agent?: "on" | "working" | "off" };
 
-/** Top bar (.viewer-bar, 40px, #0b0b0b): sidebar toggle, project <select>, flow tabs, then ··· / agent icon with status dot / theme. */
-export function CurrentTopBar({ project = "cdesign", tabs = ["cdesign viewer"], active = 0, sidebarOn = false, agent = "off" }: CurrentTopBarProps) {
+/** Top bar (.viewer-bar, 40px, #0b0b0b): sidebar toggle, project <select>, file tree toggle (full-page view only, via showFiles), flow tabs, then ··· / agent icon with status dot / theme. */
+export function CurrentTopBar({ project = "cdesign", tabs = ["cdesign viewer"], active = 0, sidebarOn = false, showFiles = false, filesOn = false, agent = "off" }: CurrentTopBarProps) {
   const dot = agent === "on" ? "bg-[#22c55e]" : agent === "working" ? "bg-[#f59e0b]" : "bg-[#a3a3a3]";
   return (
     <header className="flex h-10 shrink-0 items-center gap-0.5 border-b border-[#262626] bg-[#0b0b0b] px-1.5 text-[13px] text-[#fafafa]">
@@ -56,6 +57,7 @@ export function CurrentTopBar({ project = "cdesign", tabs = ["cdesign viewer"], 
       <button type="button" title="Switch project" className="flex h-7 max-w-40 items-center gap-6 rounded-[8px] px-2 font-semibold hover:bg-[#262626]">
         <span className="truncate">{project}</span><I d={D.chevron} />
       </button>
+      {showFiles && <button type="button" title="Show project files" aria-pressed={filesOn} className={`${ic} ${filesOn ? "bg-[#262626] text-[#fafafa]" : "text-[#a3a3a3]"}`}><I d={D.files} /></button>}
       <nav role="tablist" aria-label="Flows" className="flex h-full min-w-0 flex-1 items-stretch gap-px px-1 pt-1.5">
         {tabs.map((t, i) => (
           <div key={t} role="tab" aria-selected={i === active}
@@ -77,78 +79,59 @@ export function CurrentTopBar({ project = "cdesign", tabs = ["cdesign viewer"], 
   );
 }
 
-export type CurrentPanelProps = { tab?: "chat" | "files" | "comments"; scope?: string; frames?: number; comments?: number };
+export type CurrentPanelProps = { scope?: string; frames?: number };
 
-/** Sidebar content (#lside): Chat / Files / Comments tabs, the review strip, then the chat pane (status, access mode, composer). */
-export function CurrentPanel({ tab = "chat", scope = "cdesign viewer", frames = 4, comments = 0 }: CurrentPanelProps) {
+/** Chat panel (sidebar / corner): the chat pane (no status row), with review actions as suggestions above the composer (status, access mode, composer). Chat only: files and comments live elsewhere. */
+export function CurrentPanel({ scope = "cdesign viewer", frames = 4 }: CurrentPanelProps) {
   return (
     <div className="flex h-full min-h-0 flex-col text-[13px] text-[#fafafa]">
-      <div role="tablist" className="flex shrink-0 gap-1 px-2 pt-2">
-        {(["chat", "files", "comments"] as const).map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t}
-            className={`inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] px-1.5 py-[5px] capitalize ${tab === t ? "bg-[#262626] text-[#fafafa]" : "text-[#a3a3a3]"}`}>
-            {t}{t === "comments" && comments > 0 && <span className="rounded-full bg-[#262626] px-[5px] text-[10px] leading-[1.4] text-[#a3a3a3]">{comments}</span>}
-          </button>
-        ))}
-      </div>
-      {tab === "chat" && (
-        <>
-          <div className="shrink-0 border-b border-[#262626] p-2">
-            <div className="mb-1.5 truncate text-[#a3a3a3]">{scope}</div>
-            {frames > 0
-              ? <button type="button" className="rounded-[8px] border border-[#262626] px-2.5 py-[5px] text-[12px] hover:bg-[#262626]">{scope.endsWith(".tsx") ? "Review this page" : "Review this flow"}</button>
-              : <small className="text-[12px]">Add a page to a flow to start reviewing.</small>}
-          </div>
+      <>
           <div className="flex min-h-0 flex-1 flex-col gap-2 p-2">
             <div className="flex items-center gap-1">
               <button type="button" className="flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-[8px] px-2 py-[5px] font-semibold hover:bg-[#262626]"><span className="truncate">New chat</span><span className="text-[#a3a3a3]"><I d={D.chevron} /></span></button>
               <button type="button" aria-label="New chat" className={ic}><I d={D.plus} /></button>
               <button type="button" aria-label="Copy resume command" disabled className={`${ic} opacity-40`}><I d={D.terminal} /></button>
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[#a3a3a3]"><span className="size-[7px] shrink-0 rounded-full bg-[#a3a3a3]" />New chat: nothing sent yet</span>
-              <span className="whitespace-nowrap rounded-full border border-[#fbbf2466] px-[7px] py-0.5 text-[11px] text-[#fbbf24]">Full access ▾</span>
+            {/** Suggestions follow the last message inside the scrolling list, so they scroll with the chat instead of taking fixed space. */}
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+              <p className="m-0 px-1 py-3 text-[#a3a3a3]">Ask the agent to change this design. Your project's files are edited directly and the preview reloads.</p>
+              {frames > 0
+                ? <div role="list" aria-label="Suggestions" className="flex flex-col items-start gap-1">
+                    {[scope.endsWith(".tsx") ? "Review this page" : "Review this flow", "Duplicate and improve", "More…"].map((l) => (
+                      <button key={l} type="button" role="listitem" className="h-7 max-w-full truncate rounded-full border border-[#262626] px-2.5 text-[12px] text-[#d4d4d4] hover:bg-[#262626]">{l}</button>
+                    ))}
+                  </div>
+                : <small className="px-1 text-[12px] text-[#a3a3a3]">Add a page to a flow to start reviewing.</small>}
             </div>
-            <p className="flex-1 px-1 py-3 text-[#a3a3a3]">Ask the agent to change this design. Your project's files are edited directly and the preview reloads.</p>
             <div className="flex flex-col gap-1 rounded-[14px] border border-[#262626] bg-black p-2">
-              <textarea rows={3} placeholder="Ask the agent to change this design… (/ for commands and skills)" className="min-h-14 w-full resize-none bg-transparent p-0.5 outline-none placeholder:text-[#737373]" />
+              <textarea rows={1} placeholder="Ask for a change… (/ for commands)" className="field-sizing-content max-h-[calc(3lh+4px)] w-full resize-none overflow-y-auto bg-transparent p-0.5 outline-none placeholder:text-[#737373]" />
               <div className="flex items-center justify-end gap-1.5">
                 <button type="button" aria-label="Attach images" className={`${ic} mr-auto text-[#a3a3a3]`}><I d={D.clip} /></button>
-                <span className="rounded-[8px] px-1.5 py-1 text-[#a3a3a3]">Agent Default</span>
-                <button type="button" aria-label="Send" className="grid size-[30px] place-items-center rounded-full bg-[#fafafa] text-black opacity-40"><I d={D.send} /></button>
+                <span className="inline-flex h-7 items-center rounded-[8px] px-1.5 text-[#a3a3a3]">Agent Default</span>
+                <button type="button" aria-label="Send" className="grid size-7 place-items-center rounded-full bg-[#fafafa] text-black opacity-40"><I d={D.send} /></button>
               </div>
             </div>
           </div>
-        </>
-      )}
-      {tab === "files" && (
-        <div className="min-h-0 flex-1 overflow-auto p-2">
-          <input type="search" placeholder="Filter files…" className="mb-2 w-full rounded-[6px] border border-[#262626] bg-black px-2 py-1.5" />
-          {["pages", "components", "features"].map((d) => (
-            <div key={d}><div className="flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[12px] font-semibold"><span className="mx-0.5 size-1.5 -rotate-45 border-b-[1.5px] border-r-[1.5px] border-[#a3a3a3]" />{d}</div></div>
-          ))}
-        </div>
-      )}
-      {tab === "comments" && (
-        <div className="min-h-0 flex-1 overflow-auto p-2">
-          {comments === 0 ? <small className="text-[#a3a3a3]">No comments yet. Toggle Comment and click an element.</small> : (
-            [["lista.tsx", "Botão principal deveria ficar fixo no rodapé no mobile."], ["nova-venda.tsx", "Trocar 'Cliente' por 'Para quem é a venda?'"]].slice(0, comments).map(([f, t]) => (
-              <div key={t} className="mb-2 rounded-[8px] border border-[#262626] p-2">
-                <span className="mb-1 block break-all text-[11px] text-[#a3a3a3]">design/pages/vendas/{f} · button</span>
-                <span className="text-[10px] uppercase text-[#fafafa]">draft</span>
-                <p className="my-1">{t}</p>
-                <button type="button" className="mr-1 mt-1.5 rounded-[8px] border border-[#262626] px-2 py-0.5 text-[11px]">Edit</button>
-                <button type="button" className="mt-1.5 rounded-[8px] border border-[#262626] px-2 py-0.5 text-[11px]">Delete</button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      </>
     </div>
   );
 }
 
-export type CurrentCanvasProps = { mode?: "design" | "preview"; selected?: number | null; zoom?: number; device?: "phone" | "tablet" | "desktop"; empty?: boolean; picked?: boolean; corner?: boolean; menu?: boolean; cornerTab?: CurrentPanelProps["tab"] };
+/** File tree panel, opened from the top bar's file tree button (takes the sidebar's place while open). */
+export function CurrentFiles() {
+  return (
+    <div className="flex h-full min-h-0 flex-col text-[13px] text-[#fafafa]">
+      <div className="min-h-0 flex-1 overflow-auto p-2">
+        <input type="search" placeholder="Filter files…" className="mb-2 w-full rounded-[6px] border border-[#262626] bg-black px-2 py-1.5" />
+        {["pages", "components", "features"].map((d) => (
+          <div key={d} className="flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-[12px] font-semibold hover:bg-[#262626]"><span className="mx-0.5 size-1.5 -rotate-45 border-b-[1.5px] border-r-[1.5px] border-[#a3a3a3]" />{d}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export type CurrentCanvasProps = { mode?: "design" | "preview"; selected?: number | null; zoom?: number; device?: "phone" | "tablet" | "desktop"; empty?: boolean; picked?: boolean; corner?: boolean; menu?: boolean };
 
 const TITLES = ["Vendas", "Nova venda", "Selecionar cliente", "Confirmação"];
 /** Frame size presets, smallest to largest; desktop is the biggest. */
@@ -156,7 +139,7 @@ const DEVICES = [["phone", "iPhone 18 · 402×874", "M5 2h6v12H5zM7.5 12h1"], ["
 const KINDS = ["list", "form", "sheet", "done"] as const;
 
 /** Canvas (#map): mode head, frames with labels and actions, bottom toolbar, the corner Chat launcher and panel, and the element comment box. */
-export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, device = "phone", empty = false, picked = false, corner = false, menu = false, cornerTab = "chat" }: CurrentCanvasProps) {
+export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, device = "phone", empty = false, picked = false, corner = false, menu = false }: CurrentCanvasProps) {
   const z = zoom * 0.62;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#1c1c1c] text-[13px] text-[#fafafa]">
@@ -236,7 +219,7 @@ export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, d
       )}
       {corner && (
         <div className="absolute bottom-14 right-3 z-[18] h-[min(490px,calc(100%-82px))] w-[min(360px,calc(100%-24px))] overflow-hidden rounded-[12px] border border-[#262626] bg-black shadow-[0_10px_28px_#0007]">
-          <CurrentPanel tab={cornerTab} frames={empty ? 0 : 4} comments={cornerTab === "comments" ? 2 : 0} />
+          <CurrentPanel frames={empty ? 0 : 4} />
         </div>
       )}
       <button type="button" className="absolute bottom-3 right-3 z-[18] min-h-[34px] rounded-[8px] border border-[#262626] bg-black px-2.5 py-[5px] shadow-[0_2px_12px_#0006]">{corner ? "Hide panel" : "Chat"}</button>
