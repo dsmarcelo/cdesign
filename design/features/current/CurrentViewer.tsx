@@ -40,8 +40,14 @@ const D = {
   terminal: "M3 4.5 6.5 8 3 11.5M8 12h5",
   clip: "M13 7.5 8 12.5a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.6 11a1 1 0 0 1-1.4-1.4L10 4.8",
   send: "M8 13V3M3.5 7.5 8 3l4.5 4.5",
+  target: "M8 2v2M8 12v2M2 8h2M12 8h2M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
   files: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
 };
+
+/** 12px icon for the composer context chips. */
+function Chip({ d }: { d: string }) {
+  return <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" className="shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+}
 
 const btn = "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 text-[13px] text-[#fafafa] hover:bg-[#262626]";
 const ic = "inline-grid size-7 shrink-0 place-items-center rounded-[6px] hover:bg-[#262626]";
@@ -79,10 +85,10 @@ export function CurrentTopBar({ project = "cdesign", tabs = ["cdesign viewer"], 
   );
 }
 
-export type CurrentPanelProps = { scope?: string; frames?: number };
+export type CurrentPanelProps = { scope?: string; frames?: number; selection?: string; draftComments?: number };
 
 /** Chat panel (sidebar / corner): the chat pane (no status row), with review actions as suggestions above the composer (status, access mode, composer). Chat only: files and comments live elsewhere. */
-export function CurrentPanel({ scope = "cdesign viewer", frames = 4 }: CurrentPanelProps) {
+export function CurrentPanel({ scope = "cdesign viewer", frames = 4, selection, draftComments = 0 }: CurrentPanelProps) {
   return (
     <div className="flex h-full min-h-0 flex-col text-[13px] text-[#fafafa]">
       <>
@@ -104,6 +110,13 @@ export function CurrentPanel({ scope = "cdesign viewer", frames = 4 }: CurrentPa
                 : <small className="px-1 text-[12px] text-[#a3a3a3]">Add a page to a flow to start reviewing.</small>}
             </div>
             <div className="flex flex-col gap-1 rounded-[14px] border border-[#262626] bg-black p-2">
+              {/** Context chips (from the proposed ChatPanel): what the message will carry (the selected element and draft comments, no file name). Only when there is a selection or draft comments. */}
+              {(selection || draftComments > 0) && (
+                <div className="flex flex-wrap gap-1">
+                  {selection && <span className="inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] bg-[#0d99ff26] px-2 text-[11px] text-[#0d99ff]"><Chip d={D.target} /><span className="truncate">{selection}</span><button type="button" aria-label="Clear selection" className="-mr-1 grid size-4 place-items-center rounded-[4px] hover:bg-[#0d99ff33]"><Chip d={D.x} /></button></span>}
+                  {draftComments > 0 && <span className="inline-flex h-6 items-center gap-1 rounded-[6px] bg-[#a78bfa26] px-2 text-[11px] text-[#a78bfa]"><Chip d={D.comment} />{draftComments} comments</span>}
+                </div>
+              )}
               <textarea rows={1} placeholder="Ask for a change… (/ for commands)" className="field-sizing-content max-h-[calc(3lh+4px)] w-full resize-none overflow-y-auto bg-transparent p-0.5 outline-none placeholder:text-[#737373]" />
               <div className="flex items-center justify-end gap-1.5">
                 <button type="button" aria-label="Attach images" className={`${ic} mr-auto text-[#a3a3a3]`}><I d={D.clip} /></button>
@@ -181,12 +194,16 @@ export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, d
             })}
           </div>
         )}
+        {/** Mirrors overlay.js .__cd-pop: anchored just under the picked element (frame 1's bottom button), no title, `file:id · selector` line, one-line input that grows to 3 lines, Cancel / Add (queue) / Apply (send to chat now). */}
         {picked && (
-          <div className="absolute bottom-[72px] right-4 z-10 grid w-[340px] gap-2 rounded-[12px] border border-[#404040] bg-[#111] p-3 shadow-[0_8px_24px_#0008]">
-            <label className="text-[13px] font-semibold">Comment</label>
-            <small className="truncate text-[#a3a3a3]">design/pages/vendas/lista.tsx · button</small>
-            <textarea className="min-h-20 w-full rounded-[6px] border border-[#525252] bg-black p-2" defaultValue="Fixar no rodapé no mobile." />
-            <div className="flex justify-end gap-1"><button type="button" className="rounded-[8px] border border-[#262626] px-2.5 py-[5px]">Cancel</button><button type="button" className="rounded-[8px] border border-[#fafafa] bg-[#fafafa] px-2.5 py-[5px] text-black">Save</button></div>
+          <div className="absolute left-[6%] top-[calc(12%+359px)] z-10 w-[300px] rounded-[12px] border border-[#262626] bg-black p-2.5 text-[13px] shadow-[0_8px_30px_#0006]">
+            <small className="mb-1.5 block truncate text-[11px] text-[#a3a3a3]">design/pages/vendas/lista.tsx:42:9 · main &gt; button</small>
+            <textarea rows={1} placeholder="Comment…" className="block field-sizing-content max-h-[calc(3lh+16px)] w-full resize-none overflow-y-auto rounded-[8px] bg-[#262626] p-2 outline outline-2 outline-[#fafafa] placeholder:text-[#737373]" />
+            <div className="mt-2 flex justify-end gap-1.5">
+              <button type="button" className="mr-auto rounded-[8px] px-3 py-[5px] text-[#a3a3a3] hover:bg-[#262626]">Cancel</button>
+              <button type="button" title="Save the comment to send later with the others" className="rounded-[8px] bg-[#404040] px-3 py-[5px] text-white">Add</button>
+              <button type="button" title="Send this comment to the chat now and ask the agent to apply it" className="rounded-[8px] bg-[#fafafa] px-3 py-[5px] text-black">Apply</button>
+            </div>
           </div>
         )}
       </div>
@@ -219,7 +236,7 @@ export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, d
       )}
       {corner && (
         <div className="absolute bottom-14 right-3 z-[18] h-[min(490px,calc(100%-82px))] w-[min(360px,calc(100%-24px))] overflow-hidden rounded-[12px] border border-[#262626] bg-black shadow-[0_10px_28px_#0007]">
-          <CurrentPanel frames={empty ? 0 : 4} />
+          <CurrentPanel frames={empty ? 0 : 4} selection={empty ? undefined : "button · Nova venda"} draftComments={empty ? 0 : 2} />
         </div>
       )}
       <button type="button" className="absolute bottom-3 right-3 z-[18] min-h-[34px] rounded-[8px] border border-[#262626] bg-black px-2.5 py-[5px] shadow-[0_2px_12px_#0006]">{corner ? "Hide panel" : "Chat"}</button>

@@ -16,7 +16,7 @@ export default function CurrentFullPage() {
       <CurrentTopBar sidebarOn showFiles filesOn={has("files")} tabs={["cdesign viewer"]} active={-1} />
       <div className="flex min-h-0 flex-1">
         <aside className="w-[340px] shrink-0 border-r border-[#262626] bg-black max-[700px]:hidden">
-          {has("files") ? <CurrentFiles /> : <CurrentPanel scope="lista.tsx" frames={1} />}
+          {has("files") ? <CurrentFiles /> : <CurrentPanel scope="lista.tsx" frames={1} selection="button · Nova venda" />}
         </aside>
         <main className="flex min-w-0 flex-1 flex-col">
           <CurrentPageBar device={has("phone") ? "Phone" : "Full width"} />
