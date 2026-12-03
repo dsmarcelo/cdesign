@@ -1,0 +1,97 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.0 (must equal v<package.json version>)"
+        required: true
+        type: string
+      draft:
+        description: "Publish as a draft release (review it on GitHub before it goes public)"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - name: Release tag is v* and matches package.json
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: test "$TAG" = "v$(bun -e 'console.log(require("./package.json").version)')"
+
+  build-linux:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      # stage-app copies this runner's bun into the app, so the installer bundles its own platform's bun.
+      - run: bun run dist:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          if-no-files-found: error
+          path: |
+            release/*.AppImage
+            release/*.blockmap
+            release/latest*.yml
+
+  # Windows is unverified and does not gate the Linux release: publish depends on build-linux only.
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest*.yml
+
+  publish:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      # A manual run is a draft unless explicitly published; a pushed v* tag publishes directly.
+      DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft && '--draft' || '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+      - name: Create the release and upload installers, blockmaps and update feeds
+        run: |
+          if ! gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $DRAFT dist/*; then
+            # Never overwrite assets of a live release from a draft run: the existing release must itself be a draft.
+            if [ -n "$DRAFT" ] && [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "Release $TAG already exists and is published; refusing to overwrite it from a draft run." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          fi

@@ -1,3 +1,4 @@
+import type { UpdateState } from "../src/desktop-bridge";
 export const MAP_RE = /^(map:(pages|flows)|flow:[a-z0-9-]+)$/;
 /** The canvas tab a map hash opens; null for the legacy `map:*` routes (first tab). */
 export const flowOfHash = (h: string | null | undefined) => h?.startsWith("flow:") ? h.slice(5) : null;
@@ -69,3 +70,38 @@ export const lsGet = (k: string) => { try { return localStorage.getItem(k); } ca
 export const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 export const ssGet = (k: string) => { try { return sessionStorage.getItem(k); } catch { return null; } };
 export const ssSet = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch {} };
+
+/**
+ * Where "Add project" gets its folder: the native picker in the desktop app, the path prompt in a browser.
+ * `native` tells the caller it cannot use prompt(), which Electron does not implement.
+ */
+export async function chooseProjectFolder(
+  bridge: { pickFolder: () => Promise<string | null> } | undefined,
+  ask: (message: string) => string | null
+): Promise<{ root: string | null; native: boolean }> {
+  if (bridge) return { root: await bridge.pickFolder().catch(() => null), native: true };
+  return { root: ask("Absolute path of the project folder")?.trim() || null, native: false };
+}
+
+export interface UpdateView {
+  /** Short status line, empty when there is nothing to say. */
+  text: string;
+  /** The one action to offer, if any. */
+  action: null | { kind: "install" | "retry" | "check"; label: string; disabled: boolean };
+  /** Highlights the status (a failed or refused install). */
+  alert: boolean;
+}
+
+/** What the desktop update controls show for an updater state; the busy-guard and failure messages come from the app. */
+export function describeUpdate(s: UpdateState | null): UpdateView {
+  if (!s || !s.canAutoInstall) return { text: "", action: null, alert: false };
+  if (s.installing) return { text: s.message ?? "Restarting to update…", action: { kind: "install", label: "Restarting…", disabled: true }, alert: false };
+  if (s.phase === "downloaded") {
+    const label = s.installFailed ? "Retry update" : `Restart & Update${s.availableVersion ? ` to ${s.availableVersion}` : ""}`;
+    return { text: s.installFailed ? (s.message ?? "") : "", action: { kind: s.installFailed ? "retry" : "install", label, disabled: false }, alert: Boolean(s.installFailed) };
+  }
+  if (s.phase === "downloading" || s.phase === "available") return { text: s.message ?? "Downloading update…", action: null, alert: false };
+  if (s.phase === "checking") return { text: s.message ?? "Checking for updates…", action: null, alert: false };
+  if (s.phase === "error") return { text: s.message ?? "", action: { kind: "check", label: "Check again", disabled: false }, alert: true };
+  return { text: s.phase === "not-available" ? (s.message ?? "") : "", action: { kind: "check", label: "Check for updates", disabled: false }, alert: false };
+}

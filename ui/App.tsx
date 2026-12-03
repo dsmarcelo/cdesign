@@ -3,10 +3,12 @@ import { ChatPane } from "./Chat";
 import { placementVersion } from "../src/board-layout";
 import { Review, showProposal, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
+import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
   flowOfHash,
+  chooseProjectFolder,
   isMapHash,
   lsGet,
   lsSet,
@@ -217,6 +219,7 @@ export function App() {
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [tunnelBusyLabel, setTunnelBusyLabel] = useState("");
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const desktopUpdate = useDesktopUpdate(); // the desktop app updates itself; `/__cd/update` is for browser/CLI installs
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateMessage, setUpdateMessage] = useState("");
   const [installVisible, setInstallVisible] = useState(false);
@@ -645,7 +648,7 @@ export function App() {
       const { available, instance } = await r.json();
       if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
       viewerInstanceRef.current = instance;
-      setUpdateAvailable(Boolean(available));
+      setUpdateAvailable(Boolean(available) && !window.cdesignDesktop);
     } catch {}
   }, []);
 
@@ -937,13 +940,13 @@ export function App() {
   };
 
   const addFolder = async () => {
-    const root = prompt("Absolute path of the project folder");
+    const { root, native } = await chooseProjectFolder(window.cdesignDesktop, prompt);
     if (!root) return;
     const setupRes = await fetch("/__cd/setup?root=" + encodeURIComponent(root));
     const setup = await setupRes.json();
     if (!setupRes.ok) return alert(setup.error);
     const options: Record<string, unknown> = {};
-    if (!setup.existing) {
+    if (!setup.existing && !native) { // Electron has no prompt(): the app creates new projects with the default mode
       const m = prompt("Project mode: react or html", "react");
       if (m === null) return;
       if (!["react", "html"].includes(m.trim().toLowerCase())) return alert("Choose react or html");
@@ -1169,6 +1172,7 @@ export function App() {
           <button type="button" className="update-app" hidden={!updateAvailable} disabled={updateBusy} onClick={applyUpdate}>
             Update cdesign
           </button>
+          <DesktopUpdate state={desktopUpdate} compact />
           <button
             id="project-tools-toggle"
             ref={toolsToggleRef}
@@ -1481,6 +1485,7 @@ export function App() {
             <button type="button" className="update-app" hidden={!updateAvailable} disabled={updateBusy} onClick={applyUpdate}>
               Update cdesign
             </button>
+            <DesktopUpdate state={desktopUpdate} />
             <p id="pick-tunnel" className="tunnel-status" role="status" aria-live="polite" title={tunnel?.url || tunnelMsg}>
               {tunnelMsg}
               {tunnel?.url && (
@@ -1497,6 +1502,7 @@ export function App() {
               </button>
             ))}
             <button onClick={addFolder}>Add folder…</button>
+            <InstallCliButton />
           </>
         )}
       </div>

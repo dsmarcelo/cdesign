@@ -60,7 +60,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   const chatOf = (p: Project) => chats.get(p.id) ?? (chats.set(p.id, new ProjectChat(p.root)), chats.get(p.id)!);
   const reviews = new Map<string, DesignReview>();
   const reviewOf = (p: Project) => reviews.get(p.id) ?? (reviews.set(p.id, new DesignReview(p.root, chatOf(p))), reviews.get(p.id)!);
-  const idleMs = +(process.env.CDESIGN_IDLE_SECONDS ?? 120) * 1000;
+  const idleMs = +(process.env.CDESIGN_IDLE_SECONDS ?? 120) * 1000; // 0 = never exit on idle (a desktop app owns this daemon)
+  const ownerPid = Number(process.env.CDESIGN_OWNER_PID) > 0 ? Number(process.env.CDESIGN_OWNER_PID) : 0; // exit when the process that owns this daemon is gone
   const tunnelIdleMs = +(process.env.CDESIGN_TUNNEL_IDLE_SECONDS ?? 43200) * 1000; // 12h while a tunnel is active
   const updater = new Updater();
   const instance = crypto.randomUUID();
@@ -70,6 +71,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   let shuttingDown = false;
   let pendingChatStarts = 0;
   let lastActive = Date.now();
+  /** An agent chat turn or a website export job is running: nothing may restart or replace the app now. */
+  const isBusy = () => pendingChatStarts > 0 || websiteJobs.size > 0 || [...chats.values()].some((chat) => chat.busy);
   let server!: ReturnType<typeof Bun.serve>;
 
   const push = (p: Project, ev: string) => {
@@ -288,9 +291,11 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   }, 3000); // a killed `wait` stops beating: notice it going stale
   // nothing left to serve (no viewer tab, no listening agent) for a while: exit, so no process is left behind
   setInterval(() => {
+    if (ownerPid && !alivePid(ownerPid)) return shutdown({ preserveTunnel: true });
+    if (!idleMs) return;
     if (updating || [...projects.values()].some((p) => p.clients.size || listening(p.root) || chats.get(p.id)?.busy)) lastActive = Date.now();
     else if (Date.now() - lastActive > (tunnel ? tunnelIdleMs : idleMs)) shutdown();
-  }, Math.min(5000, Math.max(200, idleMs / 4)));
+  }, Math.min(5000, Math.max(200, idleMs / 4 || 5000)));
 
   /** `via` is set for requests that came through a tunnel: pinned to that project (the visitor switches with the project cookie); only the project list is readable, no other daemon-level routes. */
   const fetchHandler = async (req: Request, via?: Project, remote = false): Promise<Response> => {
@@ -352,7 +357,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     // ----- daemon-level API -----
     if (!via && p === "/__cd/health" && req.method === "GET") {
-      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, tunnel: tunnel?.url ?? null, projects: projects.size });
+      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, tunnel: tunnel?.url ?? null, projects: projects.size, busy: isBusy() });
     }
     if (p === "/__cd/update") {
       if (remote) return json({ error: "Updates are available only in the local viewer." }, 403);
@@ -361,7 +366,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (req.headers.get("origin") !== `http://${hostHeader}`) return json({ error: "Use the local viewer to update cdesign." }, 403);
         if (!updater.supported) return json({ error: "This installation does not support viewer updates." }, 409);
         if (updating) return json({ error: "An update is already running." }, 409);
-        if (pendingChatStarts || websiteJobs.size || [...chats.values()].some((chat) => chat.busy)) {
+        if (isBusy()) {
           return json({ error: "Wait for the agent turn or website job to finish, then try updating again." }, 409);
         }
         updating = true;

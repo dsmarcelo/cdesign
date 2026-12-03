@@ -78,6 +78,8 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 #toast.on{opacity:1}
 .update-app[hidden],.install-app[hidden]{display:none}
 .update-app,.install-app{flex:none;white-space:nowrap}
+.desktop-update-text{font-size:12px;color:var(--mut);max-width:42ch}.desktop-update-text[data-alert]{color:#f87171}
+.desktop-cli-result{margin:0;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;color:var(--mut)}.desktop-cli-result[data-ok=false]{color:#f87171}
 #update-dialog{max-width:min(420px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg,#fafafa);padding:20px}
 #update-dialog::backdrop{background:#0008}
 #update-message{overflow-wrap:anywhere;white-space:pre-wrap}
