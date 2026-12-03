@@ -14,6 +14,7 @@ const run = (cmd: string[], cwd = root) => {
 run([process.execPath, at("scripts", "build-electron.ts")]);
 
 const pkg = JSON.parse(readFileSync(at("package.json"), "utf8"));
+pkg.version = process.env.CDESIGN_RELEASE_VERSION ?? pkg.version;
 rmSync(at("build", "app"), { recursive: true, force: true });
 rmSync(at("build", "stage"), { recursive: true, force: true });
 mkdirSync(at("build", "app"), { recursive: true });

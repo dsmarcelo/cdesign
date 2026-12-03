@@ -46,7 +46,7 @@ ui/             viewer front end: index.html (shell), Canvas.tsx/canvas.css (fre
 skills/         bundled agent skills (cdesign, cdesign-system, cdesign-review, cdesign-convert, impeccable — trimmed from pbakaus/impeccable, Apache-2.0), printed by `cdesign skills get <name>`; also loaded into every non-review chat session (Claude `--plugin-dir` on the repo root via `.claude-plugin/plugin.json`, Codex `skills/extraRoots/set`). `resourcesDir()` in `store.ts` locates them; `CDESIGN_RESOURCES` overrides it for packaged apps
 electron/       desktop shell (main.ts, preload.ts, security.ts navigation/IPC guards, control.ts `cdesign open` focus endpoint, daemon.ts sidecar spawn/attach, launcher.ts CLI shim, updater.ts, tray.ts, cli-entry.ts = AppImage CLI); bundled by scripts/build-electron.ts, packed by electron-builder.yml
 scripts/        build-electron, stage-app (build/stage: runtime + bun + cli.cjs), dev-electron, smoke-electron, generate-icons
-.github/workflows/desktop-release.yml   typecheck + tests, AppImage build (NSIS build is unverified and non-blocking), GitHub Release on v* tags or manual dispatch (draft by default)
+.github/workflows/desktop-release.yml   typecheck + tests, AppImage build (NSIS build failure is non-blocking), versioned GitHub Release on every successful main push or manual dispatch (draft by default)
 tests/          bun:test suites, one per area
 design/         a sample design project (html mode) used by this repo itself; not application code
 install.sh / install.ps1   curl-pipe installers (Bun + launcher in ~/.local/bin + MCP registration)

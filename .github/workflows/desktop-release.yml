@@ -2,13 +2,9 @@ name: Desktop release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to publish, e.g. v0.1.0 (must equal v<package.json version>)"
-        required: true
-        type: string
       draft:
         description: "Publish as a draft release (review it on GitHub before it goes public)"
         required: true
@@ -20,21 +16,30 @@ permissions:
 
 jobs:
   verify:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
-      - name: Release tag is v* and matches package.json
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: test "$TAG" = "v$(bun -e 'console.log(require("./package.json").version)')"
+      - name: Set the desktop version
+        id: version
+        run: |
+          bun -e '
+            const [major, minor, patch] = require("./package.json").version.split(".").map(Number);
+            const releasePatch = patch + Number(process.env.GITHUB_RUN_NUMBER) - 1;
+            console.log(`version=${major}.${minor}.${releasePatch}`);
+          ' >> "$GITHUB_OUTPUT"
 
   build-linux:
     needs: verify
     runs-on: ubuntu-latest
+    env:
+      CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -50,11 +55,13 @@ jobs:
             release/*.blockmap
             release/latest*.yml
 
-  # Windows is unverified and does not gate the Linux release: publish depends on build-linux only.
+  # Include Windows assets when the build succeeds, and publish Linux even if it fails.
   build-windows:
     needs: verify
     runs-on: windows-latest
     continue-on-error: true
+    env:
+      CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -70,15 +77,15 @@ jobs:
             release/latest*.yml
 
   publish:
-    needs: build-linux
+    needs: [verify, build-linux, build-windows]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag || github.ref_name }}
-      # A manual run is a draft unless explicitly published; a pushed v* tag publishes directly.
-      DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft && '--draft' || '' }}
+      TAG: v${{ needs.verify.outputs.version }}
+      KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -87,11 +94,23 @@ jobs:
           merge-multiple: true
       - name: Create the release and upload installers, blockmaps and update feeds
         run: |
-          if ! gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $DRAFT dist/*; then
-            # Never overwrite assets of a live release from a draft run: the existing release must itself be a draft.
-            if [ -n "$DRAFT" ] && [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]; then
-              echo "Release $TAG already exists and is published; refusing to overwrite it from a draft run." >&2
+          test -f dist/latest-linux.yml
+          compgen -G 'dist/*.AppImage' > /dev/null
+          if release=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish); then
+            if [ "$(jq -r .targetCommitish <<< "$release")" != "$GITHUB_SHA" ]; then
+              echo "Release $TAG targets a different commit." >&2
               exit 1
             fi
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+            if [ "$(jq -r .isDraft <<< "$release")" = "false" ]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --draft
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          if [ "$KEEP_DRAFT" != "true" ]; then
+            release_url=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+            # Let GitHub choose the latest release by version when builds finish out of order.
+            gh api --method PATCH "$release_url" -F draft=false -f make_latest=legacy --jq .html_url
           fi
