@@ -76,7 +76,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 
 ## Desktop app (Linux AppImage, Windows installer)
 
-Tagged releases publish `cdesign-<version>-linux-x86_64.AppImage` and `cdesign-Setup-<version>-x64.exe` on [GitHub Releases](https://github.com/dsmarcelo/cdesign/releases). The app bundles Bun and the cdesign runtime, runs the same single daemon, and keeps it running in the system tray after you close the window, so agents using `cdesign wait` or MCP keep working until you choose **Quit**.
+Tagged releases publish `cdesign-<version>-linux-x86_64.AppImage` (a Windows installer is configured but unverified) on [GitHub Releases](https://github.com/dsmarcelo/cdesign/releases). The app bundles Bun and the cdesign runtime, runs the same single daemon, and keeps it running in the system tray after you close the window, so agents using `cdesign wait` or MCP keep working until you choose **Quit**.
 
 - **Add folder** uses the native folder picker. **Install CLI / Register MCP** (picker page or File menu) writes a `cdesign` launcher to `~/.local/bin` (`cdesign.cmd` on Windows, added to your user PATH) and registers `cdesign mcp` with the agents it finds. The Linux launcher points at the AppImage file and is rewritten on every app start, so moving the AppImage or updating it is safe.
 - `cdesign open` focuses the desktop window on the project; `cdesign open --browser` (or `CDESIGN_BROWSER=1`) uses your system browser.

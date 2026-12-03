@@ -16,16 +16,16 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import updaterPkg from "electron-updater";
-import type { CliInstallResult, DesktopInfo } from "../src/desktop-bridge.js";
-import { clearDesktopInfo, writeDesktopInfo } from "../src/desktop.js";
-import { startControlServer, type ControlServer } from "./control.js";
-import { DEFAULT_PORT, probeDaemon, shutdownDaemon, spawnSidecar, startDaemon, type DaemonHandle } from "./daemon.js";
-import { enrichProcessPath } from "./env.js";
-import { bindQuitLifecycle } from "./lifecycle.js";
-import { installLauncher, refreshLauncher, type LauncherTarget } from "./launcher.js";
-import { guardNavigation, isTrustedSender, isTrustedUrl, isWebUrl } from "./security.js";
-import { buildTrayMenu, type TrayProject } from "./tray.js";
-import { DesktopUpdater, GITHUB_RELEASES_URL } from "./updater.js";
+import type { CliInstallResult, DesktopInfo } from "../src/desktop-bridge";
+import { clearDesktopInfo, writeDesktopInfo } from "../src/desktop";
+import { startControlServer, type ControlServer } from "./control";
+import { DEFAULT_PORT, daemonBusy, probeDaemon, shutdownDaemon, spawnSidecar, startDaemon, type DaemonHandle } from "./daemon";
+import { enrichProcessPath } from "./env";
+import { bindQuitLifecycle } from "./lifecycle";
+import { installLauncher, refreshLauncher, type LauncherTarget } from "./launcher";
+import { guardNavigation, isTrustedSender, isTrustedUrl, isWebUrl } from "./security";
+import { buildTrayMenu, type TrayProject } from "./tray";
+import { DesktopUpdater, GITHUB_RELEASES_URL } from "./updater";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isSmokeTest = process.env.CDESIGN_SMOKE_TEST === "1";
@@ -372,7 +372,7 @@ app
       platform: process.platform,
       appImagePath: process.env.APPIMAGE,
       feedUrl: process.env.CDESIGN_UPDATE_URL?.trim() || undefined,
-      isBusy: async () => Boolean((await probeDaemon(daemonPort()))?.busy),
+      isBusy: () => daemonBusy(probeDaemon, daemonPort()),
       broadcast: (state) => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send("cdesign:update-state", state);

@@ -4,6 +4,16 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.0 (must equal v<package.json version>)"
+        required: true
+        type: string
+      draft:
+        description: "Publish as a draft release (review it on GitHub before it goes public)"
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -17,52 +27,66 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
-      - name: Tag matches package.json
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: test "${GITHUB_REF_NAME}" = "v$(bun -e 'console.log(require("./package.json").version)')"
+      - name: Release tag is v* and matches package.json
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: test "$TAG" = "v$(bun -e 'console.log(require("./package.json").version)')"
 
-  build:
+  build-linux:
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            script: dist:linux
-          - os: windows-latest
-            script: dist:win
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      # stage-app copies this runner's bun into the app, so each installer bundles its own platform's bun.
-      - run: bun run ${{ matrix.script }}
+      # stage-app copies this runner's bun into the app, so the installer bundles its own platform's bun.
+      - run: bun run dist:linux
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: desktop-linux
           if-no-files-found: error
           path: |
             release/*.AppImage
+            release/*.blockmap
+            release/latest*.yml
+
+  # Windows is unverified and does not gate the Linux release: publish runs when only this job fails.
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          if-no-files-found: error
+          path: |
             release/*.exe
             release/*.blockmap
             release/latest*.yml
 
   publish:
-    # Manual runs only build and keep the artifacts; a v* tag publishes them to GitHub Releases.
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build-linux, build-windows]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      # A manual run is a draft unless explicitly published; a pushed v* tag publishes directly.
+      DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft && '--draft' || '' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: desktop-*
           merge-multiple: true
       - name: Create the release and upload installers, blockmaps and update feeds
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes dist/* \
-            || gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $DRAFT dist/* \
+            || gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*

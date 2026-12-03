@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { isTrustedUrl } from "./security.js";
+import { isTrustedUrl } from "./security";
 
 export interface ControlOptions {
   daemonPort: () => number;

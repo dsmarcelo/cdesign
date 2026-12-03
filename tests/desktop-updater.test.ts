@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindQuitLifecycle } from "../electron/lifecycle";
@@ -127,11 +127,12 @@ describe("busy-guard and install", () => {
     expect(engine.installs).toEqual([[false, true]]);
     expect(updater.getState()).toMatchObject({ installing: true, installFailed: false, busy: false });
   });
-  test("an unreachable daemon does not block the restart", async () => {
+  test("an unknown idle state refuses the restart with an explanation", async () => {
     const { engine, updater, download } = setup({ busy: async () => { throw new Error("down"); } });
     download();
-    expect(await updater.quitAndInstall()).toBe(true);
-    expect(engine.installs.length).toBe(1);
+    expect(await updater.quitAndInstall()).toBe(false);
+    expect(engine.installs).toEqual([]);
+    expect(updater.getState()).toMatchObject({ phase: "downloaded", installFailed: true, busy: true, message: expect.stringContaining("could not confirm") });
   });
   test("is refused before a download, while installing, and when the installer file vanished", async () => {
     const s = setup();
@@ -156,6 +157,29 @@ describe("busy-guard and install", () => {
     release(false);
     expect(await p).toBe(false);
     expect(engine.installs).toEqual([]);
+  });
+});
+
+describe("AppImage backup", () => {
+  test("a missing or unwritable backup refuses the install before the updater touches the AppImage", async () => {
+    const s = setup();
+    s.download();
+    chmodSync(s.dir, 0o555); // no room for the .cdesign-previous copy
+    try {
+      expect(await s.updater.quitAndInstall()).toBe(false);
+    } finally { chmodSync(s.dir, 0o755); }
+    expect(s.engine.installs).toEqual([]);
+    expect(s.updater.getState()).toMatchObject({ phase: "downloaded", installFailed: true, message: expect.stringContaining("back up") });
+    expect(s.updater.getState().installing).toBeFalsy();
+    expect(readFileSync(s.appImage, "utf8")).toBe("old");
+  });
+  test("falls back to a copy when hard links are unavailable", async () => {
+    const s = setup();
+    s.download();
+    const orig = fs.linkSync;
+    (fs as any).linkSync = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
+    try { expect(await s.updater.quitAndInstall()).toBe(true); } finally { (fs as any).linkSync = orig; }
+    expect(readFileSync(`${s.appImage}.cdesign-previous`, "utf8")).toBe("old");
   });
 });
 

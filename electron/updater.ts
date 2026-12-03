@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { AppUpdater } from "electron-updater";
-import type { PackageFormat, UpdateState } from "../src/desktop-bridge.js";
+import type { PackageFormat, UpdateState } from "../src/desktop-bridge";
 
 export const GITHUB_RELEASES_URL = "https://github.com/dsmarcelo/cdesign/releases";
 
@@ -46,6 +46,22 @@ export class DesktopUpdater {
     if (this.canAutoInstall) this.setupEngine();
   }
 
+  /**
+   * AppImageUpdater starts the replacement with `spawnLog()` without awaiting it, then reports success and
+   * queues app.quit(). A launch failure only rejects that promise, so route it to the engine's error event
+   * where the recovery (restore the AppImage, cancel the queued quit, offer a retry) lives.
+   */
+  private routeSpawnFailures(): void {
+    const engine = this.engine as unknown as { spawnLog?: (...args: unknown[]) => Promise<unknown> };
+    const spawnLog = engine.spawnLog;
+    if (typeof spawnLog !== "function") return;
+    engine.spawnLog = (...args) =>
+      spawnLog.apply(engine, args).catch((err: unknown) => {
+        this.engine.emit("error", err instanceof Error ? err : new Error(String(err)));
+        return false;
+      });
+  }
+
   getState(): UpdateState {
     return { ...this.state };
   }
@@ -67,6 +83,7 @@ export class DesktopUpdater {
   }
 
   private setupEngine(): void {
+    this.routeSpawnFailures();
     this.engine.autoDownload = true;
     // electron-updater's quit hook would bypass quitAndInstall()'s busy-guard, backup and failure handling.
     this.engine.autoInstallOnAppQuit = false;
@@ -165,11 +182,15 @@ export class DesktopUpdater {
    */
   async quitAndInstall(): Promise<boolean> {
     if (!this.canAutoInstall || this.state.phase !== "downloaded" || this.state.installing) return false;
-    if (await this.isBusy()) {
+    const busy = await this.isBusy();
+    if (busy !== false) {
       this.update({
         installFailed: true,
         busy: true,
-        message: "An agent chat turn or website export is still running. Restart to update once it finishes.",
+        message:
+          busy === "unknown"
+            ? "cdesign could not confirm that no agent chat turn or website export is running. Try again in a moment."
+            : "An agent chat turn or website export is still running. Restart to update once it finishes.",
       });
       return false;
     }
@@ -180,8 +201,13 @@ export class DesktopUpdater {
       this.update({ phase: "error", installFailed: true, busy: false, message: "The downloaded installer was not found. Check for updates again." });
       return false;
     }
+    // The updater deletes the running AppImage first: without a usable backup a failed install could lose the app.
+    const backupError = this.backupAppImage();
+    if (backupError) {
+      this.update({ installFailed: true, busy: false, message: `Could not back up the current AppImage, so the update was not started: ${backupError}` });
+      return false;
+    }
     this.update({ installing: true, installFailed: false, busy: false, message: "Restarting to update…" });
-    this.backupAppImage();
     const attempt = { returned: false };
     this.installAttempt = attempt;
     try {
@@ -190,13 +216,16 @@ export class DesktopUpdater {
       this.failInstall(err instanceof Error ? err.message : String(err), false);
       return false;
     }
+    // BaseUpdater.install() reports a synchronous failure through the error event (already handled by now)
+    // and returns normally, so "no exception" does not mean the installer started.
+    if (this.installAttempt !== attempt) return false;
     attempt.returned = true;
     return true;
   }
 
-  private async isBusy(): Promise<boolean> {
-    // An unreachable daemon cannot be running a turn.
-    return this.host.isBusy().catch(() => false);
+  /** An unanswered question is not an idle daemon: it may still be running a turn. */
+  private async isBusy(): Promise<boolean | "unknown"> {
+    return this.host.isBusy().catch(() => "unknown" as const);
   }
 
   /** True once when a failed install must stop the quit that electron-updater already queued. */
@@ -230,17 +259,24 @@ export class DesktopUpdater {
     });
   }
 
-  /** AppImageUpdater deletes the running AppImage before moving the new one into place. */
-  private backupAppImage(): void {
+  /** AppImageUpdater deletes the running AppImage before moving the new one into place. Returns an error text, or null once a usable backup exists. */
+  private backupAppImage(): string | null {
     const original = this.host.appImagePath;
-    if (this.packageFormat !== "appimage" || !original) return;
+    if (this.packageFormat !== "appimage" || !original) return null;
     const copy = `${original}.cdesign-previous`;
     try {
       fs.rmSync(copy, { force: true });
-      fs.linkSync(original, copy);
+      try {
+        fs.linkSync(original, copy);
+      } catch {
+        fs.copyFileSync(original, copy); // hard links are not available on every filesystem
+      }
+      if (fs.statSync(copy).size !== fs.statSync(original).size) throw new Error("the backup is incomplete");
       this.appImageBackup = { original, copy };
+      return null;
     } catch (err) {
-      console.warn("Could not back up the AppImage before updating:", err);
+      fs.rmSync(copy, { force: true });
+      return err instanceof Error ? err.message : String(err);
     }
   }
 

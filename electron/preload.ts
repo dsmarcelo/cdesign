@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { CdesignDesktopBridge, UpdateState } from "../src/desktop-bridge.js";
+import type { CdesignDesktopBridge, UpdateState } from "../src/desktop-bridge";
 
 const bridge: CdesignDesktopBridge = {
   getInfo: () => ipcRenderer.invoke("cdesign:get-info"),

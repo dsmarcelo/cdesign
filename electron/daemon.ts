@@ -91,6 +91,18 @@ export async function probeDaemon(port: number): Promise<DaemonHealth | null> {
   }
 }
 
+/**
+ * Whether an agent chat turn or website export may be running. Only an explicit `busy: false` from a
+ * reachable daemon means idle: no answer, or a daemon too old to report it, must block a restart.
+ */
+export async function daemonBusy(probe: DaemonDeps["probe"], port: number): Promise<boolean> {
+  try {
+    return (await probe(port))?.busy !== false;
+  } catch {
+    return true;
+  }
+}
+
 export async function shutdownDaemon(port: number): Promise<void> {
   await fetch(`http://127.0.0.1:${port}/__cd/shutdown?force=1`, { method: "POST", signal: AbortSignal.timeout(2000) });
 }
