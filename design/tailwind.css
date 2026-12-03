@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+/*
+ * cdesign viewer tokens. Dark is the default (the viewer chrome is a dark
+ * tool UI so the user's pages stand out); [data-theme="light"] swaps every
+ * semantic colour. Components use only these semantic names, never raw hex.
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* App background behind the top bar and sidebar. */
+  --color-app: var(--cd-app);
+  /* Sidebar, top bar and dialog surfaces. */
+  --color-surface: var(--cd-surface);
+  /* Floating layers: canvas toolbar, menus, popovers. Pair with shadow-float. */
+  --color-raised: var(--cd-raised);
+  /* The infinite canvas behind frames; one step lighter than app so frames read as objects. */
+  --color-board: var(--cd-board);
+  /* Hover and pressed fill for quiet controls; also the selected tab/segment. */
+  --color-subtle: var(--cd-subtle);
+  /* Hairline dividers and input borders. */
+  --color-line: var(--cd-line);
+  /* Borders that must stay visible on raised layers (toolbar, menus, focused inputs). */
+  --color-line-strong: var(--cd-line-strong);
+  /* Primary text. */
+  --color-fg: var(--cd-fg);
+  /* Secondary text: metadata, inactive tabs, icons at rest. */
+  --color-muted: var(--cd-muted);
+  /* Tertiary text: placeholders, disabled. Not for body copy (contrast). */
+  --color-faint: var(--cd-faint);
+  /* Primary action fill (Send, New tab). High-contrast neutral, not a hue. */
+  --color-accent: var(--cd-accent);
+  /* Text on accent. */
+  --color-accent-fg: var(--cd-accent-fg);
+  /* Element hover/selection inside frames (Figma-style blue). Only for picking. */
+  --color-pick: #0d99ff;
+  /* Selected frame outline, resize handles and size badge. Only for frames. */
+  --color-frame: #4ade80;
+  /* Text on frame green. */
+  --color-frame-fg: #052e16;
+  /* Agent connected, tunnel on, comment done. */
+  --color-ok: #22c55e;
+  /* Agent working, Full access mode, queued. */
+  --color-warn: #f59e0b;
+  /* Errors and destructive confirmation. */
+  --color-bad: #ef4444;
+  /* Comment draft state: needs the user's Send. */
+  --color-draft: #a78bfa;
+
+  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.45), 0 0 0 1px var(--cd-line-strong);
+  --radius-control: 6px;
+  --radius-card: 10px;
+}
+
+:root {
+  color-scheme: dark;
+  --cd-app: #0b0b0b;
+  --cd-surface: #0f0f0f;
+  --cd-raised: #161616;
+  --cd-board: #1a1a1a;
+  --cd-subtle: #232323;
+  --cd-line: #262626;
+  --cd-line-strong: #333333;
+  --cd-fg: #fafafa;
+  --cd-muted: #a3a3a3;
+  --cd-faint: #6b6b6b;
+  --cd-accent: #fafafa;
+  --cd-accent-fg: #0a0a0a;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --cd-app: #f5f5f5;
+  --cd-surface: #ffffff;
+  --cd-raised: #ffffff;
+  --cd-board: #ebebeb;
+  --cd-subtle: #ededed;
+  --cd-line: #e5e5e5;
+  --cd-line-strong: #d4d4d4;
+  --cd-fg: #0a0a0a;
+  --cd-muted: #525252;
+  --cd-faint: #a3a3a3;
+  --cd-accent: #0a0a0a;
+  --cd-accent-fg: #fafafa;
+}
+
+/* 11px uppercase-free caption: timestamps, file paths, counts. */
+@utility type-caption { font-size: 11px; line-height: 16px; }
+/* 12px control label: tabs, buttons, menu items, metadata rows. */
+@utility type-label { font-size: 12px; line-height: 16px; font-weight: 500; }
+/* 13px body: chat messages, comment text, file names. */
+@utility type-body { font-size: 13px; line-height: 20px; }
+/* 14px section and panel titles. */
+@utility type-title { font-size: 14px; line-height: 20px; font-weight: 600; letter-spacing: -0.01em; }
+/* 18px empty-state and dialog headings. */
+@utility type-heading { font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.02em; }
+
+html, body { background: var(--cd-app); color: var(--cd-fg); font-family: var(--font-sans); }
+:focus-visible { outline: 2px solid var(--cd-accent); outline-offset: 2px; }
+* { scrollbar-width: thin; scrollbar-color: var(--cd-line-strong) transparent; }
