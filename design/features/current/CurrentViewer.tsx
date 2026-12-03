@@ -32,6 +32,7 @@ const D = {
   minus: "M3.5 8h9",
   fit: "M2.5 6V2.5H6m4 0h3.5V6m0 4v3.5H10m-4 0H2.5V10",
   more: "M3.5 8h.01M8 8h.01M12.5 8h.01",
+  menu: "M2.5 4h11M2.5 8h11M2.5 12h11",
   open: "M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5",
   reload: "M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5",
   chevron: "m4.5 6 3.5 3.5L11.5 6",
@@ -147,18 +148,20 @@ export function CurrentPanel({ tab = "chat", scope = "cdesign viewer", frames = 
   );
 }
 
-export type CurrentCanvasProps = { mode?: "design" | "preview"; selected?: number | null; zoom?: number; size?: string; empty?: boolean; picked?: boolean; corner?: boolean; cornerTab?: CurrentPanelProps["tab"] };
+export type CurrentCanvasProps = { mode?: "design" | "preview"; selected?: number | null; zoom?: number; device?: "phone" | "tablet" | "desktop"; empty?: boolean; picked?: boolean; corner?: boolean; menu?: boolean; cornerTab?: CurrentPanelProps["tab"] };
 
 const TITLES = ["Vendas", "Nova venda", "Selecionar cliente", "Confirmação"];
+/** Frame size presets, smallest to largest; desktop is the biggest. */
+const DEVICES = [["phone", "iPhone 18 · 402×874", "M5 2h6v12H5zM7.5 12h1"], ["tablet", "iPad · 820×1180", "M3.5 2h9v12h-9zM7.5 12h1"], ["desktop", "Desktop · 1440×900", "M2 3h12v8H2zM6 13.5h4"]] as const;
 const KINDS = ["list", "form", "sheet", "done"] as const;
 
 /** Canvas (#map): mode head, frames with labels and actions, bottom toolbar, the corner Chat launcher and panel, and the element comment box. */
-export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, size = "iPhone 18 · 402×874", empty = false, picked = false, corner = false, cornerTab = "chat" }: CurrentCanvasProps) {
+export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, device = "phone", empty = false, picked = false, corner = false, menu = false, cornerTab = "chat" }: CurrentCanvasProps) {
   const z = zoom * 0.62;
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#1c1c1c] text-[13px] text-[#fafafa]">
-      <div className="flex h-10 shrink-0 items-center justify-center border-b border-[#262626] bg-[#141414]">
-        <div role="group" aria-label="Canvas mode" className="inline-flex gap-0.5">
+      <div className="pointer-events-none absolute inset-x-0 top-3 z-[4] flex justify-center">
+        <div role="group" aria-label="Canvas mode" className="pointer-events-auto inline-flex gap-0.5 rounded-[12px] border border-[#2e2e2e] bg-[#111] p-1 shadow-[0_8px_24px_#0008]">
           {([["design", "Design", D.design], ["preview", "Preview", D.play]] as const).map(([v, l, d]) => (
             <button key={v} type="button" aria-pressed={mode === v}
               className={`inline-flex h-7 items-center gap-1.5 rounded-[6px] px-3 text-[12px] font-medium ${mode === v ? "bg-[#262626] text-[#fafafa]" : "text-[#a3a3a3]"}`}>
@@ -210,15 +213,25 @@ export function CurrentCanvas({ mode = "design", selected = null, zoom = 0.64, s
             <button key={d} type="button" className={`inline-flex h-8 min-w-8 items-center justify-center rounded-[8px] px-2 ${(picked ? i === 2 : i === 0) ? "bg-[#262626] text-[#fafafa]" : "text-[#d4d4d4] hover:bg-[#1f1f1f]"}`}><I d={d} /></button>
           ))}
           <span className="mx-1 h-5 w-px bg-[#2e2e2e]" />
-          <button type="button" title="Frame size: applies to every frame in this tab" className="flex h-8 max-w-[200px] items-center gap-6 rounded-[8px] px-1.5 text-[12px] text-[#d4d4d4] hover:bg-[#1f1f1f]">{size}<I d={D.chevron} /></button>
+          <div role="group" aria-label="Frame size: applies to every frame in this tab" className="flex gap-0.5">
+            {DEVICES.map(([v, l, d]) => (
+              <button key={v} type="button" title={l} aria-label={l} aria-pressed={device === v} className={`inline-flex h-8 min-w-8 items-center justify-center rounded-[8px] px-2 ${device === v ? "bg-[#262626] text-[#fafafa]" : "text-[#d4d4d4] hover:bg-[#1f1f1f]"}`}><I d={d} /></button>
+            ))}
+          </div>
           <span className="mx-1 h-5 w-px bg-[#2e2e2e]" />
-          <button type="button" className={`${btn} h-8 text-[#d4d4d4]`}><I d={D.minus} /></button>
-          <button type="button" className="h-8 min-w-[52px] rounded-[8px] text-[12px] tabular-nums text-[#d4d4d4] hover:bg-[#1f1f1f]">{Math.round(zoom * 100)}%</button>
-          <button type="button" className={`${btn} h-8 text-[#d4d4d4]`}><I d={D.plus} /></button>
-          <button type="button" className={`${btn} h-8 text-[#d4d4d4]`}><I d={D.fit} /></button>
-          <span className="mx-1 h-5 w-px bg-[#2e2e2e]" />
-          <button type="button" className={`${btn} h-8 text-[12px] text-[#d4d4d4]`}><I d={D.plus} />Add page</button>
-          <button type="button" className={`${btn} h-8 text-[#d4d4d4]`}><I d={D.more} /></button>
+          <button type="button" title={selected === null ? "Select a frame to fit it to the screen" : "Fit selected frame to screen"} disabled={selected === null} className={`${btn} h-8 text-[#d4d4d4] disabled:cursor-not-allowed disabled:text-[#525252] disabled:hover:bg-transparent`}><I d={D.fit} /></button>
+        </div>
+      )}
+      {!empty && (
+        <div className="absolute right-3 top-3 z-[5]">
+          <button type="button" aria-label="Canvas menu" aria-haspopup="menu" aria-expanded={menu} className={`inline-grid size-9 place-items-center rounded-[12px] border border-[#2e2e2e] bg-[#111] shadow-[0_8px_24px_#0008] ${menu ? "text-[#fafafa]" : "text-[#d4d4d4] hover:bg-[#1f1f1f]"}`}><I d={D.menu} /></button>
+          {menu && (
+            <div role="menu" className="absolute right-0 top-11 grid w-[240px] gap-0.5 rounded-[12px] border border-[#2e2e2e] bg-[#111] p-1 text-[12px] text-[#d4d4d4] shadow-[0_8px_24px_#0008]">
+              <button type="button" role="menuitem" className="flex h-8 items-center gap-2 rounded-[8px] px-2 hover:bg-[#1f1f1f]"><I d={D.plus} />Add page</button>
+              <span className="my-0.5 h-px bg-[#2e2e2e]" />
+              <button type="button" role="menuitem" className="flex h-8 items-center gap-2 rounded-[8px] px-2 hover:bg-[#1f1f1f]"><I d={D.more} />More options</button>
+            </div>
+          )}
         </div>
       )}
       {corner && (
@@ -252,7 +265,7 @@ export function Preview() {
   return (
     <div className="flex flex-col gap-6 bg-black p-4">
       <CurrentTopBar />
-      <div className="flex h-[560px] flex-col overflow-hidden border border-[#262626]"><CurrentCanvas selected={1} /></div>
+      <div className="flex h-[560px] flex-col overflow-hidden border border-[#262626]"><CurrentCanvas selected={1} menu /></div>
       <div className="flex h-[560px] flex-col overflow-hidden border border-[#262626]"><CurrentCanvas corner picked /></div>
       <CurrentPageBar />
     </div>
