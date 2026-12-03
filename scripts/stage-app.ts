@@ -31,8 +31,7 @@ for (const dir of ["src", "ui", "skills", ".claude-plugin"]) cpSync(at(dir), joi
 // Production dependencies only: Electron and the packaging tools never reach the runtime.
 const { devDependencies: _dev, scripts: _scripts, ...runtimePkg } = pkg;
 writeFileSync(join(runtime, "package.json"), JSON.stringify(runtimePkg, null, 2));
-copyFileSync(at("bun.lock"), join(runtime, "bun.lock"));
-run([process.execPath, "install", "--production"], runtime);
+run([process.execPath, "install", "--production"], runtime); // same resolution as install.sh; the repo lock lists devDependencies and bun refuses to prune it as frozen
 
 const bunDir = at("build", "stage", "bun");
 mkdirSync(bunDir, { recursive: true });

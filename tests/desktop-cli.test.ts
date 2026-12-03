@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startControlServer } from "../electron/control";
@@ -175,4 +175,20 @@ describe.skipIf(process.platform === "win32")("`cdesign open` end to end", () =>
     await open();
     expect(opened()).toEqual([url, url, url]);
   }, 60_000);
+});
+
+describe.skipIf(process.platform === "win32")("AppImage CLI entry (resources/cli.cjs)", () => {
+  test("finds the bundled bun and runtime next to itself, wherever it was built", async () => {
+    const out = tmp("cdesign-cli-entry-"), resources = join(tmp("cdesign-res-"), "resources");
+    const built = await Bun.build({ entrypoints: [join(import.meta.dir, "..", "electron", "cli-entry.ts")], outdir: out, naming: "cli.cjs", target: "node", format: "cjs" });
+    expect(built.success).toBe(true);
+    mkdirSync(join(resources, "bun"), { recursive: true });
+    writeFileSync(join(resources, "cli.cjs"), readFileSync(join(out, "cli.cjs")));
+    symlinkSync(process.execPath, join(resources, "bun", "bun"));
+    symlinkSync(join(import.meta.dir, ".."), join(resources, "runtime"));
+    const p = Bun.spawnSync([process.execPath, join(resources, "cli.cjs"), "skills", "get", "cdesign"], { env: { ...process.env, CDESIGN_HOME: tmp(), CDESIGN_APP_RESOURCES: resources }, stdout: "pipe", stderr: "pipe" });
+    expect(p.stderr.toString()).toBe("");
+    expect(p.stdout.toString()).toContain("cdesign");
+    expect(p.exitCode).toBe(0);
+  });
 });
