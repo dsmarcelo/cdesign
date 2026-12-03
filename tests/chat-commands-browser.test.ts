@@ -42,7 +42,7 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
     await until(() => ev("!!document.querySelector('#chat textarea') && document.querySelector('.cc-pick-name')?.textContent.startsWith('Claude')"));
-    const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.focus();t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input'))}`);
+    const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.focus();t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
     const key = (k: string) => ev(`document.querySelector('#chat textarea').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true,cancelable:true}))`);
     const rows = () => ev("[...document.querySelectorAll('#cc-slash .cc-cmd')].map((r) => r.querySelector('b').textContent)");
     const menuOpen = () => ev("!document.querySelector('#cc-slash').hidden");

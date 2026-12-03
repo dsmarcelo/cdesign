@@ -53,7 +53,10 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     const chooseModel = async (group: string, label: string) => { await openPick(); await ev(`(()=>{let on=false;for(const n of document.querySelector('.cc-pmenu').children){if(n.classList.contains('cc-grp'))on=n.textContent===${JSON.stringify(group)};else if(on&&n.textContent===${JSON.stringify(label)})return n.click()}throw new Error('no such model')})()`); };
     const chooseEffort = async (label: string) => { await openPick(); await ev(`[...document.querySelectorAll('.cc-efforts button')].find((b)=>b.textContent===${JSON.stringify(label)}).click()`); };
     const shown = () => ev("document.querySelector('.cc-pick-name').textContent + '|' + document.querySelector('.cc-pick-effort').textContent");
-    const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}`);
+    const type = async (text: string) => {
+      await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await ev("document.querySelector('.cc-form .go').click()");
+    };
     const users = () => ev("document.querySelectorAll('.cc-msg.user').length");
     /** Sends and waits for that turn (not an earlier one) to finish. */
     const ask = async (text: string) => { const n = await users(); await type(text); await until(async () => (await users()) > n); await done(); };

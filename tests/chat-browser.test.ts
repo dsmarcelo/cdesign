@@ -70,7 +70,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("document.querySelector('#tab-chat').getAttribute('aria-selected')")).toBe("true");
     expect(await ev("document.querySelector('.cc-badge').value")).toBe("full"); // new chats start with Full access
     await until(() => ev("document.querySelector('.cc-pick-name')?.textContent.startsWith('Codex')"));
-    await ev("{const t=document.querySelector('#chat textarea');t.value='draft stays';t.dispatchEvent(new Event('input'))}");
+    await ev("{const t=document.querySelector('#chat textarea');t.value='draft stays';t.dispatchEvent(new Event('input', {bubbles: true}))}");
     await ev("document.querySelector('#tab-files').click()");
     expect(await shown("#files")).toBe(true);
     expect(await shown("#chat")).toBe(false);
@@ -108,14 +108,19 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     await ctrlB("body");
     expect(await shown("#lside")).toBe(true);
 
+    const type = async (text: string) => {
+      await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await ev("document.querySelector('.cc-form .go').click()");
+    };
+
     // send through fake Codex: streamed reply with tool activity hidden
-    await ev("{const t=document.querySelector('#chat textarea');t.value='hello';t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}");
+    await type("hello");
     await until(() => ev("document.querySelector('.cc-msg.message')?.textContent==='Hello from fake Codex' && !document.querySelector('.cc-form .stop').offsetParent"));
     expect(await ev("document.querySelector('.cc-msg.user').textContent")).toBe("hello");
     expect(await ev("document.querySelector('.cc-tool') === null")).toBe(true);
 
     // Stop keeps the partial reply
-    await ev("{const t=document.querySelector('#chat textarea');t.value='slow task';t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}");
+    await type("slow task");
     await until(() => ev("[...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='Hello from fake Codex' && !!document.querySelector('.cc-form .stop').offsetParent"));
     await ev("document.querySelector('.cc-form .stop').click()");
     await until(() => ev("[...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='Hello from' && document.querySelector('.cc-note')?.textContent.startsWith('Stopped')"));
@@ -124,7 +129,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Home.tsx` });
     await until(() => ev("document.readyState==='complete' && !!document.querySelector('#chat textarea') && !!document.querySelector('.cc-msg.user') && document.querySelector('.cc-pick-name')?.textContent.startsWith('Codex')"));
     expect(await ev("document.querySelector('.cc-tool') === null")).toBe(true);
-    await ev("{const t=document.querySelector('#chat textarea');t.value='slow again';t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}");
+    await type("slow again");
     await until(() => ev("[...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='Hello from fake Codex' && !!document.querySelector('.cc-form .stop').offsetParent"));
     await ev("document.querySelector('.cc-form .stop').click()");
     await until(() => ev("[...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='Hello from' && document.querySelector('.cc-note')?.textContent.startsWith('Stopped')"));
@@ -132,23 +137,22 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
 
     // an agent edit in the project reloads the preview; chat output alone does not
     await ev("document.querySelector('#fr').contentWindow.__marker=1");
-    await ev("{const t=document.querySelector('#chat textarea');t.value='please edit';t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}");
+    await type("please edit");
     await until(() => ev("document.querySelector('#fr').contentWindow.__marker===undefined"));
     rmSync(join(root, "fake-agent-edit.txt"), { force: true });
 
     // an unsafe agent reply is shown as text, never run
     await until(() => ev("!document.querySelector('.cc-form .stop').offsetParent"));
-    await ev("{const t=document.querySelector('#chat textarea');t.value='html please';t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}");
+    await type("html please");
     await until(() => ev("[...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='<img src=x onerror=document.title=1>'"));
     expect(await ev("document.querySelectorAll('#chat img').length")).toBe(0);
     expect(await ev("document.title")).toBe("cdesign");
 
     // Normal access: approvals appear in the pane, Deny / Allow once reach the agent, mode is locked during a turn
-    const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}`);
     const card = "document.querySelector('.cc-approval')";
     const clickCard = (label: string) => ev(`[...${card}.querySelectorAll('button')].find((b)=>b.textContent===${JSON.stringify(label)}).click()`);
     const stopBtn = "document.querySelector('.cc-form .stop')";
-    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change'))}");
+    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change', {bubbles: true}))}");
     await until(() => ev("document.querySelector('.cc-badge').title.startsWith('Normal')"));
     expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(false);
     await type("please ask first");
@@ -172,7 +176,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     // pick Claude's default model from the single model list
     await ev("{document.querySelector('.cc-pick').click();const k=[...document.querySelector('.cc-pmenu').children];k.slice(k.findIndex((n)=>n.textContent==='Claude')).find((n)=>n.classList.contains('cc-opt')).click()}");
     expect(await ev("document.querySelector('.cc-pick-name').textContent.startsWith('Claude')")).toBe(true);
-    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change'))}");
+    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change', {bubbles: true}))}");
     await type("please ask first");
     await until(() => ev(`!!${card}`));
     expect(await ev(`${card}.textContent`)).toContain("touch fake-claude-approved.txt");
@@ -228,7 +232,10 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     };
     const A = await tab();
     await A.open();
-    const type = (t: typeof A, text: string) => t.ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input'));document.querySelector('.cc-form .go').click()}`);
+    const type = async (tab: typeof A, text: string) => {
+      await tab.ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await tab.ev("document.querySelector('.cc-form .go').click()");
+    };
     const stopShown = (t: typeof A) => t.ev("!!document.querySelector('.cc-form .stop').offsetParent");
     const titles = (t: typeof A) => t.ev("[...document.querySelectorAll('.cc-row .cc-open')].map((o)=>o.textContent)");
     const newChat = (t: typeof A) => t.ev("document.querySelector('.cc-convs [aria-label=\"New chat\"]').click()");
