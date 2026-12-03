@@ -275,8 +275,14 @@ export class DesktopUpdater {
       this.appImageBackup = { original, copy };
       return null;
     } catch (err) {
-      fs.rmSync(copy, { force: true });
-      return err instanceof Error ? err.message : String(err);
+      const reason = err instanceof Error ? err.message : String(err);
+      try {
+        fs.rmSync(copy, { force: true });
+      } catch (cleanupErr) {
+        // Keep the original failure as the reported cause; the cleanup problem is only appended.
+        return `${reason} (cleanup of ${copy} also failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)})`;
+      }
+      return reason;
     }
   }
 

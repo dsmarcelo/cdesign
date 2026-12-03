@@ -50,7 +50,7 @@ jobs:
             release/*.blockmap
             release/latest*.yml
 
-  # Windows is unverified and does not gate the Linux release: publish runs when only this job fails.
+  # Windows is unverified and does not gate the Linux release: publish depends on build-linux only.
   build-windows:
     needs: verify
     runs-on: windows-latest
@@ -70,8 +70,7 @@ jobs:
             release/latest*.yml
 
   publish:
-    needs: [build-linux, build-windows]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
+    needs: build-linux
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -88,5 +87,11 @@ jobs:
           merge-multiple: true
       - name: Create the release and upload installers, blockmaps and update feeds
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $DRAFT dist/* \
-            || gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          if ! gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $DRAFT dist/*; then
+            # Never overwrite assets of a live release from a draft run: the existing release must itself be a draft.
+            if [ -n "$DRAFT" ] && [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "Release $TAG already exists and is published; refusing to overwrite it from a draft run." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          fi
