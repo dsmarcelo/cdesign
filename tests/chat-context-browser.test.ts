@@ -65,10 +65,11 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
 
     // Saving a comment in the preview with Add only stacks it: nothing is sent until Send is pressed.
     await ev("{const t=document.querySelector('#chat textarea');t.value='Please do these';t.dispatchEvent(new Event('input'));document.querySelector('#mode').click()}");
+    // One synchronous step per attempt: a live reload of the preview between steps would otherwise drop the popover.
     const addComment = async (text: string, button = ".go") => {
-      await until(() => ev("{const d=document.querySelector('#fr').contentDocument;d.querySelector('h1').click();!!d.querySelector('.__cd-pop textarea')}"));
-      expect(await ev("[...document.querySelector('#fr').contentDocument.querySelectorAll('.__cd-pop button')].map((b) => b.textContent)")).toEqual(["Cancel", "Add", "Apply"]);
-      await ev("{const d=document.querySelector('#fr').contentDocument;d.querySelector('.__cd-pop textarea').value=" + JSON.stringify(text) + ";d.querySelector('.__cd-pop " + button + "').click()}");
+      await until(() => ev("(() => {const d=document.querySelector('#fr').contentDocument;d.querySelector('h1').click();const p=d.querySelector('.__cd-pop');" +
+        "if(!p||[...p.querySelectorAll('button')].map((b)=>b.textContent).join()!=='Cancel,Add,Apply')return false;" +
+        "p.querySelector('textarea').value=" + JSON.stringify(text) + ";p.querySelector(" + JSON.stringify(button) + ").click();return true})()"));
     };
     await addComment("design-edit now");
     const comments = () => fetch(`${base}/__cd/comments`).then((r) => r.json()) as Promise<any[]>;
