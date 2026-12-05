@@ -17,6 +17,12 @@ import {
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
+/** The toolbar's frame size toggle, smallest to largest; each entry names a FRAME_PRESETS key. */
+const SIZE_BUTTONS = [
+  ["iPhone 18", "Phone", "M5 2h6v12H5zM7.5 12h1"],
+  ["Tablet", "Tablet", "M3.5 2h9v12h-9zM7.5 12h1"],
+  ["Desktop", "Desktop", "M2 3h12v8H2zM6 13.5h4"],
+] as const;
 
 /** An element's box in its frame's own CSS pixels (the iframe lays out unscaled inside the transformed canvas). */
 type Box = { frame: string; x: number; y: number; w: number; h: number; tag: string };
@@ -57,16 +63,19 @@ const uniqueId = (frames: FlowFrame[], base: string) => {
 const nextSlot = (frames: FlowFrame[]) =>
   frames.length ? { x: Math.max(...frames.map((f) => f.x + f.w)) + GAP, y: Math.min(...frames.map((f) => f.y)) } : { x: 0, y: 0 };
 
-function BoardComment({ element, onClose }: { element: BoardElement; onClose: () => void }) {
+/** Asks the chat to apply one saved comment now (ChatPane sends it as its own turn; App opens the panel). */
+export const applyComment = (id: string, text: string) => dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id, text } }));
+
+/** Mirrors overlay.js .__cd-pop: anchored under the picked element, `file:id · selector`, a one-to-three-line input, Cancel / Add (queue) / Apply (send to chat now). */
+function BoardComment({ element, style, onClose }: { element: BoardElement; style: React.CSSProperties; onClose: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (matchMedia("(pointer: fine)").matches) input.current?.focus();
+    if (matchMedia("(pointer: fine)").matches) input.current?.focus({ preventScroll: true });
   }, []);
 
-  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const save = async (apply: boolean) => {
     const text = input.current?.value.trim();
     if (pending) return;
     if (!text) {
@@ -84,6 +93,8 @@ function BoardComment({ element, onClose }: { element: BoardElement; onClose: ()
         body: JSON.stringify({ file, cdId, uses, selector, text }),
       });
       if (!response.ok) throw new Error();
+      const saved = await response.json().catch(() => null);
+      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text);
       if (input.current?.isConnected) onClose();
     } catch {
       setError("Could not save the comment. Try again.");
@@ -92,22 +103,25 @@ function BoardComment({ element, onClose }: { element: BoardElement; onClose: ()
   };
 
   return (
-    <form className="board-comment" aria-label="Element comment" onSubmit={submit} onKeyDown={(e) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        e.currentTarget.requestSubmit();
-      }
-    }}>
-      <label htmlFor="board-comment-text">Comment on &lt;{element.tag}&gt;</label>
-      <small title={element.file}>{element.file}:{element.cdId}</small>
-      <textarea id="board-comment-text" ref={input} name="comment" placeholder="Write a comment…" required />
+    <form className="board-comment" aria-label={`Comment on <${element.tag}>`} style={style}
+      onPointerDown={(e) => e.stopPropagation()}
+      onSubmit={(e) => { e.preventDefault(); void save(false); }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          e.currentTarget.requestSubmit();
+        }
+      }}>
+      <small title={element.file}>{element.file}:{element.cdId}{element.selector ? ` · ${element.selector}` : ""}</small>
+      <textarea ref={input} rows={1} name="comment" aria-label="Comment" placeholder="Comment…" required />
       {error && <p role="alert">{error}</p>}
       <div className="grp">
-        <button type="button" onClick={onClose}>Cancel</button>
-        <button type="submit" disabled={pending}>{pending ? "Saving…" : "Add Comment"}</button>
+        <button type="button" className="cancel" onClick={onClose}>Cancel</button>
+        <button type="submit" title="Save the comment to send later with the others" disabled={pending}>Add</button>
+        <button type="button" className="go" title="Send this comment to the chat now and ask the agent to apply it" disabled={pending} onClick={() => void save(true)}>Apply</button>
       </div>
     </form>
   );
@@ -214,10 +228,10 @@ export function Canvas({
   const [pickedBoxes, setPickedBoxes] = useState<Box[]>([]);
   const picked = pickedBoxes.at(-1) ?? null;
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [comment, setComment] = useState<BoardElement | null>(null);
+  const [comment, setComment] = useState<(BoardElement & { box: Box | null }) | null>(null);
   const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
-  const [zoomPct, setZoomPct] = useState(100);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
@@ -259,7 +273,6 @@ export function Canvas({
       canvas.style.transform = `scale(${z})`;
       canvas.style.setProperty("--z", String(Math.max(z, 0.1)));
     }
-    setZoomPct(Math.round(z * 100));
   };
 
   const panTo = (x: number, y: number, persist = true) => {
@@ -297,8 +310,8 @@ export function Canvas({
     const narrow = viewport.clientWidth <= 700;
     const vw = viewport.clientWidth - (panel && !narrow ? panel.width + 16 : 0);
     const vh = viewport.clientHeight - (panel && narrow ? panel.height : 0);
-    // Room above for the frame labels and below for the floating toolbar.
-    const top = 44, bottom = 84;
+    // Room above for the floating mode switch and frame labels, and below for the floating toolbar.
+    const top = 64, bottom = 84;
     const z = Math.max(0.02, Math.min(maxZoom, (vw - 64) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
     applyZoom(z);
     panTo((vw - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);
@@ -358,6 +371,7 @@ export function Canvas({
     setBlocked(null);
     setRenaming(null);
     setAdding(false);
+    setMenu(false);
     setMore(false);
     pointers.current.clear();
     pinch.current = null;
@@ -435,6 +449,7 @@ export function Canvas({
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setMenu(false);
     setMore(false);
     const touch = e.pointerType === "touch";
     const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add");
@@ -659,7 +674,7 @@ export function Canvas({
     const viewport = viewportRef.current;
     if (!visible || !viewport) return;
     const wheel = (e: WheelEvent) => {
-      if ((e.target as Element).closest?.(".cv-add,.board-comment")) return;
+      if ((e.target as Element).closest?.(".cv-add,.cv-more,.board-comment")) return;
       e.preventDefault();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1;
       // Like Figma: two-finger scroll pans in any direction; a trackpad pinch (which browsers send as ctrl+wheel)
@@ -691,11 +706,12 @@ export function Canvas({
     const keyDown = (e: KeyboardEvent) => {
       const target = e.target;
       if (e.defaultPrevented || (reviewActive && ["enter", "d", "o"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
-        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add")))) return;
+        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      if (!modified && key === "escape" && (picks.length || comment || adding || more)) {
-        if (more) setMore(false);
+      if (!modified && key === "escape" && (picks.length || comment || adding || more || menu)) {
+        if (menu) setMenu(false);
+        else if (more) setMore(false);
         else if (adding) setAdding(false);
         else if (comment) closeComment();
         else {
@@ -755,7 +771,7 @@ export function Canvas({
       return;
     }
     const target = event.target as Element;
-    if (target.closest(".cv-toolbar,.cv-add,.board-comment")) return;
+    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.board-comment")) return;
     const card = target.closest<HTMLElement>("[data-frame]");
     if (!card) {
       setSelected(null);
@@ -785,7 +801,7 @@ export function Canvas({
               frameId: card.dataset.frame!, elementId: node.id, label: node.text || node.tag,
             }, additive));
             onElementSelect(value);
-            if (mode === "comment") setComment(value);
+            if (mode === "comment") setComment({ ...value, box: boxOf(card.dataset.frame!, element) });
             found = true;
           },
         }));
@@ -799,7 +815,7 @@ export function Canvas({
         text: card.querySelector(".frame-name")?.textContent || page, size: "",
       };
       onElementSelect(el);
-      setComment(el);
+      setComment({ ...el, box: null });
       return;
     }
     clearPick();
@@ -880,44 +896,10 @@ export function Canvas({
   const shared = sizes.size === 1 ? [...sizes][0] : null;
   const preset = shared ? Object.keys(FRAME_PRESETS).find((k) => FRAME_PRESETS[k].join("x") === shared) ?? "custom" : frames.length ? "mixed" : "";
 
-  const sizeSelect = (cls: string) => (
-    <select
-      className={`cv-size ${cls}`}
-      aria-label="Frame size"
-      title="Frame size: applies to every frame in this tab"
-      value={preset}
-      disabled={!frames.length}
-      onChange={(e) => {
-        const p = FRAME_PRESETS[e.target.value];
-        if (p) applySize(p);
-      }}
-    >
-      {preset === "mixed" && <option value="mixed">Mixed sizes</option>}
-      {preset === "custom" && <option value="custom">{shared!.replace("x", " × ")}</option>}
-      {preset === "" && <option value="">Size</option>}
-      {Object.entries(FRAME_PRESETS).map(([k, [w, h]]) => (
-        <option key={k} value={k}>{k} · {w}×{h}</option>
-      ))}
-    </select>
-  );
-
   return (
     <div id="map" className={`cv ${interact ? "preview" : "design"}`} aria-label="Canvas" hidden={!visible}>
       {visible && (
         <>
-          <div className="cv-head">
-            <div className="cv-modes" role="group" aria-label="Canvas mode">
-              <button type="button" aria-pressed={!interact} title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
-                <Icon d="M2.5 13.5 4 9l7-7 3 3-7 7zM9.5 3.5l3 3" />
-                Design
-              </button>
-              <button type="button" aria-pressed={interact} title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
-                <Icon d="M5 3.5v9l7.5-4.5z" />
-                Preview
-              </button>
-            </div>
-          </div>
-
           <div
             ref={viewportRef}
             className={`cv-viewport${hand || spaceHeld ? " hand" : ""}${mode === "comment" && !interact ? " commenting" : ""}`}
@@ -1010,6 +992,16 @@ export function Canvas({
                         </i>
                       ))}
                       {reviewBox?.frame === f.id && <i className="cv-pick cv-review-target" style={boxStyle(reviewBox, f)} />}
+                      {comment && (comment.box?.frame ?? comment.page) === (comment.box ? f.id : f.page) && (
+                        <BoardComment
+                          key={comment.file + comment.cdId}
+                          element={comment}
+                          style={comment.box
+                            ? { left: Math.max(0, comment.box.x), top: Math.min(f.h, comment.box.y + comment.box.h) }
+                            : { left: 0, top: 0 }}
+                          onClose={closeComment}
+                        />
+                      )}
                       {sel && (
                         <>
                           <i className="rz e" title="Drag to resize" onPointerDown={startResize(f.id, 1, 0)} />
@@ -1038,10 +1030,23 @@ export function Canvas({
             {flow && flow.errors.length > 0 && <div className="cv-errors" role="alert">{flow.errors.join("\n")}</div>}
           </div>
 
+          <div className="cv-head">
+            <div className="cv-modes" role="group" aria-label="Canvas mode">
+              <button type="button" aria-pressed={!interact} title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
+                <Icon d="M2.5 13.5 4 9l7-7 3 3-7 7zM9.5 3.5l3 3" />
+                Design
+              </button>
+              <button type="button" aria-pressed={interact} title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
+                <Icon d="M5 3.5v9l7.5-4.5z" />
+                Preview
+              </button>
+            </div>
+          </div>
+
           {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
           {adding && flow && <AddPage files={files} onAdd={addFrame} onClose={() => setAdding(false)} />}
 
-          {flow && (
+          {flow && frames.length > 0 && (
             <div className="cv-toolbar" role="toolbar" aria-label="Canvas tools">
               <button type="button" className={!hand && mode !== "comment" ? "on" : undefined} aria-pressed={!hand && mode !== "comment"} title="Select (V)" aria-label="Select" onClick={() => chooseTool("select")}>
                 <Icon d="M3.5 2.5l9 4.2-3.9 1.3-1.3 3.9z" />
@@ -1052,58 +1057,62 @@ export function Canvas({
               <button type="button" className={!hand && mode === "comment" ? "on" : undefined} aria-pressed={!hand && mode === "comment"} title="Comment (C)" aria-label="Comment" onClick={() => { onInteract(false); chooseTool("comment"); }}>
                 <Icon d="M14 3H2v8h3v3l4-3h5z" />
               </button>
-              <span className="sep wide" />
-              {sizeSelect("wide")}
               <span className="sep" />
-              <button type="button" className="wide" aria-label="Zoom out" title="Zoom out (−)" onClick={() => stepZoom(-1)}>
-                <Icon d="M3.5 8h9" />
-              </button>
-              <button type="button" className="pct" aria-label="Zoom to 100%" title="Zoom to 100% (0)" onClick={() => setZoomAt(1)}>
-                {zoomPct}%
-              </button>
-              <button type="button" className="wide" aria-label="Zoom in" title="Zoom in (+)" onClick={() => stepZoom(1)}>
-                <Icon d="M3.5 8h9M8 3.5v9" />
-              </button>
-              <button type="button" aria-label="Fit all" title="Fit all frames (Shift+1)" onClick={() => fit()}>
+              <div className="cv-sizes" role="group" aria-label="Frame size: applies to every frame in this tab">
+                {SIZE_BUTTONS.map(([key, name, d]) => {
+                  const [w, h] = FRAME_PRESETS[key];
+                  const label = `${key} · ${w}×${h}`;
+                  return (
+                    <button key={key} type="button" data-size={name.toLowerCase()} className={preset === key ? "on" : undefined} aria-pressed={preset === key}
+                      title={label} aria-label={`${name}: ${label}`} onClick={() => applySize([w, h])}>
+                      <Icon d={d} />
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="sep" />
+              <button type="button" aria-label="Fit selected frame" disabled={!selected}
+                title={selected ? "Fit selected frame to screen (Shift+2)" : "Select a frame to fit it to the screen"}
+                onClick={() => { if (selected) focusFrame(selected); }}>
                 <Icon d="M2.5 6V2.5H6m4 0h3.5V6m0 4v3.5H10m-4 0H2.5V10" />
-              </button>
-              <span className="sep" />
-              <button type="button" className={`add wide${adding ? " on" : ""}`} aria-expanded={adding} title="Add a page to this tab" onClick={() => { setMore(false); setAdding((a) => !a); }}>
-                <Icon d="M8 3v10M3 8h10" />
-                <span>Add page</span>
-              </button>
-              <button type="button" className={more ? "on" : undefined} aria-label="More canvas actions" aria-expanded={more} aria-controls="cv-more" title="Go to a frame and more" onClick={() => { setAdding(false); setMore((m) => !m); }}>
-                <Icon d="M3.5 8h.01M8 8h.01M12.5 8h.01" />
               </button>
             </div>
           )}
 
+          {flow && frames.length > 0 && (
+            <div className="cv-menu-wrap">
+              <button type="button" className="cv-menu-btn" aria-label="Canvas menu" aria-haspopup="menu" aria-expanded={menu} title="Canvas menu"
+                onClick={() => { setAdding(false); setMore(false); setMenu((m) => !m); }}>
+                <Icon d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </button>
+              {menu && (
+                <div className="cv-menu" role="menu" aria-label="Canvas menu" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); } }}>
+                  <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); setAdding(true); }}>
+                    <Icon d="M8 3v10M3 8h10" />Add page
+                  </button>
+                  <span className="cv-menu-sep" role="separator" />
+                  <button type="button" role="menuitem" aria-controls="cv-more" onClick={() => { setMenu(false); setMore(true); }}>
+                    <Icon d="M3.5 8h.01M8 8h.01M12.5 8h.01" />More options
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {more && flow && (
-            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions">
-              {frames.length > 0 && <small>Go to frame</small>}
+            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMore(false); } }}>
+              <small>Go to frame</small>
               {frames.map((f) => (
                 <button type="button" key={f.id} data-goto={f.id} title={f.page} onClick={() => { setMore(false); focusFrame(f.id); }}>
                   {frameTitle(f)}
                 </button>
               ))}
-              {/* On a phone the toolbar keeps only the essentials; the rest of its actions live here. */}
-              <div className="cv-more-row narrow">
-                <button type="button" aria-label="Zoom out" title="Zoom out (−)" onClick={() => stepZoom(-1)}>
-                  <Icon d="M3.5 8h9" />
-                </button>
-                <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={() => stepZoom(1)}>
-                  <Icon d="M3.5 8h9M8 3.5v9" />
-                </button>
-                {sizeSelect("")}
-                <button type="button" className="add" title="Add a page to this tab" onClick={() => { setMore(false); setAdding(true); }}>
-                  <Icon d="M8 3v10M3 8h10" />
-                  <span>Add page</span>
-                </button>
-              </div>
+              <button type="button" className="fit-all" title="Fit all frames (Shift+1)" onClick={() => { setMore(false); fit(); }}>
+                <Icon d="M2.5 6V2.5H6m4 0h3.5V6m0 4v3.5H10m-4 0H2.5V10" />
+                Fit all frames
+              </button>
             </div>
           )}
-
-          {comment && <BoardComment element={comment} onClose={closeComment} />}
         </>
       )}
     </div>

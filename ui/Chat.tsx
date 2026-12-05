@@ -7,30 +7,23 @@ type Provider = { id: string; label: string; state: string; message?: string; ca
 type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
 /** An image in the composer: shown at once from the local file, sendable once the upload returned its id. */
 type Attachment = { key: string; url: string; name: string; id?: string; error?: string };
-type Approval = { id: string; tool: string; detail: string; reason?: string };
 type Conv = {
   id: string;
   title: string;
   provider: string;
   sessionId?: string;
-  fullAccess: boolean;
   model: string | null;
   effort: string | null;
   turnId?: string | null;
   items: ChatItem[];
-  approvals: Approval[];
   error?: string | null;
   last?: string | null;
 };
 type ConvSummary = { id: string; title: string };
-type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string };
+type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string; text?: string };
 type SlashCmd = { name: string; hint?: string; local?: boolean; description?: string };
 
 const RESUME: Record<string, string> = { claude: "claude --resume", codex: "codex resume" };
-const MODE_HELP = {
-  full: "Full access: the agent can read, write and run commands in this project without asking. Provider or managed restrictions may still apply.",
-  normal: "Normal: the agent works in the project sandbox with your provider's permission rules; actions that need approval pause here for Allow once or Deny.",
-};
 const ICONS: Record<string, string> = {
   plus: "M12 5v14M5 12h14",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
@@ -38,24 +31,15 @@ const ICONS: Record<string, string> = {
   stop: "M7 7h10v10H7z",
   chevron: "M6 9l6 6 6-6",
   terminal: "M4 17l6-6-6-6M12 19h8",
+  target: "M12 3v3M12 18v3M3 12h3M18 12h3M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5z",
+  comment: "M21 4.5H3v12h4.5V21l6-4.5H21z",
+  x: "M6.75 6.75l10.5 10.5m0-10.5-10.5 10.5",
   attach: "M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.6-8.6a3.7 3.7 0 015.2 5.2l-8.6 8.6a1.8 1.8 0 01-2.6-2.6l7.9-7.9",
 };
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 8;
 const MAX_IMAGE = 5 * 1024 * 1024;
 const imageUrl = (id: string) => "/__cd/chat/image/" + encodeURIComponent(id);
-const STATUS: Record<string, string> = {
-  empty: "New chat: nothing sent yet",
-  starting: "Starting the agent…",
-  approval: "Waiting for your approval",
-  streaming: "Working…",
-  other: "Working in another chat",
-  completed: "Done",
-  stopped: "Stopped",
-  interrupted: "Interrupted",
-  failed: "Failed",
-  idle: "Ready",
-};
 const PROV_STATE: Record<string, string> = {
   missing: "not installed",
   login: "not logged in",
@@ -75,9 +59,9 @@ const safeHref = (u: string) => {
   }
 };
 
-function Icon({ name }: { name: keyof typeof ICONS }) {
+function Icon({ name, size = 16 }: { name: keyof typeof ICONS; size?: number }) {
   return (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
   );
@@ -206,12 +190,18 @@ export function ChatPane({
   comments,
   onAgent,
   onIntent,
+  onSuggestSlot,
+  onClearSelection,
 }: {
   tabId: string;
   activeTab: SidebarTab;
   comments: CommentItem[];
   onAgent?: (agent: { id: string; model?: string | null; effort?: string | null }) => void;
   onIntent?: (intent: string) => void;
+  /** Where Review puts its suggestions: after the last message, inside the scrolling list. */
+  onSuggestSlot?: (el: HTMLDivElement | null) => void;
+  /** Clears the viewer's element selection (picks, frames and the server's tab selection). */
+  onClearSelection?: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -228,18 +218,13 @@ export function ChatPane({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [posting, setPosting] = useState(false);
-  const [fresh, setFresh] = useState<{ fullAccess: boolean; model: string | null; effort: string | null }>({
-    fullAccess: true,
-    model: null,
-    effort: null,
-  });
+  const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
   useEffect(() => {
     onAgent?.(conv?.id ? { id: conv.id } : { id: selectedProvider || "codex", model: fresh.model, effort: fresh.effort });
   }, [conv?.id, selectedProvider, fresh.model, fresh.effort, onAgent]);
   const [note, setNote] = useState<{ text: string; err: boolean; go?: string }>({ text: "", err: false });
   const [menu, setMenu] = useState<null | "convs" | "picker">(null);
   const [armed, setArmed] = useState<string | null>(null);
-  const [answeredApprovals, setAnsweredApprovals] = useState<Set<string>>(() => new Set());
   const [atBottom, setAtBottom] = useState(true);
   const [draftText, setDraftText] = useState("");
   useEffect(() => { onIntent?.(draftText); }, [draftText, onIntent]);
@@ -266,7 +251,7 @@ export function ChatPane({
     epoch: "",
     selectedProvider: "",
     providers: [] as Provider[],
-    fresh: { fullAccess: true, model: null as string | null, effort: null as string | null },
+    fresh: { model: null as string | null, effort: null as string | null },
     renderedId: null as string | null,
     stickNext: true,
     es: null as EventSource | null,
@@ -282,21 +267,6 @@ export function ChatPane({
   stateRef.current.fresh = fresh;
 
   const addedComments = comments.filter((c) => c.status === "draft" || c.status === "queued");
-  const addedIds = new Set(addedComments.map((c) => c.id));
-
-  useEffect(() => {
-    setDismissed((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const k of next) {
-        if (k.startsWith("c:") && !addedIds.has(k.slice(2))) {
-          next.delete(k);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [comments]);
 
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
@@ -308,22 +278,14 @@ export function ChatPane({
   const effortsFor = (c: Capabilities, model: string | null) =>
     model ? c.models.find((m) => m.id === model)?.efforts ?? c.efforts : c.efforts;
 
-  const chipList = [
-    ...(autoCtx.page ? [{ k: "page:" + autoCtx.page.file, type: "page" as const, label: autoCtx.page.file, c: autoCtx.page }] : []),
-    ...(autoCtx.selection
-      ? [
-          {
-            k: "el:" + autoCtx.selection.file + ":" + autoCtx.selection.cdId,
-            type: "selection" as const,
-            label: `${autoCtx.selection.file} ${autoCtx.selection.cdId}${autoCtx.selection.tag ? " <" + autoCtx.selection.tag + ">" : ""}`,
-            c: autoCtx.selection,
-          },
-        ]
-      : []),
-  ].filter((x) => !dismissed.has(x.k));
-
-  const visibleCommentChips = addedComments.filter((c) => !dismissed.has("c:" + c.id));
-  const commentIds = () => visibleCommentChips.map((c) => c.id);
+  /** The open page still travels with each message, without a chip; the composer shows only the selection and the draft comments. */
+  const pageCtx = autoCtx.page?.state === "ok" ? autoCtx.page : null;
+  const selKey = autoCtx.selection ? "el:" + autoCtx.selection.file + ":" + autoCtx.selection.cdId : "";
+  const selection = autoCtx.selection && !dismissed.has(selKey) ? autoCtx.selection : null;
+  const selectionLabel = selection
+    ? `${selection.tag || "element"}${selection.text ? " · " + selection.text : selection.selector ? " · " + selection.selector : ""}`
+    : "";
+  const commentIds = () => addedComments.map((c) => c.id);
 
   const showNote = (text: string, err = false, go?: string) => setNote({ text, err, go });
 
@@ -390,7 +352,7 @@ export function ChatPane({
   const newChat = () => {
     stateRef.current.draft = true;
     setConv(null);
-    setFresh({ fullAccess: true, model: null, effort: null });
+    setFresh({ model: null, effort: null });
     refreshNote(stateRef.current.busy, stateRef.current.activeId, null);
     boxRef.current?.focus();
   };
@@ -452,14 +414,12 @@ export function ChatPane({
             lsSet("cd-conv", ev.conversation.id);
           }
           showNote("");
-          setAnsweredApprovals(new Set());
           setConv((prev) => {
             const base: Conv =
               prev && prev.id === ev.conversation.id
-                ? { ...prev, items: [...prev.items], approvals: [] }
-                : { ...ev.conversation, items: [], approvals: [], error: null, last: null };
+                ? { ...prev, items: [...prev.items] }
+                : { ...ev.conversation, items: [], error: null, last: null };
             base.turnId = null;
-            base.fullAccess = ev.conversation.fullAccess;
             base.model = ev.conversation.model;
             base.effort = ev.conversation.effort;
             base.items.push({ id: ev.itemId, kind: "user", text: ev.text, context: ev.context, images: ev.images });
@@ -508,15 +468,6 @@ export function ChatPane({
             return { ...prev, items };
           });
           break;
-        case "approval.requested":
-          setConv((prev) => {
-            if (!prev || prev.approvals.some((a) => a.id === ev.approval.id)) return prev;
-            return { ...prev, approvals: [...prev.approvals, { ...ev.approval }] };
-          });
-          break;
-        case "approval.resolved":
-          setConv((prev) => (prev ? { ...prev, approvals: prev.approvals.filter((a) => a.id !== ev.id) } : prev));
-          break;
         case "list":
           load().catch(() => {});
           break;
@@ -524,7 +475,7 @@ export function ChatPane({
           if (ev.conversationId) {
             setConv((prev) =>
               prev && prev.id === ev.conversationId
-                ? { ...prev, fullAccess: ev.fullAccess, model: ev.model ?? null, effort: ev.effort ?? null }
+                ? { ...prev, model: ev.model ?? null, effort: ev.effort ?? null }
                 : prev
             );
           }
@@ -537,7 +488,6 @@ export function ChatPane({
             return {
               ...prev,
               turnId: null,
-              approvals: [],
               last: ev.status,
               error: ev.status === "failed" ? ev.error ?? "The turn failed" : null,
               items: prev.items.map((it) =>
@@ -614,7 +564,7 @@ export function ChatPane({
     } else {
       setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
     }
-  }, [conv?.id, conv?.items, conv?.approvals]);
+  }, [conv?.id, conv?.items]);
 
   const slashMatch = draftText.match(/^\/([^\s]*)$/);
   const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : null;
@@ -671,6 +621,23 @@ export function ChatPane({
   const uploading = attachments.some((a) => !a.id && !a.error);
   const imageIds = attachments.flatMap((a) => (a.id ? [a.id] : []));
 
+  /** Chats always run in Full access; old conversations saved as Normal are switched by the next turn. */
+  const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined) =>
+    post(
+      "/send",
+      conv
+        ? { text, provider: selectedProvider, conversationId: conv.id, fullAccess: true, context, images }
+        : { text, provider: selectedProvider, fullAccess: true, model: fresh.model, effort: fresh.effort, context, images }
+    );
+
+  const afterPost = async (r: Response) => {
+    const { conversationId } = await r.json().catch(() => ({}));
+    if (stateRef.current.draft && conversationId) {
+      stateRef.current.draft = false;
+      await load(conversationId).catch(() => {});
+    }
+  };
+
   const send = async () => {
     const raw = boxRef.current?.value ?? draftText;
     const text =
@@ -684,31 +651,17 @@ export function ChatPane({
     try {
       await refreshContext();
       const ctx: Record<string, unknown> = {};
-      for (const x of chipList) {
-        if (x.c.state === "ok") {
-          ctx[x.type] = x.type === "page" ? { file: x.c.file } : { file: x.c.file, cdId: x.c.cdId, selector: x.c.selector, tag: x.c.tag };
-        }
-      }
+      if (pageCtx) ctx.page = { file: pageCtx.file };
+      if (selection?.state === "ok") ctx.selection = { file: selection.file, cdId: selection.cdId, selector: selection.selector, tag: selection.tag };
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
-      const context = Object.keys(ctx).length ? ctx : undefined;
-      const images = imageIds.length ? imageIds : undefined;
-      const r = await post(
-        "/send",
-        conv
-          ? { text, provider: selectedProvider, conversationId: conv.id, context, images }
-          : { text, provider: selectedProvider, fullAccess: fresh.fullAccess, model: fresh.model, effort: fresh.effort, context, images }
-      );
+      const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
       if (r.ok) {
         if (boxRef.current) boxRef.current.value = "";
         setDraftText("");
         attachments.forEach((a) => URL.revokeObjectURL(a.url));
         setAttachments([]);
-        const { conversationId } = await r.json().catch(() => ({}));
-        if (stateRef.current.draft && conversationId) {
-          stateRef.current.draft = false;
-          await load(conversationId).catch(() => {});
-        }
+        await afterPost(r);
       } else {
         const j = await r.json().catch(() => ({}));
         showNote(j.error || "Could not send", true, j.activeConversationId);
@@ -719,6 +672,34 @@ export function ChatPane({
     setPosting(false);
     stateRef.current.posting = false;
   };
+
+  /** Apply from a comment box: that one saved comment becomes its own turn (the composer draft, images, selection and other comments stay put). */
+  const applyOne = async (id: string, given?: string) => {
+    const text = given ?? comments.find((x) => x.id === id)?.text;
+    if (!isReady) return showNote("The comment was saved, but no agent is ready to apply it. Send it later from here.", true);
+    if (busy || posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
+    setPosting(true);
+    stateRef.current.posting = true;
+    try {
+      const r = await postTurn(text ? `Apply this comment: ${text}` : "Apply this comment.", { comments: [id] }, undefined);
+      if (r.ok) await afterPost(r);
+      else showNote((await r.json().catch(() => ({}))).error || "The comment was saved but could not be sent", true);
+    } catch {
+      showNote("The comment was saved but cdesign could not be reached", true);
+    }
+    setPosting(false);
+    stateRef.current.posting = false;
+  };
+  const applyRef = useRef(applyOne);
+  applyRef.current = applyOne;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { id, text } = (e as CustomEvent<{ id?: unknown; text?: unknown }>).detail ?? {};
+      if (typeof id === "string") void applyRef.current(id, typeof text === "string" ? text.slice(0, 2000) : undefined);
+    };
+    addEventListener("cd-apply-comment", on);
+    return () => removeEventListener("cd-apply-comment", on);
+  }, []);
 
   const stop = () =>
     post("/stop", { conversationId: conv?.id, turnId: conv?.turnId }).then(async (r) => {
@@ -775,15 +756,6 @@ export function ChatPane({
     }
   };
 
-  const statusKey = (() => {
-    if (busy && mine) return conv!.approvals?.length ? "approval" : !conv!.turnId ? "starting" : "streaming";
-    if (busy) return "other";
-    if (!conv || !conv.items.length) return "empty";
-    if (conv.last === "failed") return "failed";
-    if (conv.last === "interrupted") return conv.error?.startsWith("Interrupted") ? "interrupted" : "stopped";
-    return conv.last === "completed" ? "completed" : "idle";
-  })();
-
   const savedConv = convs.find((c) => c.id === conv?.id);
   const titleLabel =
     (savedConv && savedConv.id === activeId && busy ? "● " : "") + (savedConv?.title ?? conv?.title ?? "New chat");
@@ -800,7 +772,6 @@ export function ChatPane({
     <div
       id="chat"
       ref={rootRef}
-      role="tabpanel"
       onKeyDown={(e) => {
         if (e.key === "Escape" && menu) {
           const t = menu === "convs" ? titleBtnRef.current : pickBtnRef.current;
@@ -891,36 +862,6 @@ export function ChatPane({
         </div>
       </div>
 
-      <div className="cc-meta">
-        <div className="cc-status" role="status" data-state={statusKey}>
-          {STATUS[statusKey]}
-        </div>
-        <select
-          className={`cc-badge${curSettings.fullAccess ? " full" : ""}`}
-          aria-label="Access mode"
-          value={curSettings.fullAccess ? "full" : "normal"}
-          title={MODE_HELP[curSettings.fullAccess ? "full" : "normal"]}
-          disabled={busy || posting}
-          onChange={async (e) => {
-            const want = e.target.value === "full";
-            if (!conv) {
-              setFresh((f) => ({ ...f, fullAccess: want }));
-              return;
-            }
-            const res = await post("/settings", { fullAccess: want, conversationId: conv.id }).catch(() => null);
-            if (res?.ok) {
-              setConv((prev) => (prev ? { ...prev, fullAccess: want } : prev));
-              refreshNote();
-            } else {
-              showNote(res ? (await res.json().catch(() => ({}))).error || "Could not change the access mode" : "Could not reach cdesign", true);
-            }
-          }}
-        >
-          <option value="full">Full access</option>
-          <option value="normal">Normal</option>
-        </select>
-      </div>
-
       <div
         className={`cc-note${note.err ? " err" : ""}`}
         hidden={!note.text}
@@ -970,35 +911,7 @@ export function ChatPane({
               );
             })
           )}
-          {(conv?.approvals ?? []).map((a) => {
-            const answered = answeredApprovals.has(a.id);
-            const answer = async (decision: "allow" | "deny") => {
-              setAnsweredApprovals((prev) => new Set(prev).add(a.id));
-              const res = await post("/approve", {
-                conversationId: conv?.id,
-                turnId: conv?.turnId,
-                approvalId: a.id,
-                decision,
-              }).catch(() => null);
-              if (!res) showNote("Could not reach cdesign", true);
-              else if (!res.ok) showNote((await res.json().catch(() => ({}))).error || "Could not answer", true);
-            };
-            return (
-              <div key={a.id} className="cc-approval" role="group" aria-label="Approval needed">
-                <b>Approval needed: {a.tool}</b>
-                <pre>{a.detail}</pre>
-                {a.reason && <small>{a.reason}</small>}
-                <div>
-                  <button type="button" disabled={answered} onClick={() => answer("deny")}>
-                    Deny
-                  </button>
-                  <button type="button" className="go" disabled={answered} onClick={() => answer("allow")}>
-                    Allow once
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+          <div className="cc-suggest" ref={onSuggestSlot} />
         </div>
         <button
           type="button"
@@ -1015,44 +928,6 @@ export function ChatPane({
         >
           ↓ Latest
         </button>
-      </div>
-
-      <div className="cc-chips" aria-label="Context sent with your message" hidden={!chipList.length && !visibleCommentChips.length}>
-        {chipList.map((x) => (
-          <span
-            key={x.k}
-            className={`cc-chip ${x.c.state}`}
-            data-type={x.type}
-            title={x.c.state !== "ok" ? "This is not sent: " + (WHY[x.c.state] || x.c.state) : undefined}
-          >
-            <em>{x.type === "page" ? "Page" : "Element"}</em>
-            <span>{x.label}</span>
-            {x.c.state !== "ok" && <i>{WHY[x.c.state] || x.c.state}</i>}
-            <button
-              type="button"
-              aria-label={"Remove " + x.label + " from this message"}
-              onClick={() => setDismissed((prev) => new Set(prev).add(x.k))}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        {visibleCommentChips.map((c) => {
-          const label = `${c.file} ${c.cdId}: ${c.text.length > 40 ? c.text.slice(0, 39) + "…" : c.text}`;
-          return (
-            <span key={c.id} className="cc-chip ok" data-type="comment">
-              <em>Comment</em>
-              <span>{label}</span>
-              <button
-                type="button"
-                aria-label={"Remove " + label + " from this message"}
-                onClick={() => setDismissed((prev) => new Set(prev).add("c:" + c.id))}
-              >
-                ×
-              </button>
-            </span>
-          );
-        })}
       </div>
 
       <div
@@ -1072,6 +947,28 @@ export function ChatPane({
           addImages([...e.dataTransfer.files]);
         }}
       >
+        {(selection || addedComments.length > 0) && (
+          <div className="cc-chips" aria-label="Context sent with your message">
+            {selection && (
+              <span className={`cc-chip sel ${selection.state}`} title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
+                <Icon name="target" size={12} />
+                <span>{selectionLabel}</span>
+                <button type="button" aria-label="Clear selection" onClick={() => {
+                  setDismissed((prev) => new Set(prev).add(selKey));
+                  onClearSelection?.();
+                }}>
+                  <Icon name="x" size={12} />
+                </button>
+              </span>
+            )}
+            {addedComments.length > 0 && (
+              <span className="cc-chip cm" title={addedComments.map((c) => `${c.file} ${c.cdId}: ${c.text}`).join("\n")}>
+                <Icon name="comment" size={12} />
+                {addedComments.length} {addedComments.length === 1 ? "comment" : "comments"}
+              </span>
+            )}
+          </div>
+        )}
         {attachments.length > 0 && (
           <div className="cc-atts" aria-label="Images sent with your message">
             {attachments.map((a) => (
@@ -1086,7 +983,8 @@ export function ChatPane({
         )}
         <textarea
           ref={boxRef}
-          placeholder="Ask the agent to change this design… (/ for commands and skills)"
+          rows={1}
+          placeholder="Ask for a change… (/ for commands)"
           aria-label="Message"
           title="Enter to send, Shift+Enter for a new line"
           aria-controls="cc-slash"
@@ -1185,7 +1083,7 @@ export function ChatPane({
             className="go cc-send"
             aria-label="Send"
             title="Send (Enter)"
-            disabled={busy || posting || !isReady || uploading || !(draftText.trim() || visibleCommentChips.length || imageIds.length)}
+            disabled={busy || posting || !isReady || uploading || !(draftText.trim() || addedComments.length || imageIds.length)}
             onClick={send}
           >
             <Icon name="up" />

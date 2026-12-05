@@ -165,7 +165,6 @@ export function App() {
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
-  const [doneOpen, setDoneOpen] = useState(false);
   const [agentState, setAgentState] = useState<"" | "on" | "working">("");
   const [mode, setModeState] = useState<ViewerMode>(null);
   const [theme, setTheme] = useState<string>(getTheme);
@@ -181,7 +180,7 @@ export function App() {
   const [pagePicks, setPagePicks] = useState<ReviewPick[]>([]);
   const [activeTab, setActiveTab] = useState<SidebarTab>(() => {
     const t = lsGet("cd-ltab");
-    return t === "files" || t === "comments" ? t : "chat";
+    return t === "files" ? "files" : "chat";
   });
   const [openedDirs, setOpenedDirs] = useState<Set<string>>(() => {
     try {
@@ -247,6 +246,9 @@ export function App() {
 
   const corner = inMap && !!activeFlow;
   const leftHidden = corner ? !cornerOpen : mob ? mobHideLeft : deskHideLeft;
+  /** The file tree is a full-page tool; the canvas always shows the chat. */
+  const sideTab: SidebarTab = inMap ? "chat" : activeTab;
+  const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const scopeKey = corner ? "flow:" + activeFlow.id : "page:" + (cur ?? "") + "#" + curFragment;
   const picks = useMemo<ReviewPick[]>(() => {
     if (!corner) return inMap ? [] : pagePicks;
@@ -387,6 +389,12 @@ export function App() {
       body: JSON.stringify({ tabId: tabIdRef.current, selection }),
     }).catch(() => {});
   }, []);
+
+  const clearPicks = useCallback(() => {
+    setPicks([]);
+    selectBoardElement(null);
+    if (!corner) sendToFrames({ cd: "clear" });
+  }, [setPicks, selectBoardElement, corner, sendToFrames]);
 
   const fetchFiles = useCallback(async () => {
     const l: string[] = await (await fetch("/__cd/files")).json();
@@ -830,6 +838,10 @@ export function App() {
       if (e.data?.cd === "picked") {
         allFrames().forEach((f) => f.contentWindow !== e.source && f.contentWindow?.postMessage({ cd: "unpick" }, "*"));
       }
+      // Apply in a preview's comment box: the comment is saved; the chat sends it as its own turn.
+      if (e.data?.cd === "apply-comment" && typeof e.data.id === "string" && e.origin === location.origin && allFrames().some((f) => f.contentWindow === e.source)) {
+        dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id: e.data.id, text: typeof e.data.text === "string" ? e.data.text : undefined } }));
+      }
       if (e.data?.cd === "sidebar" && e.source && allFrames().some((f) => f.contentWindow === e.source)) toggleLeft();
       if (e.data?.cd === "hash" && e.source === fr1Ref.current?.contentWindow && !mapRouteRef.current) {
         const value = typeof e.data.hash === "string" ? e.data.hash.slice(1) : "";
@@ -874,6 +886,18 @@ export function App() {
     setActiveTab(t);
     lsSet("cd-ltab", t);
   };
+
+  /** Apply (from either comment box) shows the chat so the new turn is visible. */
+  const showChatRef = useRef(() => {});
+  showChatRef.current = () => {
+    selectTab("chat");
+    if (corner ? !cornerOpen : leftHidden) toggleLeft();
+  };
+  useEffect(() => {
+    const on = () => showChatRef.current();
+    addEventListener("cd-apply-comment", on);
+    return () => removeEventListener("cd-apply-comment", on);
+  }, []);
 
   const setWidth = (w: string) => {
     if (w === "resp" && view !== "resp" && d1Ref.current) {
@@ -988,10 +1012,6 @@ export function App() {
   }, [files, fileFilter]);
   const fileTree = useMemo(() => buildTree(filteredFiles), [filteredFiles]);
 
-  const recent = (a: CommentItem, b: CommentItem) => (b.createdAt || "").localeCompare(a.createdAt || "");
-  const openComments = useMemo(() => comments.filter((c) => c.status !== "done").sort(recent), [comments]);
-  const doneComments = useMemo(() => comments.filter((c) => c.status === "done").sort(recent), [comments]);
-
   const agentLabel = agentState === "on" ? "Agent listening" : agentState === "working" ? "Agent working" : "No agent listening";
   const currentProjUrl = projectList.find((p) => p.id === currentProject)?.url ?? "";
   const tunnelMsg = tunnel?.starting
@@ -1013,45 +1033,6 @@ export function App() {
       }
     },
     [applyThemeToFrame, setFrameMode, theme]
-  );
-
-  const jumpToComment = useCallback(
-    (c: CommentItem) => {
-      pendingFocusRef.current = { file: c.file, cdId: c.cdId };
-      if (!inMap && curRef.current && (c.file === curRef.current || !files.includes(c.file))) {
-        fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file: c.file, cdId: c.cdId }, "*");
-        pendingFocusRef.current = null;
-      } else {
-        setCur(c.file);
-      }
-      if (mob) setMobHideLeft(true);
-    },
-    [files, inMap, mob, setCur]
-  );
-
-  const renderCommentCard = (c: CommentItem) => (
-    <div
-      key={c.id}
-      className={`c ${c.status}`}
-      onClick={(e) => {
-        if (!(e.target as HTMLElement).closest("button")) jumpToComment(c);
-      }}
-    >
-      <span className="st">{c.status}</span>
-      <button
-        type="button"
-        className="c-loc link"
-        title={`Jump to ${c.file}:${c.cdId}`}
-        onClick={() => jumpToComment(c)}
-      >
-        {c.file}:{c.cdId}
-      </button>
-      <div>{c.text}</div>
-      <button onClick={() => fetch(`/__cd/comments/${c.id}/${c.status === "done" ? "open" : "done"}`, { method: "POST" })}>
-        {c.status === "done" ? "Reopen" : "Done"}
-      </button>
-      <button onClick={() => fetch(`/__cd/comments/${c.id}/delete`, { method: "POST" })}>Delete</button>
-    </div>
   );
 
   return (
@@ -1113,8 +1094,27 @@ export function App() {
             {!remote && <option value="#add">Add folder…</option>}
             {currentProject && !remote && <option value="#close">Close this project</option>}
           </select>
-
         </div>
+        {!inMap && (
+          <button
+            type="button"
+            id="files-toggle"
+            className={`ic${sideTab === "files" && !leftHidden ? " on" : ""}`}
+            aria-pressed={sideTab === "files" && !leftHidden}
+            aria-controls="lside"
+            title="Show project files"
+            aria-label="Project files"
+            onClick={() => {
+              const open = sideTab === "files" && !leftHidden;
+              selectTab(open ? "chat" : "files");
+              if (leftHidden) toggleLeft();
+            }}
+          >
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z" />
+            </svg>
+          </button>
+        )}
         <nav className="tabs" role="tablist" aria-label="Flows">
           {flowsData.flows.map((f) => {
             const on = inMap && f.id === activeFlow?.id;
@@ -1217,20 +1217,8 @@ export function App() {
         if (!cornerOpen) selectTab("chat");
         cornerToggle();
       }}>{cornerOpen ? "Hide panel" : "Chat"}{!cornerOpen && picks.length > 0 ? ` · ${picks.length}` : ""}</button>}
-      <aside className={`l${corner ? " review-corner" : ""}`} id="lside" ref={lsideRef} data-tab={activeTab}>
-        <div id="ltabs" role="tablist">
-          <button id="tab-chat" role="tab" aria-selected={activeTab === "chat"} onClick={() => selectTab("chat")}>
-            Chat
-          </button>
-          <button id="tab-files" role="tab" aria-selected={activeTab === "files"} onClick={() => selectTab("files")}>
-            Files
-          </button>
-          <button id="tab-comments" role="tab" aria-selected={activeTab === "comments"} onClick={() => selectTab("comments")}>
-            Comments{openComments.length > 0 && <span className="tab-badge">{openComments.length}</span>}
-          </button>
-        </div>
-
-        <div id="files" role="tabpanel">
+      <aside className={`l${corner ? " review-corner" : ""}`} id="lside" ref={lsideRef} data-tab={sideTab}>
+        <div id="files" role="region" aria-label="Project files">
           {!files.length ? (
             "No preview entries. Add a page or component preview."
           ) : (
@@ -1271,31 +1259,16 @@ export function App() {
           )}
         </div>
 
-        {!remote && <Review key={scopeKey} visible={!leftHidden && activeTab === "chat"} scopeKey={scopeKey}
+        {!remote && <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
           scopeTitle={corner ? activeFlow.title : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
           frameCount={corner ? activeFlow.frames.length : 0}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
           getViewport={!inMap ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
-          theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={() => { setPicks([]); selectBoardElement(null); if (!corner) sendToFrames({ cd: "clear" }); }}
-          onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} />}
-        <ChatPane tabId={tabIdRef.current} activeTab={activeTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent} />
-
-        <div id="cm" role="tabpanel">
-          {!comments.length ? (
-            <small style={{ color: "var(--mut)" }}>No comments yet. Toggle Comment and click an element.</small>
-          ) : (
-            <>
-              {openComments.map(renderCommentCard)}
-              {doneComments.length > 0 && (
-                <details className="cdone" open={doneOpen} onToggle={(e) => setDoneOpen(e.currentTarget.open)}>
-                  <summary>Done ({doneComments.length})</summary>
-                  {doneComments.map(renderCommentCard)}
-                </details>
-              )}
-            </>
-          )}
-        </div>
+          theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={clearPicks}
+          onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot} />}
+        <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} />
 
         <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
       </aside>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
 import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewSession } from "../src/review-contract";
@@ -45,11 +46,14 @@ type ReviewProps = {
   onActive: (active: boolean) => void;
   onNewFrames: (picks: ReviewPick[]) => void;
   getIntent?: () => string;
+  /** The chat's suggestion slot: without a review open, the review actions render there as pills after the last message. */
+  suggestSlot?: HTMLElement | null;
 };
 
 const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.(html|tsx)/, "") || f.id;
 
-export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent }: ReviewProps) {
+export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot }: ReviewProps) {
+  const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => ssGet(storage) || "");
   const [index, setIndex] = useState(() => Number(ssGet(storage + ":index")) || 0);
@@ -271,21 +275,28 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     }
   };
 
-  return <section className={`review-surface${session || match ? " has-review" : ""}`} aria-label="Design review">
+  if (!session && !match) {
+    if (!suggestSlot) return null;
+    const canReview = flowId ? frameCount > 0 : !!page;
+    return createPortal(<>
+      {canReview ? <div role="list" aria-label="Suggestions" className="review-actions">
+        <button type="button" role="listitem" disabled={starting} onClick={start}>
+          {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
+        </button>
+        {ranked.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
+        {more.length > 0 && <button type="button" role="listitem" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)}>More…</button>}
+        {showMore && more.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
+      </div> : <small>Add a page to a flow to start reviewing.</small>}
+      {error && <p role="alert" className="review-error">{error}</p>}
+      {notice && <small role="status">{notice}</small>}
+    </>, suggestSlot);
+  }
+
+  return <section className="review-surface has-review" aria-label="Design review">
     <div className="review-scope"><span title={label}>{label}</span>
       {picks.length > 0 && <button type="button" onClick={clearPicks}>Clear selection</button>}
       {session && <button type="button" disabled={running} onClick={() => { setSession(null); setId(""); ssSet(storage, ""); setError(""); }}>Close review</button>}
     </div>
-    {!session && !match && <div className="review-actions">
-      {(flowId ? frameCount > 0 : page) ? <button type="button" disabled={starting} onClick={start}>
-        {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
-      </button> : <small>Add a page to a flow to start reviewing.</small>}
-      {ranked.map((action) => <button type="button" key={action.actionId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
-    </div>}
-    {!session && !match && more.length > 0 && <details className="review-more">
-      <summary>More actions</summary>
-      {more.map((action) => <button type="button" key={action.actionId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
-    </details>}
     {match && <div className="review-detail" aria-label="Compatible call sites">
       <h2>{match.correction}</h2>
       <p>Choose which compatible call sites to update.</p>

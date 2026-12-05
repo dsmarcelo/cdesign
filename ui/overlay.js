@@ -21,10 +21,13 @@
   .__cd-pop{box-sizing:border-box;position:absolute;z-index:2147483647;width:300px;background:#000;color:#fafafa;border-radius:12px;padding:10px;border:1px solid #262626;
     font:13px system-ui;box-shadow:0 8px 30px #0006}
   .__cd-pop small{display:block;color:#a3a3a3;margin-bottom:6px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .__cd-pop textarea{width:100%;box-sizing:border-box;min-height:64px;background:#262626;color:inherit;border:0;border-radius:8px;padding:8px;font:inherit;resize:vertical}
+  .__cd-pop textarea{display:block;width:100%;box-sizing:border-box;field-sizing:content;min-height:0;max-height:calc(3lh + 16px);overflow-y:auto;background:#262626;color:inherit;border:0;border-radius:8px;padding:8px;font:inherit;resize:none}
+  .__cd-pop textarea:focus-visible{outline:2px solid #fafafa}
   .__cd-pop div{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
   .__cd-pop button{border:0;border-radius:8px;padding:5px 12px;font:inherit;cursor:pointer;background:#404040;color:#fff}
-  .__cd-pop button.go{background:#fafafa;color:#000}
+  .__cd-pop button.x{margin-right:auto;background:none;color:#a3a3a3}
+  .__cd-pop button.x:hover{background:#262626}
+  .__cd-pop button.apply{background:#fafafa;color:#000}
   .__cd-insp{all:initial;box-sizing:border-box;position:fixed;z-index:2147483647;width:320px;max-height:min(560px,calc(100vh - 16px));overflow:auto;background:#000;color:#fafafa;
     border-radius:12px;border:1px solid #262626;font:12px/1.4 system-ui,sans-serif;box-shadow:0 8px 30px #0008;color-scheme:dark}
   .__cd-insp *{box-sizing:border-box;font:inherit;color:inherit;letter-spacing:normal;text-transform:none}
@@ -133,7 +136,7 @@
     e.preventDefault();
     e.stopPropagation();
     if (mode === "select") pick(el);
-    else openPop(el, e.pageX, e.pageY);
+    else openPop(el);
   }, true);
 
   async function saveComment(comment) {
@@ -143,36 +146,43 @@
       body: JSON.stringify(comment),
     });
     if (!response.ok) throw new Error("Could not save the comment");
+    return response.json().catch(() => null);
   }
 
-  function openPop(el, x, y) {
+  /** Anchored just under the element; Add queues the comment, Apply also sends it to the chat as its own agent turn. */
+  function openPop(el) {
     document.querySelector(".__cd-pop")?.remove();
     const pop = document.createElement("div");
     pop.className = "__cd-pop";
-    pop.style.width = Math.min(300, innerWidth - 16) + "px";
-    pop.style.left = Math.max(8, Math.min(x, innerWidth - 308)) + "px";
-    pop.style.top = y + 12 + "px";
+    const r = el.getBoundingClientRect();
+    const w = Math.min(300, innerWidth - 16);
+    pop.style.width = w + "px";
+    pop.style.left = scrollX + Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px";
+    pop.style.top = scrollY + r.bottom + 8 + "px";
     const id = el.getAttribute("data-cd-id");
-    pop.innerHTML = `<small></small><textarea placeholder="Comment…"></textarea><div><button class="x">Cancel</button><button class="go">Add</button></div>`;
+    pop.innerHTML = `<small></small><textarea rows="1" placeholder="Comment…"></textarea><div><button class="x">Cancel</button><button class="go" title="Save the comment to send later with the others">Add</button><button class="apply" title="Send this comment to the chat now and ask the agent to apply it">Apply</button></div>`;
     const uses = usesOf(el);
     pop.querySelector("small").textContent = `${fileOf(el)}:${id}${uses.length ? " · in " + uses[0] : ""} · ${selectorOf(el)}`;
     document.body.appendChild(pop);
     const ta = pop.querySelector("textarea");
     const add = pop.querySelector(".go");
-    ta.focus();
-    const send = async () => {
+    const apply = pop.querySelector(".apply");
+    ta.focus({ preventScroll: true });
+    const send = async (now) => {
       if (!ta.value.trim() || add.disabled) return;
-      add.disabled = true;
+      add.disabled = apply.disabled = true;
       try {
-        await saveComment({ file: fileOf(el), cdId: id, uses, selector: selectorOf(el), text: ta.value });
+        const saved = await saveComment({ file: fileOf(el), cdId: id, uses, selector: selectorOf(el), text: ta.value });
+        if (now && saved?.id && parent !== window) parent.postMessage({ cd: "apply-comment", id: saved.id, text: saved.text }, location.origin);
         pop.remove();
       } catch {
-        add.disabled = false;
+        add.disabled = apply.disabled = false;
         pop.querySelector("small").textContent = "Could not save the comment. Try again.";
       }
     };
     pop.querySelector(".x").onclick = () => pop.remove();
-    add.onclick = send;
+    add.onclick = () => send(false);
+    apply.onclick = () => send(true);
     ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
       if (e.key === "Escape") pop.remove();

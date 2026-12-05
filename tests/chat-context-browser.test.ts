@@ -41,40 +41,38 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
     await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#fr').contentDocument?.querySelector('h1[data-cd-id]')"));
-    const chips = () => ev("[...document.querySelectorAll('.cc-chip')].map((c) => c.dataset.type + ':' + c.querySelector('span').textContent)");
+    const chips = () => ev("[...document.querySelectorAll('.cc-chip')].map((c) => (c.classList.contains('sel') ? 'sel:' : 'cm:') + c.textContent.trim())");
 
-    // the open page is a chip on its own; nothing selected yet is fine
-    await until(async () => (await chips()).length === 1);
-    expect(await chips()).toEqual(["page:design/pages/Page.html"]);
+    // no chip for the open page (it is still sent); nothing selected yet is fine
+    await Bun.sleep(1200);
+    expect(await chips()).toEqual([]);
 
-    // select the heading in the preview: an element chip appears with file and stable id
+    // select the heading in the preview: a blue element chip shows tag and text
     await ev("document.querySelector('#sel').click()");
     await ev("document.querySelector('#fr').contentDocument.querySelector('h1').click()");
-    await until(async () => (await chips()).some((c: string) => c.startsWith("selection:")));
-    expect((await chips()).find((c: string) => c.startsWith("selection:"))).toBe("selection:design/pages/Page.html 2:1 <h1>");
+    await until(async () => (await chips()).some((c: string) => c.startsWith("sel:")));
+    expect((await chips()).find((c: string) => c.startsWith("sel:"))).toStartWith("sel:h1");
 
-    // removing the element chip drops only that chip
-    await ev("document.querySelector('.cc-chip[data-type=selection] button').click()");
-    expect((await chips()).map((c: string) => c.split(":")[0])).toEqual(["page"]);
+    // × on the element chip clears the selection
+    await ev("document.querySelector('.cc-chip.sel button').click()");
+    await until(async () => (await chips()).length === 0);
 
-    // A project-wide comment update from outside this tab stays a draft.
+    // A project-wide comment update from outside this tab stays a draft and is counted in one purple chip.
     const base = `http://${projectId(root)}.localhost:${port}`;
     const made = await (await fetch(`${base}/__cd/comments`, { method: "POST", body: JSON.stringify({ file: "design/pages/Page.html", cdId: "2:1", selector: "h1.t", text: "Larger heading" }) })).json() as any;
-    await until(async () => (await chips()).some((c: string) => c.startsWith("comment:")));
-    expect((await chips()).filter((c: string) => c.startsWith("comment:")).length).toBe(1);
+    await until(async () => (await chips()).includes("cm:1 comment"));
     expect((await (await fetch(`${base}/__cd/comments`)).json() as any[]).find((c) => c.id === made.id).status).toBe("draft");
 
-    // Saving a comment in the preview only stacks it in the composer: nothing is sent until Send is pressed.
+    // Saving a comment in the preview with Add only stacks it: nothing is sent until Send is pressed.
     await ev("{const t=document.querySelector('#chat textarea');t.value='Please do these';t.dispatchEvent(new Event('input'));document.querySelector('#mode').click()}");
-    const addComment = async (text: string) => {
+    const addComment = async (text: string, button = ".go") => {
       await until(() => ev("{const d=document.querySelector('#fr').contentDocument;d.querySelector('h1').click();!!d.querySelector('.__cd-pop textarea')}"));
-      await ev("{const d=document.querySelector('#fr').contentDocument;d.querySelector('.__cd-pop textarea').value=" + JSON.stringify(text) + ";d.querySelector('.__cd-pop .go').click()}");
+      expect(await ev("[...document.querySelector('#fr').contentDocument.querySelectorAll('.__cd-pop button')].map((b) => b.textContent)")).toEqual(["Cancel", "Add", "Apply"]);
+      await ev("{const d=document.querySelector('#fr').contentDocument;d.querySelector('.__cd-pop textarea').value=" + JSON.stringify(text) + ";d.querySelector('.__cd-pop " + button + "').click()}");
     };
     await addComment("design-edit now");
     const comments = () => fetch(`${base}/__cd/comments`).then((r) => r.json()) as Promise<any[]>;
-    await until(() => chips().then((c: string[]) => c.filter((x) => x.startsWith("comment:")).length === 2));
-    const tops = await ev("[...document.querySelectorAll('.cc-chip[data-type=comment]')].map((c) => c.offsetTop)") as number[];
-    expect(new Set(tops).size).toBe(2); // one comment per row
+    await until(async () => (await chips()).includes("cm:2 comments"));
     await Bun.sleep(300);
     const prompts = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.method === "turn/start") : [];
     expect(prompts()).toHaveLength(0);
@@ -93,15 +91,28 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect((await comments()).map((c) => c.status)).toEqual(["sent", "sent"]);
     await until(() => ev("document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent==='Edited'"));
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
-    expect(await chips().then((c: string[]) => c.filter((x) => x.startsWith("comment:")))).toEqual([]);
+    expect(await chips().then((c: string[]) => c.filter((x) => x.startsWith("cm:")))).toEqual([]);
 
     // With no message typed, the comments alone are enough.
     await addComment("Use the brand color");
-    await until(() => chips().then((c: string[]) => c.some((x) => x.includes("Use the brand color"))));
+    await until(async () => (await chips()).includes("cm:1 comment"));
     await ev("document.querySelector('.cc-form .go').click()");
     await until(() => prompts().length === 2);
     expect(prompts()[1].params.input[0].text).toStartWith("Apply the attached comments.");
     expect(prompts()[1].params.input[0].text).toContain("Use the brand color");
+    await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+
+    // Apply saves the comment and sends that one comment alone, leaving the composer draft untouched.
+    await ev("{const t=document.querySelector('#chat textarea');t.value='keep me';t.dispatchEvent(new Event('input'))}");
+    await addComment("Apply me now", ".apply");
+    await until(() => prompts().length === 3);
+    const applied = (await comments()).find((c) => c.text === "Apply me now");
+    const third = prompts()[2].params.input[0].text as string;
+    expect(third).toStartWith("Apply this comment: Apply me now");
+    expect(third).toContain(`cdesign resolve ${applied.id}`);
+    expect(third).not.toContain("Use the brand color");
+    expect(applied.status).toBe("sent");
+    expect(await ev("document.querySelector('#chat textarea').value")).toBe("keep me");
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);

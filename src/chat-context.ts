@@ -6,9 +6,9 @@ import { ChatError } from "./chat";
 export type ContextRef =
   | { kind: "page"; file: string }
   | { kind: "element"; file: string; cdId: string; selector: string; tag: string; snippet: string }
-  | { kind: "comment"; id: string; file: string; cdId: string; text: string; snippet: string };
+  | { kind: "comment"; id: string; file: string; cdId: string; selector?: string; text: string; snippet: string };
 
-export type TabState = { file: string | null; selection: { file: string; cdId: string; selector: string; tag: string } | null };
+export type TabState = { file: string | null; selection: { file: string; cdId: string; selector: string; tag: string; text?: string } | null };
 export type ChipState = "ok" | "missing" | "stale";
 
 const ID = /^\d+:\d+$/;
@@ -23,7 +23,7 @@ export function contextChips(root: string, tab: TabState | null) {
   if (s) {
     let state: ChipState = "missing";
     if (insideProject(root, s.file)) state = ID.test(s.cdId) && sourceSnippet(root, s.file, s.cdId) ? "ok" : "stale";
-    selection = { file: s.file, cdId: s.cdId, selector: s.selector, tag: s.tag, state };
+    selection = { file: s.file, cdId: s.cdId, selector: s.selector, tag: s.tag, text: (s.text ?? "").slice(0, 80), state };
   }
   return { page, selection };
 }
@@ -59,7 +59,7 @@ export function resolveContext(root: string, raw: unknown): ContextRef[] {
       seen.add(id);
       const cm = known.find((k) => k.id === id);
       if (!cm) throw new ChatError(409, "A comment you attached no longer exists. Remove it from the message.");
-      out.push({ kind: "comment", id: cm.id, file: cm.file, cdId: cm.cdId, text: cm.text, snippet: cm.snippet });
+      out.push({ kind: "comment", id: cm.id, file: cm.file, cdId: cm.cdId, ...(cm.selector ? { selector: cm.selector } : {}), text: cm.text, snippet: cm.snippet });
     }
   }
   return out;
@@ -72,7 +72,7 @@ export function withContext(text: string, refs: ContextRef[]): string {
   for (const r of refs) {
     if (r.kind === "page") lines.push(`- Open page: ${r.file}`);
     else if (r.kind === "element") lines.push(`- Selected element: ${r.file} at ${r.cdId}${r.tag ? ` <${r.tag}>` : ""}${r.selector ? `, selector ${r.selector}` : ""}\n  ${r.snippet.replace(/\n/g, "\n  ")}`);
-    else lines.push(`- Comment ${r.id} on ${r.file} at ${r.cdId}: ${JSON.stringify(r.text)}\n  ${r.snippet.replace(/\n/g, "\n  ")}`);
+    else lines.push(`- Comment ${r.id} on ${r.file} at ${r.cdId}: ${JSON.stringify(r.text)}${r.selector ? `, selector ${r.selector}` : ""}\n  ${r.snippet.replace(/\n/g, "\n  ")}`);
   }
   const comments = refs.filter((r) => r.kind === "comment");
   if (comments.length) lines.push(`Each comment above is a change the user asks for on that element. Apply all ${comments.length} of them, editing only what each needs, then run \`cdesign resolve ${comments.map((c) => c.id).join(" ")}\` to mark them done.`);

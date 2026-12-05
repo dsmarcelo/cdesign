@@ -32,7 +32,6 @@ export const DEVICES: Record<string, [number, number]> = {
 export const FRAME_PRESETS: Record<string, [number, number]> = {
   ...DEVICES,
   "Tablet": [768, 1024],
-  "Laptop": [1280, 800],
   "Desktop": [1440, 900],
 };
 
@@ -47,7 +46,7 @@ export type BoardElement = {
   text: string;
   size: string;
 };
-export type SidebarTab = "chat" | "files" | "comments";
+export type SidebarTab = "chat" | "files";
 
 export type CommentItem = {
   id: string;

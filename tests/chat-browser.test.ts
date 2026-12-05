@@ -67,17 +67,16 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     const shown = (sel: string) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).display!=='none'`);
     expect(await shown("#chat")).toBe(true);
     expect(await shown("#files")).toBe(false);
-    expect(await ev("document.querySelector('#tab-chat').getAttribute('aria-selected')")).toBe("true");
-    expect(await ev("document.querySelector('.cc-badge').value")).toBe("full"); // new chats start with Full access
+    expect(await ev("!document.querySelector('#ltabs') && !document.querySelector('[aria-label=\"Access mode\"]')")).toBe(true); // chat only, always Full access
     await until(() => ev("document.querySelector('.cc-pick-name')?.textContent.startsWith('Codex')"));
     await ev("{const t=document.querySelector('#chat textarea');t.value='draft stays';t.dispatchEvent(new Event('input', {bubbles: true}))}");
-    await ev("document.querySelector('#tab-files').click()");
+    await ev("document.querySelector('#files-toggle').click()");
     expect(await shown("#files")).toBe(true);
     expect(await shown("#chat")).toBe(false);
     expect(await ev("document.querySelector('#files').textContent.includes('Home')")).toBe(true);
     expect(await ev("document.querySelector('#files > details > summary').textContent")).toBe("pages");
     expect(await ev("document.querySelector('#files button.f').title")).toBe("design/pages/Home.tsx");
-    await ev("document.querySelector('#tab-chat').click()");
+    await ev("document.querySelector('#files-toggle').click()");
     expect(await ev("document.querySelector('#chat textarea').value")).toBe("draft stays");
 
     // resize by dragging the handle, then collapse/expand with the header button
@@ -93,13 +92,8 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await shown("#lside")).toBe(true);
     expect(await ev("document.querySelector('#chat textarea').value")).toBe("draft stays");
 
-    // Comments live in the left sidebar (no right sidebar); Ctrl+B toggles the sidebar, even while typing in the chat box
+    // No right sidebar; Ctrl+B toggles the sidebar, even while typing in the chat box
     expect(await ev("!document.querySelector('aside.r')")).toBe(true);
-    await ev("document.querySelector('#tab-comments').click()");
-    expect(await shown("#cm")).toBe(true);
-    expect(await shown("#chat")).toBe(false);
-    expect(await ev("document.querySelector('#tab-comments').getAttribute('aria-selected')")).toBe("true");
-    await ev("document.querySelector('#tab-chat').click()");
     const ctrlB = (target: string) => ev(`document.querySelector(${JSON.stringify(target)}).dispatchEvent(new KeyboardEvent('keydown',{key:'b',ctrlKey:true,bubbles:true,cancelable:true}))`);
     await ev("document.querySelector('#chat textarea').focus()");
     expect(await ctrlB("#chat textarea")).toBe(false); // preventDefault was called
@@ -149,48 +143,15 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("document.querySelectorAll('#chat img').length")).toBe(0);
     expect(await ev("document.title")).toBe("cdesign");
 
-    // Normal access: approvals appear in the pane, Deny / Allow once reach the agent, mode is locked during a turn
-    const card = "document.querySelector('.cc-approval')";
-    const clickCard = (label: string) => ev(`[...${card}.querySelectorAll('button')].find((b)=>b.textContent===${JSON.stringify(label)}).click()`);
-    const stopBtn = "document.querySelector('.cc-form .stop')";
-    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change', {bubbles: true}))}");
-    await until(() => ev("document.querySelector('.cc-badge').title.startsWith('Normal')"));
-    expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(false);
-    await type("please ask first");
-    await until(() => ev(`!!${card}`));
-    expect(await ev(`${card}.textContent`)).toContain("touch fake-codex-approved.txt");
-    expect(await ev("document.querySelector('.cc-badge').disabled")).toBe(true);
-    await clickCard("Deny");
-    await until(() => ev(`!${card} && !${stopBtn}.offsetParent`));
-    expect(existsSync(join(root, "fake-codex-approved.txt"))).toBe(false);
-    expect(await ev("document.querySelector('.cc-badge').disabled")).toBe(false);
-    await type("please ask again");
-    await until(() => ev(`!!${card}`));
-    await clickCard("Allow once");
-    await until(() => ev(`!${card} && !${stopBtn}.offsetParent`));
-    expect(existsSync(join(root, "fake-codex-approved.txt"))).toBe(true);
+    // Every turn runs in Full access, so no approval card can appear
+    expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(true);
+    expect(await ev("!document.querySelector('.cc-approval')")).toBe(true);
 
-    // another provider starts a fresh conversation; Stop while waiting for permission withdraws the card
+    // another provider starts a fresh conversation
     await until(() => ev("(()=>{document.querySelector('.cc-pick').click();const ok=[...document.querySelectorAll('.cc-pmenu .cc-grp')].some((g)=>g.textContent==='Claude');document.querySelector('.cc-pick').click();return ok})()")); // every agent is listed in the model picker
     await ev("document.querySelector('.cc-convs [aria-label=\"New chat\"]').click()");
-    expect(await ev("document.querySelector('.cc-badge').value")).toBe("full"); // a new chat starts on Full access even though the last one was Normal
-    // pick Claude's default model from the single model list
     await ev("{document.querySelector('.cc-pick').click();const k=[...document.querySelector('.cc-pmenu').children];k.slice(k.findIndex((n)=>n.textContent==='Claude')).find((n)=>n.classList.contains('cc-opt')).click()}");
     expect(await ev("document.querySelector('.cc-pick-name').textContent.startsWith('Claude')")).toBe(true);
-    await ev("{const b=document.querySelector('.cc-badge');b.value='normal';b.dispatchEvent(new Event('change', {bubbles: true}))}");
-    await until(() => ev("document.querySelector('.cc-badge').title.startsWith('Normal')"));
-    await type("please ask first");
-    await until(() => ev(`!!${card}`));
-    expect(await ev(`${card}.textContent`)).toContain("touch fake-claude-approved.txt");
-    expect(await ev("document.querySelectorAll('.cc-msg.user').length")).toBe(1);
-    await ev(`${stopBtn}.click()`);
-    await until(() => ev(`!${card} && document.querySelector('.cc-note')?.textContent.startsWith('Stopped')`));
-    expect(existsSync(join(root, "fake-claude-approved.txt"))).toBe(false);
-    await type("please ask again");
-    await until(() => ev(`!!${card}`));
-    await clickCard("Allow once");
-    await until(() => ev(`!${card} && [...document.querySelectorAll('.cc-msg.message')].at(-1)?.textContent==='Approved and done'`));
-    expect(existsSync(join(root, "fake-claude-approved.txt"))).toBe(true);
   } finally {
     socket?.close(); browser?.kill(); await browser?.exited;
     daemon.kill(); await daemon.exited;

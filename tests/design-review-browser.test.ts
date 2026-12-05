@@ -183,9 +183,9 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     await until(() => ev(`!window.__beforeReviewReload && document.querySelectorAll(".frame.sel").length === 2 && parseInt(document.querySelector('[data-frame="html"]').style.left)===100`), "Geometry or multi-selection was not restored");
     await ev(`document.querySelector(".review-launch").click()`);
     await ready("Review selection");
-    await click("Clear selection");
+    await ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", cancelable: true }))`); // Escape clears the frame selection
     await ready("Review this flow");
-    expect(await ev(`!!document.querySelector('#tab-files') && !!document.querySelector('#tab-comments')`)).toBe(true);
+    expect(await ev(`!document.querySelector('#ltabs') && !!document.querySelector('#chat .cc-suggest .review-actions')`)).toBe(true); // suggestions sit inside the chat
     const liveFrame = `document.querySelector('[data-frame="html"] iframe')`;
     await until(() => ev(`${liveFrame}?.contentDocument?.getElementById("fixture-probe")?.textContent.startsWith("Fixture ready|allowed")`), "Live fixture did not load");
     await ev(`${liveFrame}.contentWindow.location.hash = "open"`);

@@ -175,27 +175,29 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
           const t = document.querySelector('.cv-toolbar'), r = t.getBoundingClientRect();
           const shown = [...t.querySelectorAll('button')].filter(b => b.offsetWidth).map(b => b.getAttribute('aria-label'));
           return {fits: t.scrollWidth <= t.clientWidth && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, shown};
-        })()`)).toEqual({fits: true, shown: ["Select", "Hand", "Comment", "Zoom to 100%", "Fit all", "More canvas actions"]});
-        // A later frame is reached and fitted by name from the menu; Fit all returns to the overview.
-        await click('.cv-toolbar [aria-label="More canvas actions"]');
-        await until(() => ev(`document.querySelector('.cv-toolbar [aria-label="More canvas actions"]').getAttribute("aria-expanded") === "true"`));
+        })()`)).toEqual({fits: true, shown: ["Select", "Hand", "Comment", "Phone: iPhone 18 · 402×874", "Tablet: Tablet · 768×1024", "Desktop: Desktop · 1440×900", "Fit selected frame"]});
+        // Fit needs a selected frame; a later frame is reached and fitted by name from the menu's More options.
+        expect(await ev(`document.querySelector('.cv-toolbar [aria-label="Fit selected frame"]').disabled`)).toBe(true);
+        await click('.cv-menu-btn');
+        await until(() => ev(`!!document.querySelector('.cv-menu')`));
+        expect(await ev(`[...document.querySelectorAll('.cv-menu [role=menuitem]')].map(b => b.textContent)`)).toEqual(["Add page", "More options"]);
+        await click('.cv-menu [aria-controls="cv-more"]');
+        await until(() => ev(`!!document.querySelector('.cv-more')`));
         expect(await ev(`(() => { const r = document.querySelector('.cv-more').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0; })()`)).toBe(true);
         expect(await ev(`[...document.querySelectorAll('.cv-more [data-goto]')].map(b => b.textContent)`)).toEqual(["Cart", "Payment", "Edit"]);
         await click('.cv-more [data-goto="edit"]');
         await until(() => onScreen("edit"));
         expect(await onScreen("cart")).toBe(false);
         expect(await ev(`!!document.querySelector('.cv-more')`)).toBe(false);
-        await click('.cv-toolbar [aria-label="Fit all"]');
+        await click('.cv-menu-btn');
+        await click('.cv-menu [aria-controls="cv-more"]');
+        await click('.cv-more .fit-all');
         await until(async () => (await onScreen("cart")) && (await onScreen("payment")) && (await onScreen("edit")));
-        // The menu also holds the zoom steps, frame size and Add page.
-        await click('.cv-toolbar [aria-label="More canvas actions"]');
-        expect(await ev(`matchMedia("(pointer: coarse)").matches && [...document.querySelectorAll('.cv-more [aria-label^="Zoom"]')].filter(b => b.offsetWidth).length`)).toBe(2);
+        // Zoom has no buttons; it stays on the keyboard, wheel and pinch.
         const z = await scale();
-        await click('.cv-more [aria-label="Zoom in"]');
+        await key("=", "Equal");
         expect(await scale()).toBeGreaterThan(z);
-        expect(await ev(`!!document.querySelector('.cv-more .cv-size') && !!document.querySelector('.cv-more .add')`)).toBe(true);
         await key("Escape", "Escape");
-        await until(() => ev(`!document.querySelector('.cv-more')`));
       }
       // The saved pan and zoom come back on reload and on a tab switch.
       await touch("touchStart", [{x: cx - 30, y: cy - 200, id: 8}, {x: cx + 30, y: cy - 200, id: 9}]);
@@ -314,11 +316,11 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await until(() => flowFile().frames[1].w !== 402);
       expect(Math.abs(flowFile().frames[1].w - (402 + 40 / z2))).toBeLessThan(2);
       expect(Math.abs(flowFile().frames[1].h - (874 - 60 / z2))).toBeLessThan(2);
-      expect(await ev(`document.querySelector(".cv-size").value`)).toBe("mixed");
-      // The size picker resizes every frame of the tab.
-      await ev(`(() => { const s = document.querySelector(".cv-size"); s.value = "Tablet"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`);
+      expect(await ev(`document.querySelectorAll('.cv-sizes [aria-pressed=true]').length`)).toBe(0);
+      // The size toggle resizes every frame of the tab.
+      await ev(`document.querySelector('.cv-sizes [data-size="tablet"]').click()`);
       await until(() => flowFile().frames.every((f: any) => f.w === 768 && f.h === 1024));
-      expect(await ev(`document.querySelector(".cv-size").value`)).toBe("Tablet");
+      expect(await ev(`document.querySelector('.cv-sizes [aria-pressed=true]').dataset.size`)).toBe("tablet");
       expect(flowFile().frames[1].x).toBeGreaterThanOrEqual(768);
       // A layout save does not reload the previews.
       await ev(`document.querySelector('[data-frame="home"] iframe').contentWindow.__kept = 1`);
@@ -418,8 +420,10 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await ev(`document.querySelector("#back").click()`);
       await until(() => ev(`location.hash === "#flow:home" && !document.querySelector("#map").hidden`));
 
-      // Add a page from the toolbar, remove it with Delete, and switch tabs.
-      await ev(`document.querySelector(".cv-toolbar .add").click()`);
+      // Add a page from the canvas menu, remove it with Delete, and switch tabs.
+      await ev(`document.querySelector(".cv-menu-btn").click()`);
+      await until(() => ev(`!!document.querySelector(".cv-menu")`));
+      await ev(`[...document.querySelectorAll(".cv-menu [role=menuitem]")].find(b => b.textContent === "Add page").click()`);
       await until(() => ev(`!!document.querySelector(".cv-add input")`));
       await ev(`[...document.querySelectorAll(".cv-add .f")].find(b => b.title === "design/pages/Unassigned.html").click()`);
       await until(() => flowFile().frames.length === 3);

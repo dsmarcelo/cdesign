@@ -125,15 +125,16 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("document.querySelector('.tabs .tab.on')?.textContent")).toContain("Main Flow");
     expect(consoleErrors.some((e) => /ResizeObserver/i.test(e))).toBe(false);
 
-    // Zoom in steps smoothly around content instead of jumping into empty space
-    await ev("document.querySelector('button[aria-label=\"Fit all\"]').click()");
+    // Zoom in steps smoothly around content instead of jumping into empty space (keyboard: zoom has no toolbar buttons)
+    const keyDown = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({ key, code, shiftKey, cancelable: true })}))`);
+    await keyDown("!", "Digit1", true);
     const zoom = () => ev("parseFloat(document.querySelector('.cv-canvas').style.transform.slice(6))");
     const initialZoom = Number(await zoom());
-    await ev("document.querySelector('button[aria-label=\"Zoom in\"]').click()");
+    await keyDown("=", "Equal");
     const afterOne = Number(await zoom());
     expect(afterOne).toBeGreaterThan(initialZoom);
     expect(afterOne).toBeLessThan(initialZoom * 1.6);
-    await ev("document.querySelector('button[aria-label=\"Zoom in\"]').click()");
+    await keyDown("=", "Equal");
     expect(await ev(`(() => {
       const vr = document.querySelector('.cv-viewport').getBoundingClientRect();
       return [...document.querySelectorAll('.cv-canvas .frame')].some(n => {
@@ -145,7 +146,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("(() => { const r = document.querySelector('.cv-toolbar').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()")).toBe(true);
 
     // Comment tool on an element inside a frame opens .board-comment instead of navigating
-    await ev("document.querySelector('button[aria-label=\"Fit all\"]').click()");
+    await keyDown("!", "Digit1", true);
     await until(() => ev("!!document.querySelector('.frame[data-frame=home] iframe')?.contentDocument?.querySelector('#cta')"));
     await ev("document.querySelector('.cv-toolbar button[aria-label=Comment]').click()");
     const ctaPos = await ev(`(() => {
@@ -157,7 +158,8 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await clickAt(ctaPos.x, ctaPos.y);
     await until(() => ev("!!document.querySelector('.board-comment textarea')"));
     expect(await ev("location.hash")).toBe("#flow:main");
-    await ev("document.querySelector('.board-comment button[type=button]').click()");
+    expect(await ev("[...document.querySelectorAll('.board-comment .grp button')].map(b => b.textContent)")).toEqual(["Cancel", "Add", "Apply"]);
+    await ev("document.querySelector('.board-comment .cancel').click()");
     await ev("document.querySelector('.cv-toolbar button[aria-label=Select]').click()");
 
     // Open the Home frame as a full page
@@ -204,29 +206,19 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     })()`);
     expect(tunnelColor).not.toBe("rgb(0, 0, 0)");
 
-    // Files filter & clickable Comments link + single-line Comments tab
+    // Files: the top bar's file tree button (full-page view only) swaps the chat for the filterable tree
     await ev("document.querySelector('#tl').click()");
     await until(() => ev("!document.body.classList.contains('hl')"));
-    await ev("document.querySelector('#tab-files').click()");
+    await ev("document.querySelector('#files-toggle').click()");
+    expect(await ev("document.querySelector('#files-toggle').getAttribute('aria-pressed')")).toBe("true");
     await ev("{const i=document.querySelector('.file-filter'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'Second'); i.dispatchEvent(new Event('input',{bubbles:true}));}");
     await until(() => ev("document.querySelectorAll('#files button.f').length === 1"));
     expect(await ev("document.querySelector('#files button.f').title")).toBe("design/pages/Second.tsx");
-
-    // Create a comment via API and check single-line Comments tab + clickable jump link
-    const cdId = await ev("document.querySelector('#fr').contentDocument.querySelector('#cta').getAttribute('data-cd-id')");
-    await fetch(`${base}/__cd/comments`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ file: "design/pages/Home.tsx", cdId, text: "Jump test" }),
-    });
-    await until(() => ev("document.querySelector('#tab-comments .tab-badge')?.textContent === '1'"));
-    expect(await ev("document.querySelector('#tab-comments').getBoundingClientRect().height <= 36")).toBe(true);
-    await ev("document.querySelector('#tab-comments').click()");
     await ev("document.querySelector('#w button[data-w=\"100%\"]').click()");
     await ev("document.querySelector('#files button.f').click()");
     await until(() => ev("decodeURIComponent(location.hash.slice(1)) === 'design/pages/Second.tsx'"));
-    await ev("document.querySelector('.c .c-loc').click()");
-    await until(() => ev("decodeURIComponent(location.hash.slice(1)) === 'design/pages/Home.tsx'"));
+    await ev("document.querySelector('#files-toggle').click()");
+    await until(() => ev("getComputedStyle(document.querySelector('#chat')).display !== 'none'"));
 
     // 2. Mobile (390x844) checks
     await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

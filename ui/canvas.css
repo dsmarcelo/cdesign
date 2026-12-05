@@ -24,8 +24,9 @@
 #map{grid-area:2/2;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:#1c1c1c}
 #map[hidden]{display:none}
 #map:not([hidden])~main{display:none}
-.cv-head{flex:none;display:flex;justify-content:center;align-items:center;height:40px;border-bottom:1px solid #262626;background:#141414}
-.cv-modes{display:inline-flex;gap:2px}
+/* Floating over the canvas (no bar behind it), like the bottom toolbar: frames pass underneath. */
+.cv-head{position:absolute;top:12px;left:0;right:0;z-index:4;display:flex;justify-content:center;pointer-events:none}
+.cv-modes{pointer-events:auto;display:inline-flex;gap:2px;padding:4px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
 .cv-modes button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:6px;background:none;color:var(--mut);font-size:12px;font-weight:500}
 .cv-modes button svg{width:14px;height:14px}
 .cv-modes button[aria-pressed=true]{color:#fafafa;background:#262626}
@@ -80,29 +81,41 @@ body.drag .cv-hover{display:none}
 .cv-toolbar button svg{width:16px;height:16px}
 .cv-toolbar button.on{background:#262626;color:#fafafa}
 @media (hover:hover){.cv-toolbar button:not(.on):hover{background:#1f1f1f;color:#fafafa}}
-.cv-toolbar .pct{min-width:52px;font-variant-numeric:tabular-nums}
+.cv-toolbar button:disabled{color:#525252;cursor:not-allowed;background:none}
 .cv-toolbar .sep{flex:none;width:1px;height:20px;margin:0 4px;background:#2e2e2e}
-.cv-toolbar .cv-size,.cv-more .cv-size{height:32px;max-width:200px;border:0;border-radius:8px;background:none;font-size:12px;padding:0 6px}
-@media (hover:hover){.cv-toolbar .cv-size:not(:disabled):hover{background:#1f1f1f}}
-.cv-add{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:6px;width:min(360px,calc(100% - 24px));max-height:min(420px,60%);padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
-.cv-more{position:absolute;left:0;right:0;margin:0 auto;bottom:68px;z-index:5;display:grid;gap:2px;width:min(320px,calc(100% - 24px));max-height:min(420px,60%);overflow:auto;padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-sizes{display:flex;gap:2px}
+.cv-menu-wrap{position:absolute;top:12px;right:12px;z-index:5}
+.cv-menu-btn{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid #2e2e2e;border-radius:12px;background:#111;color:#d4d4d4;box-shadow:0 8px 24px #0008}
+.cv-menu-btn svg{width:16px;height:16px}
+.cv-menu-btn[aria-expanded=true]{color:#fafafa}
+@media (hover:hover){.cv-menu-btn:hover{background:#1f1f1f;color:#fafafa}}
+.cv-menu{position:absolute;right:0;top:44px;display:grid;gap:2px;width:240px;padding:4px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-menu button{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border:0;border-radius:8px;background:none;color:#d4d4d4;font-size:12px;text-align:left}
+.cv-menu button svg{width:16px;height:16px;flex:none}
+@media (hover:hover){.cv-menu button:hover{background:#1f1f1f;color:#fafafa}}
+.cv-menu-sep{height:1px;margin:2px 0;background:#2e2e2e}
+.cv-add{position:absolute;right:12px;top:60px;z-index:5;display:grid;gap:6px;width:min(360px,calc(100% - 24px));max-height:min(420px,60%);padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
+.cv-more{position:absolute;right:12px;top:60px;z-index:5;display:grid;gap:2px;width:min(320px,calc(100% - 24px));max-height:min(420px,60%);overflow:auto;padding:8px;border:1px solid #2e2e2e;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
 .cv-more small{padding:2px 8px 4px;color:var(--mut)}
 .cv-more button{display:flex;align-items:center;gap:6px;flex:none;min-width:40px;min-height:40px;padding:0 10px;border:0;border-radius:8px;background:none;color:#d4d4d4;font-size:13px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv-more button svg{width:16px;height:16px;flex:none}
 @media (hover:hover){.cv-more button:hover{background:#1f1f1f;color:#fafafa}}
-.cv-more-row{display:flex;align-items:center;gap:2px;margin-top:6px;padding-top:8px;border-top:1px solid #2e2e2e}
-.cv-more-row .cv-size{flex:1 1 auto;min-width:0;height:40px}
-.cv-more .narrow{display:none}
+.cv-more .fit-all{margin-top:4px;border-top:1px solid #2e2e2e;border-radius:0 0 8px 8px}
 .cv-add input{width:100%;padding:8px;border:1px solid #333;border-radius:8px;background:#000;color:inherit;font:inherit}
 .cv-add-list{overflow:auto;min-height:0}
 .cv-add small{display:block;padding:8px;color:var(--mut)}
 
-.board-comment{position:absolute;bottom:72px;right:16px;z-index:6;display:grid;gap:8px;width:min(340px,calc(100% - 32px));max-height:calc(100% - 120px);overflow:auto;overscroll-behavior:contain;padding:12px;border:1px solid #404040;border-radius:12px;background:#111;box-shadow:0 8px 24px #0008}
-.board-comment label{font-size:13px;font-weight:600}
-.board-comment small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut)}
-.board-comment textarea{width:100%;min-height:80px;padding:8px;border:1px solid #525252;border-radius:6px;background:#000;color:#fafafa;font:inherit;user-select:text;resize:vertical}
-.board-comment .grp{justify-content:flex-end}
-.board-comment p{margin:0;color:#fca5a5}
+/* Mirrors overlay.js .__cd-pop; lives inside the frame under the picked element and counter-scales with the canvas zoom. */
+.board-comment{position:absolute;z-index:6;box-sizing:border-box;width:300px;margin-top:calc(8px / var(--z,1));scale:calc(1 / var(--z,1));transform-origin:0 0;padding:10px;border:1px solid #262626;border-radius:12px;background:#000;color:#fafafa;font-size:13px;box-shadow:0 8px 30px #0006;cursor:auto;user-select:text}
+.board-comment small{display:block;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#a3a3a3;font-size:11px}
+.board-comment textarea{display:block;box-sizing:border-box;width:100%;field-sizing:content;min-height:0;max-height:calc(3lh + 16px);overflow-y:auto;padding:8px;border:0;border-radius:8px;background:#262626;color:#fafafa;font:inherit;resize:none}
+.board-comment textarea:focus-visible{outline:2px solid #fafafa}
+.board-comment .grp{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.board-comment .grp button{padding:5px 12px;border:0;border-radius:8px;background:#404040;color:#fff;font:inherit}
+.board-comment .grp .cancel{margin-right:auto;background:none;color:#a3a3a3}
+@media (hover:hover){.board-comment .grp .cancel:hover{background:#262626}}
+.board-comment .grp .go{background:#fafafa;color:#000}
+.board-comment p{margin:6px 0 0;color:#fca5a5}
 
 /* Full-page mode: one page with the device and inspection tools. */
 main{flex-direction:column;justify-content:flex-start}
@@ -124,12 +137,8 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   #map{grid-area:2/1}
   .tab{min-width:84px}
   .cv-toolbar{bottom:calc(12px + env(safe-area-inset-bottom))}
-  .cv-toolbar .add span{display:none}
-  .cv-toolbar button{min-width:40px;height:40px}
-  .cv-toolbar .wide{display:none}
+  .cv-toolbar button{min-width:36px;height:40px;padding:0 6px}
   .cv-toolbar .sep{margin:0 2px}
-  .cv-more{bottom:calc(64px + env(safe-area-inset-bottom))}
-  .cv-more .narrow{display:flex}
   .page-bar #w,.page-bar #devs{display:none}
 }
 @media (pointer:coarse){.board-comment textarea,.cv-add input{font-size:16px}}
