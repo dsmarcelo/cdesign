@@ -148,7 +148,7 @@ export type CurrentCanvasProps = { mode?: "design" | "preview"; selected?: numbe
 
 const TITLES = ["Vendas", "Nova venda", "Selecionar cliente", "Confirmação"];
 /** Frame size presets, smallest to largest; desktop is the biggest. */
-const DEVICES = [["phone", "iPhone 18 · 402×874", "M5 2h6v12H5zM7.5 12h1"], ["tablet", "iPad · 820×1180", "M3.5 2h9v12h-9zM7.5 12h1"], ["desktop", "Desktop · 1440×900", "M2 3h12v8H2zM6 13.5h4"]] as const;
+const DEVICES = [["phone", "iPhone 18 · 402×874", "M5 2h6v12H5zM7.5 12h1"], ["tablet", "Tablet · 768×1024", "M3.5 2h9v12h-9zM7.5 12h1"], ["desktop", "Desktop · 1440×900", "M2 3h12v8H2zM6 13.5h4"]] as const;
 const KINDS = ["list", "form", "sheet", "done"] as const;
 
 /** Canvas (#map): mode head, frames with labels and actions, bottom toolbar, the corner Chat launcher and panel, and the element comment box. */
