@@ -701,43 +701,56 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     }
   }
 
-  /** Copies the frame once per direction and has the project agent redesign each copy inside its own folder. */
+  /** Copies the frame once per direction and has the project agent redesign each copy inside its own folder, grouped as one stack on the canvas. */
   private async takes(flowId: string, layout: FlowFrame[], source: FlowFrame, body: any) {
     const variants = createReviewVariants(this.root, layout, [source], TAKES.map(([name], i) => `Take ${i + 1} · ${name}`));
     const { added } = variants;
+    const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || source.id;
+    const deck: FlowFrame = {
+      id: added[0].id,
+      page: added[0].page,
+      title: baseTitle,
+      x: added[0].x,
+      y: added[0].y,
+      w: source.w,
+      h: source.h,
+      originalPage: source.page,
+      stack: added.map((f) => ({ page: f.page, title: f.title })),
+    };
     let published = false;
     try {
-      updateFlow(this.root, flowId, { frames: [...layout, ...added], placementVersion: placementVersion(layout) });
+      updateFlow(this.root, flowId, { frames: [...layout, deck], placementVersion: placementVersion(layout) });
       published = true;
       const intent = short(body?.intent, 500);
       const list = added.map((frame, i) => {
         const folder = variantDir(baseFile(frame.page))!;
         return `- ${frame.title}: ${TAKES[i][1]}.\n  Folder: ${folder}  Entry: ${baseFile(frame.page)}`;
       });
-      const text = `Design ${added.length} distinct takes on ${baseFile(source.page)}. Each take below is an untouched copy of that screen in its own folder, and the cdesign canvas already shows each one as a frame.
+      const text = `Design ${added.length} distinct takes on ${baseFile(source.page)}. Each take below is an untouched copy of that screen in its own folder, grouped together as a stacked deck on the cdesign canvas.
 Redesign every take in its direction so each one looks clearly different from the original and from the other takes. Keep the same content, data and product purpose; change layout, hierarchy, spacing, typography, color and component treatment.
 Edit only files inside each take's folder (never the original screen, shared files outside the folders, or _variant.json), and keep each entry rendering without errors.${intent ? `\nUser request: ${intent}` : ""}
 ${list.join("\n")}`;
       const { conversationId } = await this.chat.task(body?.agent, text);
-      return { added: added.map((f) => ({ frameId: f.id, label: f.title ?? f.id })), conversationId };
+      return { added: [{ frameId: deck.id, label: deck.title ?? deck.id }], conversationId };
     } catch (error) {
-      if (published) updateFlow(this.root, flowId, { frames: layout, placementVersion: placementVersion([...layout, ...added]) });
+      if (published) updateFlow(this.root, flowId, { frames: layout, placementVersion: placementVersion([...layout, deck]) });
       variants.discard();
       throw error;
     }
   }
 
-  /** Rejects a take: its frame leaves the flow and its copied sources are deleted when nothing else shows them. */
+  /** Rejects a take (or a whole stacked deck of takes): its frame leaves the flow and its copied sources are deleted when nothing else shows them. */
   discard(flowId: string, body: any) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(flowId)) throw bad("Unknown flow.");
     const flow = readFlow(this.root, flowId);
     const frame = flow.frames.find((f) => f.id === body?.frameId);
     if (!frame) throw stale("That take is no longer on the canvas.");
-    const folder = variantDir(baseFile(frame.page));
-    if (!folder) throw bad("Only takes and duplicates can be discarded.");
+    const folders = [...new Set([frame.page, ...(frame.stack ?? []).map((s) => s.page)].map((p) => variantDir(baseFile(p))).filter((d): d is string => Boolean(d)))];
+    if (!folders.length) throw bad("Only takes and duplicates can be discarded.");
     if (this.chat.busy) throw stale("Wait for the agent to finish before discarding a take.");
     const next = updateFlow(this.root, flowId, { frames: flow.frames.filter((f) => f.id !== frame.id), placementVersion: placementVersion(flow.frames) });
-    discardVariant(this.root, folder, listFlows(this.root).flatMap((f) => f.frames));
+    const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page }))]));
+    for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
     return { frames: next.frames };
   }

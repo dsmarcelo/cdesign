@@ -11,8 +11,10 @@ import {
   type BoardElement,
   type Flow,
   type FlowFrame,
+  type StackItem,
   type ViewerMode,
 } from "./lib";
+import { StackViewer } from "./StackViewer";
 
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -234,6 +236,7 @@ export function Canvas({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<(BoardElement & { box: Box | null }) | null>(null);
   const [adding, setAdding] = useState(false);
+  const [openStackId, setOpenStackId] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
@@ -628,15 +631,53 @@ export function Canvas({
     requestAnimationFrame(() => fit());
   };
 
-  const addFrame = (page: string) => {
+  const addFrame = (page: string, title?: string, size?: { w: number; h: number }) => {
     const list = framesRef.current;
     const last = list.at(-1);
-    const f: FlowFrame = { id: uniqueId(list, page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, "")), page, ...nextSlot(list), w: last?.w ?? DEFAULT_SIZE[0], h: last?.h ?? DEFAULT_SIZE[1] };
+    const f: FlowFrame = {
+      id: uniqueId(list, (title || page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, ""))),
+      page,
+      ...(title ? { title } : {}),
+      ...nextSlot(list),
+      w: size?.w ?? last?.w ?? DEFAULT_SIZE[0],
+      h: size?.h ?? last?.h ?? DEFAULT_SIZE[1],
+    };
     const next = [...list, f];
     setFrames(next);
     save(next, list);
     setAdding(false);
-    requestAnimationFrame(() => focusFrame(f.id));
+    return f;
+  };
+
+  const selectedFrameIds = useMemo(() => [...new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId))], [picks]);
+
+  const stackSelected = () => {
+    const list = framesRef.current;
+    const chosen = list.filter((f) => selectedFrameIds.includes(f.id));
+    if (chosen.length < 2) return;
+    const first = chosen[0];
+    const stack: StackItem[] = chosen.flatMap((f) =>
+      f.stack && f.stack.length > 1
+        ? f.stack
+        : [{ page: f.page, title: frameTitle(f) }]
+    );
+    const merged: FlowFrame = {
+      id: first.id,
+      page: stack[0].page,
+      title: frameTitle(first),
+      x: first.x,
+      y: first.y,
+      w: first.w,
+      h: first.h,
+      stack,
+      ...(first.originalPage ? { originalPage: first.originalPage } : {}),
+    };
+    const drop = new Set(chosen.slice(1).map((f) => f.id));
+    const next = list.filter((f) => !drop.has(f.id)).map((f) => (f.id === first.id ? merged : f));
+    setFrames(next);
+    save(next, list);
+    onPicks([{ frameId: merged.id, label: frameTitle(merged) }]);
+    onToast?.(`Stacked ${stack.length} pages.`);
   };
 
   const removeFrame = (id: string) => {
@@ -785,6 +826,11 @@ export function Canvas({
       return;
     }
     if (target.closest(".frame-label,.rz")) return;
+    const frameObj = framesRef.current.find((f) => f.id === card.dataset.frame);
+    if (frameObj?.stack && frameObj.stack.length > 1 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      setOpenStackId(frameObj.id);
+      return;
+    }
     if (interact || (mode === "comment" && comment)) return;
     // A click inside a frame picks the element under it; the frame itself is selected from its label.
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
@@ -926,14 +972,16 @@ export function Canvas({
               <div className="cv-canvas" ref={canvasRef}>
                 {frames.map((f) => {
                   const sel = picks.some((p) => p.frameId === f.id && !p.elementId);
+                  const stacked = !!(f.stack && f.stack.length > 1);
                   return (
                     <div
                       key={f.id}
                       data-frame={f.id}
                       data-screen={f.page}
-                      className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
+                      className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${stacked ? " stacked" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
                       style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
                     >
+                      {stacked && <><i className="frame-deck d2" aria-hidden="true" /><i className="frame-deck d1" aria-hidden="true" /></>}
                       <div
                         className="frame-label"
                         onPointerDown={startMove(f.id, false)}
@@ -959,13 +1007,23 @@ export function Canvas({
                             {runningPages?.has(splitState(f.page)[0]) && (
                               <span className="frame-live" title="Agent is working on this page" aria-label="Agent working" />
                             )}
+                            {stacked && (
+                              <span className="frame-stack-badge" title={`${f.stack!.length} designs in stack`}>
+                                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M8 2.2 14 5.5 8 8.8 2 5.5 8 2.2Z" />
+                                  <path d="M2 8.5 8 11.8 14 8.5" />
+                                  <path d="M2 11.2 8 14.5 14 11.2" />
+                                </svg>
+                                <span>{f.stack!.length}</span>
+                              </span>
+                            )}
                             <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
                               onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
                             >{frameTitle(f)}</span>
                           </>
                         )}
                         <span className="frame-acts">
-                          <button type="button" title="Open full page (Enter)" aria-label={`Open ${frameTitle(f)}`} onClick={() => onOpen(f.page)}>
+                          <button type="button" title={stacked ? "Open stack viewer" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked ? setOpenStackId(f.id) : onOpen(f.page)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
                           <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
@@ -1052,10 +1110,34 @@ export function Canvas({
                 Preview
               </button>
             </div>
+            {selectedFrameIds.length >= 2 && (
+              <button type="button" className="cv-stack-btn" title="Join selected frames into one stack" onClick={stackSelected}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 2.2 14 5.5 8 8.8 2 5.5 8 2.2Z" />
+                  <path d="M2 8.5 8 11.8 14 8.5" />
+                  <path d="M2 11.2 8 14.5 14 11.2" />
+                </svg>
+                <span>Stack {selectedFrameIds.length} pages</span>
+              </button>
+            )}
           </div>
 
           {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
-          {adding && flow && <AddPage files={files} onAdd={addFrame} onClose={() => setAdding(false)} />}
+          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={() => setAdding(false)} />}
+          {openStackId && (() => {
+            const sf = frames.find((f) => f.id === openStackId);
+            return sf ? (
+              <StackViewer
+                frame={sf}
+                onClose={() => setOpenStackId(null)}
+                onFrameLoad={onFrameLoad}
+                onAddToBoard={(item) => {
+                  const created = addFrame(item.page, item.title, { w: sf.w, h: sf.h });
+                  onToast?.(`Added "${frameTitle(created)}" to the board.`);
+                }}
+              />
+            ) : null;
+          })()}
 
           {flow && frames.length > 0 && (
             <div className="cv-toolbar" role="toolbar" aria-label="Canvas tools">

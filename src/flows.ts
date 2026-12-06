@@ -8,7 +8,8 @@ import { insideProject } from "./modes";
  * the canvas at x/y with its own device size w×h. The viewer writes positions and sizes when the user drags or
  * resizes a frame; agents may add frames too. Older files with `steps`/`links` are read as frames (screens only).
  */
-export type FlowFrame = { id: string; page: string; title?: string; x: number; y: number; w: number; h: number };
+export type StackItem = { page: string; title?: string };
+export type FlowFrame = { id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; file: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 
 export const FLOWS_DIR = "design/flows";
@@ -47,6 +48,19 @@ function uniqueId(frames: { id: string }[], base: string) {
   return id;
 }
 
+function parseStack(root: string, raw: unknown, frameId: string, errors: string[]): StackItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: StackItem[] = [];
+  for (const entry of raw as Record<string, unknown>[]) {
+    const p = str(entry?.page);
+    if (!p) continue;
+    checkPage(root, p, frameId, errors);
+    const t = str(entry?.title);
+    items.push({ page: p, ...(t ? { title: t } : {}) });
+  }
+  return items.length > 1 ? items : undefined;
+}
+
 export function readFlow(root: string, id: string): Flow {
   const file = `${FLOWS_DIR}/${id}.json`;
   const errors: string[] = [];
@@ -67,9 +81,12 @@ export function readFlow(root: string, id: string): Flow {
     if (frames.some((x) => x.id === id)) { errors.push(`duplicate frame id "${id}"`); continue; }
     if (!page) { errors.push(`frame "${id}": needs a page`); continue; }
     checkPage(root, page, id, errors);
+    const stack = parseStack(root, f?.stack, id, errors);
+    const originalPage = str(f?.originalPage);
+    if (originalPage) checkPage(root, originalPage, id, errors);
     const w = size(f.w, DEFAULT_SIZE[0]), h = size(f.h, DEFAULT_SIZE[1]);
     const slot = nextSlot(frames, w);
-    frames.push({ id, page, ...(title ? { title } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h });
+    frames.push({ id, page, ...(title ? { title } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
   }
   return { id, file, title: str(raw.title) ?? id, description: str(raw.description), frames, errors };
 }
@@ -87,7 +104,11 @@ const flowPath = (root: string, id: string) => {
 
 function writeFlow(root: string, f: Pick<Flow, "id" | "title" | "description" | "frames">) {
   mkdirSync(join(root, FLOWS_DIR), { recursive: true });
-  const frames = f.frames.map(({ id, page, title, x, y, w, h }) => ({ id, ...(title ? { title } : {}), page, x, y, w, h }));
+  const frames = f.frames.map(({ id, page, title, x, y, w, h, stack, originalPage }) => ({
+    id, ...(title ? { title } : {}), page, x, y, w, h,
+    ...(stack && stack.length > 1 ? { stack } : {}),
+    ...(originalPage ? { originalPage } : {}),
+  }));
   writeFileSync(flowPath(root, f.id), JSON.stringify({ title: f.title, ...(f.description ? { description: f.description } : {}), frames }, null, 2) + "\n");
 }
 
@@ -128,12 +149,15 @@ export function updateFlow(root: string, id: string, patch: { title?: unknown; f
       if (!page) throw new Error("every frame needs a page");
       const errors: string[] = [];
       checkPage(root, page, page, errors);
-      if (errors.length) throw new Error(errors[0]);
       const t = str(f.title);
       const fid = str(f.id) && ID.test(f.id as string) && !frames.some((x) => x.id === f.id) ? f.id as string : uniqueId(frames, t ?? idBase(page));
+      const stack = parseStack(root, f.stack, fid, errors);
+      const originalPage = str(f.originalPage);
+      if (originalPage) checkPage(root, originalPage, fid, errors);
+      if (errors.length) throw new Error(errors[0]);
       const w = size(f.w, DEFAULT_SIZE[0]), h = size(f.h, DEFAULT_SIZE[1]);
       const slot = nextSlot(frames, w);
-      frames.push({ id: fid, page, ...(t ? { title: t } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h });
+      frames.push({ id: fid, page, ...(t ? { title: t } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
     }
   }
   if (!legalPlacement(cur.frames, frames)) throw new Error("Frames cannot overlap");
