@@ -50,6 +50,10 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("document.querySelector('#mode').getBoundingClientRect().right <= innerWidth")).toBe(true);
     await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 700, deviceScaleFactor: 1, mobile: true });
     await ev("document.querySelector('#pl').click()");
+    // iOS zooms into fields under 16px: on touch screens every field is 16px
+    await cmd("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    expect(await ev("matchMedia('(pointer:coarse)').matches && [...document.querySelectorAll('textarea,select,input:not([type=checkbox],[type=radio],[type=file],[type=hidden])')].every((e) => getComputedStyle(e).fontSize === '16px')")).toBe(true);
+    await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
     // the top bar fits the phone: no page overflow, project tools and theme stay reachable
     expect(await ev("document.documentElement.scrollWidth <= innerWidth && ['#project-tools-toggle', '#theme'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width >= 40 && r.height >= 40 && r.right <= innerWidth; })")).toBe(true);
     await ev("document.querySelector('#project-tools-toggle').click()");
