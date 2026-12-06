@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listFlows, readFlow, newFlow, createFlow, updateFlow, deleteFlow, addFrame, removeFrame, pageFlowNote } from "../src/flows";
+import { listFlows, readFlow, newFlow, createFlow, updateFlow, deleteFlow, addFrame, removeFrame, pageFlowNote, flowText } from "../src/flows";
 import { configure } from "../src/project";
 import { projectId } from "../src/store";
 
@@ -92,6 +92,38 @@ test("tabs are created, renamed, laid out and deleted", () => {
   deleteFlow(root, "cadastro");
   expect(existsSync(join(root, "design/flows/cadastro.json"))).toBe(false);
   expect(() => deleteFlow(root, "cadastro")).toThrow("does not exist");
+});
+
+test("stacked frames round-trip, validate stacked pages, and appear in flowText and pageFlowNote", () => {
+  const { root } = project();
+  const f = updateFlow(root, "nova-venda", {
+    frames: [{
+      id: "takes",
+      title: "Lista (5 takes)",
+      page: "design/pages/vendas/lista.tsx",
+      x: 10, y: 20, w: 402, h: 874,
+      originalPage: "design/pages/vendas/nova-venda.tsx",
+      stack: [
+        { page: "design/pages/vendas/lista.tsx", title: "Take 1" },
+        { page: "design/pages/vendas/nova-venda.tsx#venda/cliente", title: "Take 2" },
+      ],
+    }],
+  });
+  expect(f.errors).toEqual([]);
+  expect(f.frames[0].originalPage).toBe("design/pages/vendas/nova-venda.tsx");
+  expect(f.frames[0].stack).toEqual([
+    { page: "design/pages/vendas/lista.tsx", title: "Take 1" },
+    { page: "design/pages/vendas/nova-venda.tsx#venda/cliente", title: "Take 2" },
+  ]);
+  expect(flowText(f)).toContain("[stack of 2:");
+  expect(pageFlowNote(root, "design/pages/vendas/nova-venda.tsx")).toBe("Flow: shown as nova-venda/takes.");
+  expect(() => updateFlow(root, "nova-venda", {
+    frames: [{
+      id: "bad-stack",
+      page: "design/pages/vendas/lista.tsx",
+      stack: [{ page: "design/pages/vendas/missing.tsx" }],
+    }],
+  })).toThrow("page file not found");
 });
 
 test("CLI and daemon expose flows", async () => {

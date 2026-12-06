@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChatPane } from "./Chat";
+import { ChatPane, type ChatScope } from "./Chat";
 import { placementVersion } from "../src/board-layout";
 import { Review, showProposal, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
@@ -249,6 +249,7 @@ export function App() {
   /** The file tree is a full-page tool; the canvas always shows the chat. */
   const sideTab: SidebarTab = inMap ? "chat" : activeTab;
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
+  const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
   const scopeKey = corner ? "flow:" + activeFlow.id : "page:" + (cur ?? "") + "#" + curFragment;
   const picks = useMemo<ReviewPick[]>(() => {
     if (!corner) return inMap ? [] : pagePicks;
@@ -258,6 +259,34 @@ export function App() {
     }
     return (stored ?? []).filter((p) => activeFlow.frames.some((f) => f.id === p.frameId));
   }, [corner, inMap, scopeKey, boardPicks, pagePicks, activeFlow]);
+  /** Per-page conversation scope (same across canvas and full-page view); selecting elements inside a page keeps that page's chat. */
+  const chatScope = useMemo<ChatScope | null>(() => {
+    if (corner && activeFlow) {
+      const pickedPages = [...new Set(
+        picks
+          .map((p) => activeFlow.frames.find((f) => f.id === p.frameId)?.page)
+          .filter((p): p is string => Boolean(p))
+          .map((p) => splitState(p)[0])
+      )];
+      if (pickedPages.length === 1) {
+        const pageFile = pickedPages[0];
+        const frame = activeFlow.frames.find((f) => splitState(f.page)[0] === pageFile);
+        const label = frame?.title || pageFile.split("/").pop()?.replace(/\.(tsx|html)$/, "") || pageFile;
+        return { key: "page:" + pageFile, label, page: pageFile };
+      }
+      return { key: "flow:" + activeFlow.id, label: activeFlow.title || "Board" };
+    }
+    if (!inMap && cur) {
+      const label = cur.split("/").pop()?.replace(/\.(tsx|html)$/, "") || cur;
+      return { key: "page:" + cur, label, page: cur };
+    }
+    return null;
+  }, [corner, activeFlow, picks, inMap, cur]);
+  const runningPages = useMemo(() => {
+    const pages = new Set<string>();
+    for (const s of runningScopes) if (s.startsWith("page:")) pages.add(s.slice(5));
+    return pages;
+  }, [runningScopes]);
   const setPicks = useCallback((next: ReviewPick[]) => {
     if (!corner) { setPagePicks(next); return; }
     ssSet("cd-picks:" + scopeKey, JSON.stringify(next));
@@ -272,13 +301,33 @@ export function App() {
   useEffect(() => {
     if (inMap || !reviewFocus) return;
     const iframe = fr1Ref.current;
-    const el = iframe?.contentDocument && reviewNodes(iframe.contentDocument).find(({ node }) => node.id === reviewFocus.elementId)?.element;
-    if (el && "style" in el) {
-      const restore = showProposal(el as HTMLElement, reviewFocus);
-      el.classList.add("__cd-review");
-      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-      return () => { el.classList.remove("__cd-review"); restore?.(); };
-    }
+    if (!iframe) return;
+    let cleanup: (() => void) | undefined;
+    let attempts = 0;
+    let timer = 0;
+    const attach = () => {
+      cleanup?.();
+      cleanup = undefined;
+      const el = iframe.contentDocument && reviewNodes(iframe.contentDocument).find(({ node }) => node.id === reviewFocus.elementId)?.element;
+      if (el && "style" in el) {
+        const restore = showProposal(el as HTMLElement, reviewFocus);
+        el.classList.add("__cd-review");
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        cleanup = () => { el.classList.remove("__cd-review"); restore?.(); };
+        return true;
+      }
+      return false;
+    };
+    const retry = () => {
+      if (!attach() && ++attempts < 40) timer = window.setTimeout(retry, 75);
+    };
+    retry();
+    iframe.addEventListener("load", attach);
+    return () => {
+      clearTimeout(timer);
+      iframe.removeEventListener("load", attach);
+      cleanup?.();
+    };
   }, [inMap, reviewFocus]);
 
   const toast = useCallback((t: string) => {
@@ -441,7 +490,9 @@ export function App() {
     if (!mapRouteRef.current) return;
     for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]")) {
       try {
-        f.contentWindow?.location.reload();
+        const href = f.contentWindow?.location.href;
+        if (!href || href === "about:blank") f.src = f.src;
+        else f.contentWindow?.location.reload();
       } catch {}
     }
   }, [fetchMap]);
@@ -810,7 +861,7 @@ export function App() {
       }
       const webOpen = (document.getElementById("website-dialog") as HTMLDialogElement | null)?.open;
       const shareOpen = (document.getElementById("share-dialog") as HTMLDialogElement | null)?.open;
-      if (webOpen || shareOpen || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
+      if (webOpen || shareOpen || document.querySelector(".sv-overlay, dialog[open]") || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
       if (e.key === "m" && !e.ctrlKey && !e.metaKey) {
         if (mapRouteRef.current && curRef.current) setCur(curRef.current);
         else goMap();
@@ -820,6 +871,7 @@ export function App() {
       if (e.key === "c" && !mapRouteRef.current) setMode("comment");
       if (e.key === "s" && !mapRouteRef.current) setMode("select");
       if (e.key === "Escape") {
+        if (document.querySelector(".has-review")) return;
         if (modeRef.current) setMode(modeRef.current);
         else goMap();
       }
@@ -1052,22 +1104,28 @@ export function App() {
             <path d="M6 3v10" />
           </svg>
         </button>
+        {/* Phone only: opens/minimizes the chat drawer on both the canvas and full-page views. */}
         <button
           id="pl"
           type="button"
-          className={`ic${!leftHidden ? " on" : ""}`}
-          title="Chat, files and comments"
-          aria-label="Chat, files and comments"
+          className={`ic${!leftHidden && sideTab === "chat" ? " on" : ""}`}
+          title="Chat"
+          aria-label="Chat"
           aria-expanded={!leftHidden}
           onClick={() => {
             const isMob = matchMedia("(max-width:700px)").matches;
             if (isMob && !mob) setMob(true);
-            if (corner) cornerToggle();
-            else setMobHideLeft((h) => !h);
+            if (corner) {
+              selectTab("chat");
+              cornerToggle();
+              return;
+            }
+            if (leftHidden) selectTab("chat");
+            setMobHideLeft((h) => !h);
           }}
         >
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8l-3.25 2.5v-2.5H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z" />
           </svg>
         </button>
         <div className="bar-proj">
@@ -1213,11 +1271,7 @@ export function App() {
         </div>
       </header>
 
-      {corner && <button type="button" className="review-launch" aria-controls="lside" aria-expanded={cornerOpen} onClick={() => {
-        if (!cornerOpen) selectTab("chat");
-        cornerToggle();
-      }}>{cornerOpen ? "Hide panel" : "Chat"}{!cornerOpen && picks.length > 0 ? ` · ${picks.length}` : ""}</button>}
-      <aside className={`l${corner ? " review-corner" : ""}`} id="lside" ref={lsideRef} data-tab={sideTab}>
+      <aside className={`l${corner ? ` review-corner${cornerOpen ? "" : " minimized"}` : ""}`} id="lside" ref={lsideRef} data-tab={sideTab}>
         <div id="files" role="region" aria-label="Project files">
           {!files.length ? (
             "No preview entries. Add a page or component preview."
@@ -1259,16 +1313,21 @@ export function App() {
           )}
         </div>
 
-        {!remote && <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
+        <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
           scopeTitle={corner ? activeFlow.title : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
           frameCount={corner ? activeFlow.frames.length : 0}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
           getViewport={!inMap ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
           theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={clearPicks}
-          onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot} />}
+          onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
+          onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
-          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} />
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
+          corner={corner} minimized={corner && !cornerOpen} picksCount={picks.length}
+          chatScope={chatScope} onRunningScopes={setRunningScopes}
+          onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : undefined}
+          onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
 
         <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
       </aside>
@@ -1295,6 +1354,13 @@ export function App() {
         onPicks={setPicks}
         reviewFocus={reviewFocus}
         reviewActive={reviewActive}
+        runningPages={runningPages}
+        onEmptyClick={() => {
+          if (corner && cornerOpen && !reviewActive && !document.querySelector(".has-review")) {
+            setCornerOpen(false);
+            ssSet("cd-flow-chat", "");
+          }
+        }}
       />
 
       <main ref={mainRef}>
@@ -1446,7 +1512,7 @@ export function App() {
         </div>
       </main>
 
-      {mob && !leftHidden && !corner && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
+      {mob && !leftHidden && !corner && !reviewActive && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
 
       <div id="pick">
         {currentProject === null && (

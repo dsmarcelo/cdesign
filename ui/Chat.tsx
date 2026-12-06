@@ -10,6 +10,7 @@ type Attachment = { key: string; url: string; name: string; id?: string; error?:
 type Conv = {
   id: string;
   title: string;
+  scope?: string | null;
   provider: string;
   sessionId?: string;
   model: string | null;
@@ -19,7 +20,8 @@ type Conv = {
   error?: string | null;
   last?: string | null;
 };
-type ConvSummary = { id: string; title: string };
+type ConvSummary = { id: string; title: string; scope?: string | null; status?: string };
+export type ChatScope = { key: string; label: string; page?: string };
 type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string; text?: string };
 type SlashCmd = { name: string; hint?: string; local?: boolean; description?: string };
 
@@ -35,6 +37,7 @@ const ICONS: Record<string, string> = {
   comment: "M21 4.5H3v12h4.5V21l6-4.5H21z",
   x: "M6.75 6.75l10.5 10.5m0-10.5-10.5 10.5",
   attach: "M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.6-8.6a3.7 3.7 0 015.2 5.2l-8.6 8.6a1.8 1.8 0 01-2.6-2.6l7.9-7.9",
+  minus: "M5 12h14",
 };
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 8;
@@ -50,6 +53,13 @@ const WHY: Record<string, string> = { missing: "file no longer exists", stale: "
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+const plainSnippet = (text: string) =>
+  text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`#>~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 const safeHref = (u: string) => {
   try {
     const x = new URL(u);
@@ -192,6 +202,13 @@ export function ChatPane({
   onIntent,
   onSuggestSlot,
   onClearSelection,
+  corner = false,
+  minimized = false,
+  picksCount = 0,
+  chatScope = null,
+  onRunningScopes,
+  onExpand,
+  onMinimize,
 }: {
   tabId: string;
   activeTab: SidebarTab;
@@ -202,6 +219,13 @@ export function ChatPane({
   onSuggestSlot?: (el: HTMLDivElement | null) => void;
   /** Clears the viewer's element selection (picks, frames and the server's tab selection). */
   onClearSelection?: () => void;
+  corner?: boolean;
+  minimized?: boolean;
+  picksCount?: number;
+  chatScope?: ChatScope | null;
+  onRunningScopes?: (scopes: Set<string>) => void;
+  onExpand?: () => void;
+  onMinimize?: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -215,9 +239,11 @@ export function ChatPane({
   const [projectRoot, setProjectRoot] = useState("");
   const [conv, setConv] = useState<Conv | null>(null);
   const [convs, setConvs] = useState<ConvSummary[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [activeIds, setActiveIds] = useState<string[]>([]);
   const [posting, setPosting] = useState(false);
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  const scopeConvRef = useRef<Map<string, string>>(new Map());
+  const prevScopeRef = useRef<string | null>(null);
   const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
   useEffect(() => {
     onAgent?.(conv?.id ? { id: conv.id } : { id: selectedProvider || "codex", model: fresh.model, effort: fresh.effort });
@@ -243,10 +269,11 @@ export function ChatPane({
   const stateRef = useRef({
     conv: null as Conv | null,
     convs: [] as ConvSummary[],
-    activeId: null as string | null,
-    busy: false,
+    activeIds: [] as string[],
     posting: false,
     draft: false,
+    loaded: false,
+    scopeKey: null as string | null,
     seq: 0,
     epoch: "",
     selectedProvider: "",
@@ -259,9 +286,9 @@ export function ChatPane({
   });
   stateRef.current.conv = conv;
   stateRef.current.convs = convs;
-  stateRef.current.activeId = activeId;
-  stateRef.current.busy = busy;
+  stateRef.current.activeIds = activeIds;
   stateRef.current.posting = posting;
+  stateRef.current.scopeKey = chatScope?.key ?? null;
   stateRef.current.selectedProvider = selectedProvider;
   stateRef.current.providers = providers;
   stateRef.current.fresh = fresh;
@@ -271,9 +298,19 @@ export function ChatPane({
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
   const caps = providerObj?.capabilities ?? NONE_CAPS;
-  const isReady = providers.find((p) => p.id === selectedProvider)?.state === "ready";
+  const isReady = providerObj?.state === "ready";
   const curSettings = conv ?? fresh;
-  const mine = !!conv && busy && activeId === conv.id;
+  const mine = !!conv && activeIds.includes(conv.id);
+  const scopeBusy = mine || (!!chatScope && convs.some((c) => c.scope === chatScope.key && activeIds.includes(c.id)));
+  const anyBusy = activeIds.length > 0;
+
+  useEffect(() => {
+    if (!onRunningScopes) return;
+    const running = new Set<string>();
+    for (const c of convs) if (activeIds.includes(c.id) && c.scope) running.add(c.scope);
+    if (conv?.scope && activeIds.includes(conv.id)) running.add(conv.scope);
+    onRunningScopes(running);
+  }, [activeIds, convs, conv, onRunningScopes]);
 
   const effortsFor = (c: Capabilities, model: string | null) =>
     model ? c.models.find((m) => m.id === model)?.efforts ?? c.efforts : c.efforts;
@@ -290,21 +327,13 @@ export function ChatPane({
   const showNote = (text: string, err = false, go?: string) => setNote({ text, err, go });
 
   const refreshNote = (
-    nextBusy = stateRef.current.busy,
-    nextActive = stateRef.current.activeId,
+    nextActiveIds = stateRef.current.activeIds,
     nextConv = stateRef.current.conv,
-    nextConvs = stateRef.current.convs,
     nextProv = stateRef.current.selectedProvider,
     nextProviders = stateRef.current.providers
   ) => {
-    if (nextBusy && nextActive && nextActive !== nextConv?.id) {
-      return showNote(
-        `The agent is working in "${nextConvs.find((c) => c.id === nextActive)?.title ?? "another chat"}". Click to open it, where you can Stop it or answer requests.`,
-        false,
-        nextActive
-      );
-    }
-    if (nextConv?.error && !nextBusy) return showNote(nextConv.error, true);
+    const convBusy = !!nextConv && nextActiveIds.includes(nextConv.id);
+    if (nextConv?.error && !convBusy) return showNote(nextConv.error, true);
     const p = nextProviders.find((x) => x.id === nextProv);
     showNote(!nextConv && p && p.state !== "ready" ? p.message || "" : "", true);
   };
@@ -317,31 +346,79 @@ export function ChatPane({
     return s;
   };
 
+  const idsOf = (s: { activeIds?: string[]; activeId?: string | null; busy?: boolean }): string[] =>
+    Array.isArray(s.activeIds) ? s.activeIds : s.busy && s.activeId ? [s.activeId] : [];
+
+  const findForScope = (list: ConvSummary[], scopeKey: string | null): ConvSummary | null => {
+    if (!scopeKey) return null;
+    const running = list.find((c) => c.scope === scopeKey && c.status === "running");
+    if (running) return running;
+    const preferred = scopeConvRef.current.get(scopeKey) || lsGet("cd-conv:" + scopeKey);
+    if (preferred) {
+      const hit = list.find((c) => c.id === preferred);
+      if (hit) return hit;
+    }
+    const exact = list.find((c) => c.scope === scopeKey);
+    if (exact) return exact;
+    // Legacy unscoped chats belong to the board view rather than hijacking a specific page's fresh chat.
+    if (scopeKey.startsWith("flow:")) return list.find((c) => !c.scope) ?? null;
+    return null;
+  };
+
+  const rememberScopeConv = (scopeKey: string | null, id: string) => {
+    if (!scopeKey) return;
+    scopeConvRef.current.set(scopeKey, id);
+    lsSet("cd-conv:" + scopeKey, id);
+  };
+
   const refreshList = async () => {
     try {
       const curId = stateRef.current.conv?.id ?? "";
       const s = await snapshot(curId);
       setConvs(s.conversations);
+      setActiveIds(idsOf(s));
       if (curId && s.conversation?.id === curId && s.conversation.sessionId) {
         setConv((prev) => (prev && prev.id === curId ? { ...prev, sessionId: s.conversation.sessionId } : prev));
       }
     } catch {}
   };
 
+  const loadSeqRef = useRef(0);
   const load = async (cid?: string) => {
+    const seq = ++loadSeqRef.current;
     const st = stateRef.current;
-    const q = st.draft ? "" : cid ?? st.conv?.id ?? lsGet("cd-conv") ?? "";
-    const s = await snapshot(q);
+    const scopeKey = st.scopeKey;
+    const q = st.draft ? "" : cid || st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "";
+    let s = await snapshot(q);
+    if (seq !== loadSeqRef.current) return;
     st.seq = s.seq;
     st.epoch = s.epoch;
-    const nextConv: Conv | null = st.draft ? null : s.conversation;
-    if (nextConv) lsSet("cd-conv", nextConv.id);
+    st.loaded = true;
+    const nextActive = idsOf(s);
+    let nextConv: Conv | null = st.draft ? null : s.conversation;
+    // On scoped views without an explicit cid, select the conversation belonging to this page/board (or start fresh).
+    if (!st.draft && !cid && scopeKey) {
+      const target = findForScope(s.conversations, scopeKey);
+      if (!target) {
+        nextConv = null;
+        st.draft = true;
+      } else if (nextConv?.id !== target.id) {
+        s = await snapshot(target.id);
+        if (seq !== loadSeqRef.current) return;
+        st.seq = s.seq;
+        st.epoch = s.epoch;
+        nextConv = s.conversation;
+      }
+    }
+    if (nextConv) {
+      lsSet("cd-conv", nextConv.id);
+      rememberScopeConv(nextConv.scope ?? scopeKey, nextConv.id);
+    }
     setConvs(s.conversations);
-    setActiveId(s.activeId);
-    setBusy(s.busy);
+    setActiveIds(nextActive);
     setConv(nextConv);
     if (nextConv) setSelectedProvider(nextConv.provider);
-    refreshNote(s.busy, s.activeId, nextConv, s.conversations, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
+    refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
 
   const openChat = (id: string) => {
@@ -353,9 +430,35 @@ export function ChatPane({
     stateRef.current.draft = true;
     setConv(null);
     setFresh({ model: null, effort: null });
-    refreshNote(stateRef.current.busy, stateRef.current.activeId, null);
+    refreshNote(stateRef.current.activeIds, null);
     boxRef.current?.focus();
   };
+
+  /** Switch to the conversation for the selected page (or the full board) whenever the scope changes. */
+  useEffect(() => {
+    const nextKey = chatScope?.key ?? null;
+    const prevKey = prevScopeRef.current;
+    prevScopeRef.current = nextKey;
+    if (prevKey === nextKey) return;
+    if (prevKey) draftsRef.current.set(prevKey, boxRef.current?.value ?? draftText);
+    const restored = nextKey ? draftsRef.current.get(nextKey) ?? "" : "";
+    if (boxRef.current) boxRef.current.value = restored;
+    setDraftText(restored);
+    setMenu(null);
+    setSlashOpen(false);
+    if (!stateRef.current.loaded || !nextKey) return;
+    const curConv = stateRef.current.conv;
+    // On initial scope hydration (null -> first scope), keep an already-loaded unscoped chat visible.
+    if (!prevKey && curConv && !curConv.scope) return;
+    const match = findForScope(stateRef.current.convs, nextKey);
+    if (match) {
+      if (curConv?.id !== match.id) void openChat(match.id);
+    } else {
+      stateRef.current.draft = true;
+      setConv(null);
+      refreshNote(stateRef.current.activeIds, null);
+    }
+  }, [chatScope?.key]);
 
   const loadCommands = async (pid: string) => {
     const hit = cmdCacheRef.current.get(pid);
@@ -406,10 +509,11 @@ export function ChatPane({
       checkStick();
       switch (ev.type) {
         case "turn.begin": {
-          setBusy(true);
-          setActiveId(ev.conversation.id);
+          setActiveIds((prev) => (prev.includes(ev.conversation.id) ? prev : [...prev, ev.conversation.id]));
+          if (ev.conversation.scope) rememberScopeConv(ev.conversation.scope, ev.conversation.id);
           if (curConv?.id !== ev.conversation.id) {
-            if (!(st.draft && st.posting)) break;
+            const sameScope = !ev.conversation.scope || !st.scopeKey || ev.conversation.scope === st.scopeKey;
+            if (!((st.draft || !curConv) && st.posting && sameScope)) break;
             st.draft = false;
             lsSet("cd-conv", ev.conversation.id);
           }
@@ -469,7 +573,7 @@ export function ChatPane({
           });
           break;
         case "list":
-          load().catch(() => {});
+          refreshList();
           break;
         case "settings":
           if (ev.conversationId) {
@@ -481,8 +585,7 @@ export function ChatPane({
           }
           break;
         case "turn.completed":
-          setBusy(false);
-          setActiveId(null);
+          setActiveIds((prev) => prev.filter((id) => id !== ev.cid));
           setConv((prev) => {
             if (!prev || ev.cid !== prev.id) return prev;
             return {
@@ -496,10 +599,7 @@ export function ChatPane({
             };
           });
           refreshList();
-          if (ev.cid !== st.conv?.id) {
-            refreshNote(false, null);
-            break;
-          }
+          if (ev.cid !== st.conv?.id) break;
           if (ev.status === "failed") showNote(ev.error || "The turn failed", true);
           else if (ev.status === "interrupted") showNote("Stopped. What the agent said so far is kept.");
           break;
@@ -536,8 +636,15 @@ export function ChatPane({
       setProviders(list);
       const nextProv = st.conv ? st.conv.provider : list.find((p) => p.state === "ready")?.id ?? list[0]?.id ?? "";
       setSelectedProvider(nextProv);
-      refreshNote(st.busy, st.activeId, st.conv, st.convs, nextProv, list);
+      refreshNote(st.activeIds, st.conv, nextProv, list);
       if (nextProv) loadCommands(nextProv);
+    };
+
+    const resync = () => {
+      if (document.hidden || !st.loaded) return;
+      void load().then(() => {
+        if (!st.es || st.es.readyState === EventSource.CLOSED) connect();
+      }).catch(() => {});
     };
 
     (async () => {
@@ -546,7 +653,12 @@ export function ChatPane({
       connect();
     })();
 
+    document.addEventListener("visibilitychange", resync);
+    window.addEventListener("online", resync);
+
     return () => {
+      document.removeEventListener("visibilitychange", resync);
+      window.removeEventListener("online", resync);
       st.es?.close();
       clearTimeout(st.armedTimer);
     };
@@ -622,17 +734,18 @@ export function ChatPane({
   const imageIds = attachments.flatMap((a) => (a.id ? [a.id] : []));
 
   /** Chats always run in Full access; old conversations saved as Normal are switched by the next turn. */
-  const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined) =>
+  const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined, scopeOverride?: string | null) =>
     post(
       "/send",
       conv
-        ? { text, provider: selectedProvider, conversationId: conv.id, fullAccess: true, context, images }
-        : { text, provider: selectedProvider, fullAccess: true, model: fresh.model, effort: fresh.effort, context, images }
+        ? { text, provider: conv.provider, conversationId: conv.id, fullAccess: true, context, images }
+        : { text, provider: selectedProvider, scope: scopeOverride ?? chatScope?.key, fullAccess: true, model: fresh.model, effort: fresh.effort, context, images }
     );
 
-  const afterPost = async (r: Response) => {
+  const afterPost = async (r: Response, scopeOverride?: string | null) => {
     const { conversationId } = await r.json().catch(() => ({}));
-    if (stateRef.current.draft && conversationId) {
+    if (conversationId) rememberScopeConv(scopeOverride ?? chatScope?.key ?? null, conversationId);
+    if (conversationId && (stateRef.current.draft || stateRef.current.conv?.id !== conversationId)) {
       stateRef.current.draft = false;
       await load(conversationId).catch(() => {});
     }
@@ -643,7 +756,7 @@ export function ChatPane({
     const text =
       raw.trim() ||
       (commentIds().length ? "Apply the attached comments." : imageIds.length ? (imageIds.length > 1 ? "See the attached images." : "See the attached image.") : "");
-    if (!text || busy || posting || !isReady) return;
+    if (!text || scopeBusy || posting || !isReady) return;
     if (uploading) return showNote("Wait for the images to finish uploading.");
     if (attachments.some((a) => a.error)) return showNote("Remove the images that failed to upload, or attach them again.", true);
     setPosting(true);
@@ -651,7 +764,8 @@ export function ChatPane({
     try {
       await refreshContext();
       const ctx: Record<string, unknown> = {};
-      if (pageCtx) ctx.page = { file: pageCtx.file };
+      if (chatScope?.page) ctx.page = { file: chatScope.page };
+      else if (pageCtx) ctx.page = { file: pageCtx.file };
       if (selection?.state === "ok") ctx.selection = { file: selection.file, cdId: selection.cdId, selector: selection.selector, tag: selection.tag };
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
@@ -659,6 +773,7 @@ export function ChatPane({
       if (r.ok) {
         if (boxRef.current) boxRef.current.value = "";
         setDraftText("");
+        if (chatScope?.key) draftsRef.current.delete(chatScope.key);
         attachments.forEach((a) => URL.revokeObjectURL(a.url));
         setAttachments([]);
         await afterPost(r);
@@ -674,15 +789,19 @@ export function ChatPane({
   };
 
   /** Apply from a comment box: that one saved comment becomes its own turn (the composer draft, images, selection and other comments stay put). */
-  const applyOne = async (id: string, given?: string) => {
+  const applyOne = async (id: string, given?: string, page?: string) => {
     const text = given ?? comments.find((x) => x.id === id)?.text;
     if (!isReady) return showNote("The comment was saved, but no agent is ready to apply it. Send it later from here.", true);
-    if (busy || posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
+    if (scopeBusy || posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
     setPosting(true);
     stateRef.current.posting = true;
+    const ctx: Record<string, unknown> = { comments: [id] };
+    const pageFile = page?.split("#")[0] || chatScope?.page || pageCtx?.file;
+    if (pageFile) ctx.page = { file: pageFile };
+    const targetScope = !conv && pageFile ? "page:" + pageFile : undefined;
     try {
-      const r = await postTurn(text ? `Apply this comment: ${text}` : "Apply this comment.", { comments: [id] }, undefined);
-      if (r.ok) await afterPost(r);
+      const r = await postTurn(text ? `Apply this comment: ${text}` : "Apply this comment.", ctx, undefined, targetScope);
+      if (r.ok) await afterPost(r, targetScope);
       else showNote((await r.json().catch(() => ({}))).error || "The comment was saved but could not be sent", true);
     } catch {
       showNote("The comment was saved but cdesign could not be reached", true);
@@ -690,15 +809,48 @@ export function ChatPane({
     setPosting(false);
     stateRef.current.posting = false;
   };
+  const sendPrompt = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (!isReady) return showNote("No agent is ready to implement the review. Copy the prompt instead.", true);
+    if (scopeBusy || posting) return showNote("The agent is busy; wait for this turn to finish.");
+    setPosting(true);
+    stateRef.current.posting = true;
+    try {
+      const r = await postTurn(clean, undefined, undefined);
+      if (r.ok) await afterPost(r);
+      else showNote((await r.json().catch(() => ({}))).error || "Could not send prompt", true);
+    } catch {
+      showNote("Could not reach cdesign", true);
+    }
+    setPosting(false);
+    stateRef.current.posting = false;
+  };
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
   const applyRef = useRef(applyOne);
   applyRef.current = applyOne;
   useEffect(() => {
-    const on = (e: Event) => {
-      const { id, text } = (e as CustomEvent<{ id?: unknown; text?: unknown }>).detail ?? {};
-      if (typeof id === "string") void applyRef.current(id, typeof text === "string" ? text.slice(0, 2000) : undefined);
+    const onApply = (e: Event) => {
+      const { id, text, page } = (e as CustomEvent<{ id?: unknown; text?: unknown; page?: unknown }>).detail ?? {};
+      if (typeof id === "string") {
+        void applyRef.current(
+          id,
+          typeof text === "string" ? text.slice(0, 2000) : undefined,
+          typeof page === "string" ? page : undefined
+        );
+      }
     };
-    addEventListener("cd-apply-comment", on);
-    return () => removeEventListener("cd-apply-comment", on);
+    const onPrompt = (e: Event) => {
+      const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
+      if (typeof text === "string") void sendPromptRef.current(text);
+    };
+    addEventListener("cd-apply-comment", onApply);
+    addEventListener("cd-send-prompt", onPrompt);
+    return () => {
+      removeEventListener("cd-apply-comment", onApply);
+      removeEventListener("cd-send-prompt", onPrompt);
+    };
   }, []);
 
   const stop = () =>
@@ -733,7 +885,7 @@ export function ChatPane({
   };
 
   const armDelete = async (c: ConvSummary) => {
-    if (c.id === activeId && busy) return;
+    if (activeIds.includes(c.id)) return;
     if (armed !== c.id) {
       setArmed(c.id);
       clearTimeout(stateRef.current.armedTimer);
@@ -750,6 +902,10 @@ export function ChatPane({
       stateRef.current.draft = false;
       setConv(null);
       lsSet("cd-conv", "");
+      if (chatScope?.key) {
+        scopeConvRef.current.delete(chatScope.key);
+        lsSet("cd-conv:" + chatScope.key, "");
+      }
       await load().catch(() => {});
     } else {
       await refreshList();
@@ -758,19 +914,27 @@ export function ChatPane({
 
   const savedConv = convs.find((c) => c.id === conv?.id);
   const titleLabel =
-    (savedConv && savedConv.id === activeId && busy ? "● " : "") + (savedConv?.title ?? conv?.title ?? "New chat");
+    (savedConv && activeIds.includes(savedConv.id) ? "● " : "") +
+    (savedConv?.title ?? conv?.title ?? (chatScope ? chatScope.label : "New chat"));
 
   const pickNameText = curSettings.model
     ? caps.models.find((m) => m.id === curSettings.model)?.label ?? curSettings.model
     : `${providerObj?.label ?? "Agent"} ${caps.defaultLabel}`;
   const pickEffortText = curSettings.effort ? cap(curSettings.effort) : "";
-  const pickDisabled = busy || posting;
+  const pickDisabled = scopeBusy || posting;
 
   const visibleItems = (conv?.items ?? []).filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "notice");
+  const lastUserItem = [...visibleItems].reverse().find((it) => it.kind === "user");
+  const lastReplyItem = [...visibleItems].reverse().find((it) => it.kind === "message");
+  const miniTitle = (lastUserItem?.text ? plainSnippet(lastUserItem.text) : "") || savedConv?.title || conv?.title || "";
+  const miniPreview = lastReplyItem?.text ? plainSnippet(lastReplyItem.text) : "";
+  const hasMiniPreview = Boolean(miniTitle || miniPreview);
+  const miniStack = convs.length >= 3 || visibleItems.length >= 4 ? 2 : convs.length >= 2 || visibleItems.length >= 2 ? 1 : 0;
 
   return (
     <div
       id="chat"
+      className={minimized ? "cc-minimized" : undefined}
       ref={rootRef}
       onKeyDown={(e) => {
         if (e.key === "Escape" && menu) {
@@ -826,12 +990,28 @@ export function ChatPane({
         >
           <Icon name="terminal" />
         </button>
+        {!minimized && onMinimize && (
+          <button
+            type="button"
+            className="cc-icon review-launch"
+            aria-controls="lside"
+            aria-expanded={true}
+            aria-label="Minimize chat"
+            title="Minimize chat"
+            onClick={() => {
+              setMenu(null);
+              onMinimize();
+            }}
+          >
+            <Icon name="minus" />
+          </button>
+        )}
         <div className="cc-menu" hidden={menu !== "convs"} role="menu" aria-label="Chats">
           {!convs.length ? (
             <div className="cc-hint">No saved chats yet</div>
           ) : (
             convs.map((c) => {
-              const running = c.id === activeId && busy;
+              const running = activeIds.includes(c.id);
               return (
                 <div key={c.id} className={`cc-row${c.id === conv?.id ? " on" : ""}`} data-id={c.id}>
                   <button
@@ -890,7 +1070,7 @@ export function ChatPane({
             </div>
           ) : (
             visibleItems.map((it) => {
-              const live = it.kind === "message" && busy && conv.items.at(-1)?.id === it.id;
+              const live = it.kind === "message" && mine && conv.items.at(-1)?.id === it.id;
               return (
                 <div
                   key={it.id}
@@ -930,8 +1110,41 @@ export function ChatPane({
         </button>
       </div>
 
+      {minimized && hasMiniPreview && (
+        <div className={`cc-mini-stack depth-${miniStack}`}>
+          <button
+            type="button"
+            className="cc-mini-preview review-launch"
+            aria-controls="lside"
+            aria-expanded={false}
+            title="Open chat"
+            onClick={() => onExpand?.()}
+          >
+            <span className="cc-mini-head">
+              <span className="cc-mini-title">{miniTitle || "Chat"}</span>
+              <span className={`cc-mini-meta${anyBusy ? " live" : ""}`}>
+                {anyBusy
+                  ? activeIds.length > 1
+                    ? `${activeIds.length} working`
+                    : "working"
+                  : picksCount > 0
+                    ? `${picksCount} selected`
+                    : "now"}
+              </span>
+            </span>
+            {miniPreview && <span className="cc-mini-sub">{miniPreview}</span>}
+          </button>
+        </div>
+      )}
+
       <div
         className={`cc-form${dropping ? " dropping" : ""}`}
+        onClick={(e) => {
+          if (minimized && !(e.target as Element).closest("button")) {
+            onExpand?.();
+            setTimeout(() => boxRef.current?.focus(), 0);
+          }
+        }}
         onDragOver={(e) => {
           if (![...e.dataTransfer.items].some((i) => i.kind === "file")) return;
           e.preventDefault();
@@ -981,16 +1194,38 @@ export function ChatPane({
             ))}
           </div>
         )}
+        {minimized && !hasMiniPreview && (
+          <button
+            type="button"
+            className="cc-mini-hit review-launch"
+            aria-controls="lside"
+            aria-expanded={false}
+            aria-label="Open chat"
+            onClick={() => {
+              onExpand?.();
+              setTimeout(() => boxRef.current?.focus(), 0);
+            }}
+          />
+        )}
         <textarea
           ref={boxRef}
           rows={1}
-          placeholder="Ask for a change… (/ for commands)"
+          placeholder={
+            chatScope?.page
+              ? `Ask about ${chatScope.label}…`
+              : corner
+                ? "Ask for anything on this board…"
+                : "Ask for a change… (/ for commands)"
+          }
           aria-label="Message"
           title="Enter to send, Shift+Enter for a new line"
           aria-controls="cc-slash"
           aria-autocomplete="list"
           aria-expanded={slashRows.length > 0}
           aria-activedescendant={slashRows.length ? "cc-cmd-" + safeSlashAt : undefined}
+          onFocus={() => {
+            if (minimized) onExpand?.();
+          }}
           onInput={(e) => {
             const v = e.currentTarget.value;
             setDraftText(v);
@@ -1074,6 +1309,7 @@ export function ChatPane({
           >
             <span className="cc-pick-name">{pickNameText}</span>
             <span className="cc-pick-effort">{pickEffortText}</span>
+            <Icon name="chevron" size={12} />
           </button>
           <button type="button" className="cc-send stop" aria-label="Stop" title="Stop" hidden={!mine} onClick={stop}>
             <Icon name="stop" />
@@ -1083,7 +1319,7 @@ export function ChatPane({
             className="go cc-send"
             aria-label="Send"
             title="Send (Enter)"
-            disabled={busy || posting || !isReady || uploading || !(draftText.trim() || addedComments.length || imageIds.length)}
+            disabled={scopeBusy || posting || !isReady || uploading || !(draftText.trim() || addedComments.length || imageIds.length)}
             onClick={send}
           >
             <Icon name="up" />

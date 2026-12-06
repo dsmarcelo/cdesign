@@ -284,7 +284,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   process.on("SIGTERM", () => shutdown());
   process.on("SIGINT", () => shutdown());
 
-  setInterval(() => { for (const p of projects.values()) push(p, "ping"); }, 5000); // keep SSE connections alive
+  setInterval(() => {
+    for (const p of projects.values()) push(p, "ping");
+    for (const c of chats.values()) c.ping();
+  }, 5000); // keep SSE connections alive (including chat over tunnels)
   setInterval(() => {
     for (const p of projects.values()) presence(p);
     if (tunnel && !alivePid(tunnel.pid)) stopTunnel();
@@ -302,6 +305,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const url = new URL(req.url);
     const p = decodeURIComponent(url.pathname);
     const hostHeader = req.headers.get("host") ?? "";
+    const forwardedHost = (req.headers.get("x-forwarded-host") ?? "").split(",")[0]?.trim() ?? "";
+    const sameOrigin = (origin: string) => {
+      if (!origin || origin === "null") return false;
+      try {
+        const h = new URL(origin).host;
+        return h === hostHeader || (Boolean(forwardedHost) && h === forwardedHost);
+      } catch { return false; }
+    };
     const host = hostHeader.replace(/:\d+$/, "").toLowerCase();
     let project: Project | null = via ?? null;
     if (via) { /* host was checked by the tunnel */ }
@@ -313,11 +324,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (req.method !== "GET") {
       const origin = req.headers.get("origin");
-      if (origin) {
-        try {
-          if (new URL(origin).host !== hostHeader) return new Response("forbidden", { status: 403 });
-        } catch { return new Response("forbidden", { status: 403 }); }
-      }
+      if (origin && !sameOrigin(origin)) return new Response("forbidden", { status: 403 });
     }
 
     const token = req.headers.get(REVIEW_CAPTURE_HEADER);
@@ -465,7 +472,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const current = () => [...project!.tabs.values()].filter((t) => t.file).sort((a, b) => b.at - a.at)[0] ?? null;
 
     if (p === "/__cd/design-review" || p.startsWith("/__cd/design-review/")) {
-      if (via || remote) return json({ error: "Design review is available only in the local viewer" }, 403);
+      const origin = req.headers.get("origin");
+      if (origin && !sameOrigin(origin)) return new Response("forbidden", { status: 403 });
       const review = reviewOf(project);
       const route = /^\/__cd\/design-review(?:\/([a-z0-9-]+)(?:\/([a-z-]+))?)?$/.exec(p);
       if (!route) return json({ error: "Not found" }, 404);
@@ -499,9 +507,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/chat" || p.startsWith("/__cd/chat/")) {
-      if (via || remote) return json({ error: "Chat is available only in the local viewer" }, 403);
+      // Deliberately reachable through the tunnel (phone use): the tunnel has no login, so whoever has the link can drive the agent.
       const origin = req.headers.get("origin");
-      if (origin && (origin === "null" || new URL(origin).host !== hostHeader)) return new Response("forbidden", { status: 403 });
+      if (origin && !sameOrigin(origin)) return new Response("forbidden", { status: 403 });
       const chat = chatOf(project);
       try {
         if (p === "/__cd/chat" && req.method === "GET") return json(chat.snapshot(url.searchParams.get("c")), 200);
@@ -530,7 +538,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           return new Response(new ReadableStream({
             start(c) { ctrl = c; c.enqueue(enc.encode(": hi\n\n")); chat.subscribe(c, after, url.searchParams.get("epoch")); },
             cancel() { chat.unsubscribe(ctrl); },
-          }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+          }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
         }
         if ((p === "/__cd/chat/send" || p === "/__cd/chat/stop" || p === "/__cd/chat/approve" || p === "/__cd/chat/settings" || p === "/__cd/chat/rename" || p === "/__cd/chat/delete") && req.method === "POST") {
           if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");

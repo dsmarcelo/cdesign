@@ -74,7 +74,7 @@ select{background:var(--panel);color:inherit;border:1px solid var(--line);border
 body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-dialog){display:none}
 #pick h2{margin:0 0 8px;font-size:16px} #pick .f{border:1px solid var(--line);color:#fafafa} #pick small{color:var(--mut)}
 .tunnel-status{min-width:0;color:var(--mut);font-size:12px;overflow-wrap:anywhere} .tunnel-status a{color:inherit}
-#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#fafafa;color:#111;padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;background:#fafafa;color:#111;padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw}
 #toast.on{opacity:1}
 .update-app[hidden],.install-app[hidden]{display:none}
 .update-app,.install-app{flex:none;white-space:nowrap}
@@ -86,12 +86,22 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 #pl{display:none!important}
 @media (max-width:700px){
   body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-  .viewer-bar{grid-column:1;grid-row:1;min-height:44px;position:relative;z-index:25}
+  /* Two rows on phones: project + actions, then the flow tabs at full width so their names stay readable. */
+  :root{--bar-h:86px}
+  .viewer-bar{grid-column:1;grid-row:1;position:relative;z-index:25;flex-wrap:wrap;height:auto!important;padding:0 4px!important;gap:0 2px}
+  .viewer-bar .bar-proj{flex:1 1 0;min-width:0;height:44px}
+  .viewer-bar .bar-right{margin-left:auto}
+  .viewer-bar .bar-proj #proj{width:auto;min-width:0;max-width:100%;height:44px}
+  .viewer-bar .tabs{order:1;flex:1 0 100%;height:40px;padding:4px 0 0;border-top:1px solid var(--line)}
+  .viewer-bar .tab{flex:0 0 auto;min-width:0;max-width:62vw;font-size:14px;padding-left:14px}
+  .viewer-bar .tabs .tab .x{opacity:1;width:32px;height:32px}
+  .viewer-bar .tabs .tab-add{width:40px;height:36px;margin:0}
   #tl,.bar-right>:not(#agent,#project-tools-toggle,#theme){display:none!important}
-  .viewer-bar .bar-right>button,#pl{min-width:40px;min-height:40px}
+  .viewer-bar .bar-right>button,.viewer-bar #pl,.viewer-bar #files-toggle{width:44px;height:44px;min-width:44px}
+  .viewer-bar #agent{width:32px}
   #pl{display:inline-flex!important}
-  #mob-backdrop{position:fixed;inset:0;top:calc(45px + env(safe-area-inset-top));z-index:15;background:#0008}
-  aside.l{position:fixed;top:calc(45px + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);left:env(safe-area-inset-left);z-index:20;width:min(340px,88vw)}
+  #mob-backdrop{position:fixed;inset:0;top:calc(var(--bar-h) + env(safe-area-inset-top));z-index:15;background:#0008}
+  aside#lside{position:fixed;top:calc(var(--bar-h) + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);left:env(safe-area-inset-left);z-index:20;width:min(360px,92vw)}
   main{grid-area:2/1;padding:0}
   iframe{border:0;border-radius:0}
   summary{font-size:15px;padding:12px 10px;gap:8px} .f{font-size:15px;padding:12px 10px;line-height:1.3} .kids{margin-left:12px;padding-left:8px}
@@ -125,3 +135,8 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 #share-list{list-style:none;margin:0;padding:0;display:grid;gap:8px;max-height:260px;overflow:auto} #share-list li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px;border:1px solid var(--line);border-radius:8px}
 #share-list .info{flex:1 1 180px;min-width:0;display:grid;gap:2px;font-size:13px} #share-list .info b,#share-list .info small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #share-list .info small{color:var(--mut)}
 #share-list .del.sure{background:var(--bad);border-color:var(--bad);color:#fff} #share-box footer{display:flex;justify-content:flex-end} #share-instructions{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+
+/* iOS zooms the page when a focused field is under 16px; keep every field at 16px on touch screens. */
+@media (pointer:coarse){input:not([type=checkbox],[type=radio],[type=range]),textarea,select{font-size:16px!important}}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button,a,[role=tab]{-webkit-tap-highlight-color:transparent}

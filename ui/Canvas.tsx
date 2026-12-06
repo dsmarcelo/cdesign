@@ -11,8 +11,10 @@ import {
   type BoardElement,
   type Flow,
   type FlowFrame,
+  type StackItem,
   type ViewerMode,
 } from "./lib";
+import { StackViewer } from "./StackViewer";
 
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -53,7 +55,8 @@ export const frameTitle = (f: FlowFrame) => {
 };
 
 /** Takes and duplicates live in their own variant folder; removing one deletes that folder. */
-const isTake = (f: FlowFrame) => f.page.startsWith("design/prototype/variants/");
+const isTake = (f: FlowFrame) =>
+  [f.page, ...(f.stack ?? []).map((s) => s.page)].some((p) => p.startsWith("design/prototype/variants/"));
 const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || "frame";
 const uniqueId = (frames: FlowFrame[], base: string) => {
   let id = slug(base), n = 2;
@@ -64,7 +67,8 @@ const nextSlot = (frames: FlowFrame[]) =>
   frames.length ? { x: Math.max(...frames.map((f) => f.x + f.w)) + GAP, y: Math.min(...frames.map((f) => f.y)) } : { x: 0, y: 0 };
 
 /** Asks the chat to apply one saved comment now (ChatPane sends it as its own turn; App opens the panel). */
-export const applyComment = (id: string, text: string) => dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id, text } }));
+export const applyComment = (id: string, text: string, page?: string) =>
+  dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id, text, page } }));
 
 /** Mirrors overlay.js .__cd-pop: anchored under the picked element, `file:id · selector`, a one-to-three-line input, Cancel / Add (queue) / Apply (send to chat now). */
 function BoardComment({ element, style, onClose }: { element: BoardElement; style: React.CSSProperties; onClose: () => void }) {
@@ -94,7 +98,7 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
       });
       if (!response.ok) throw new Error();
       const saved = await response.json().catch(() => null);
-      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text);
+      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text, element.page);
       if (input.current?.isConnected) onClose();
     } catch {
       setError("Could not save the comment. Try again.");
@@ -185,6 +189,8 @@ export function Canvas({
   onPicks,
   reviewFocus,
   reviewActive,
+  runningPages,
+  onEmptyClick,
 }: {
   visible: boolean;
   flow: Flow | null;
@@ -203,6 +209,8 @@ export function Canvas({
   onPicks: (picks: ReviewPick[]) => void;
   reviewFocus: ReviewFocus | null;
   reviewActive: boolean;
+  runningPages?: Set<string>;
+  onEmptyClick?: () => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -230,6 +238,7 @@ export function Canvas({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<(BoardElement & { box: Box | null }) | null>(null);
   const [adding, setAdding] = useState(false);
+  const [openStackId, setOpenStackId] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
@@ -306,15 +315,32 @@ export function Canvas({
   const fitRect = (x: number, y: number, w: number, h: number, maxZoom: number, persist = true, review = false) => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const panel = review ? document.querySelector(".review-corner")?.getBoundingClientRect() : undefined;
-    const narrow = viewport.clientWidth <= 700;
-    const vw = viewport.clientWidth - (panel && !narrow ? panel.width + 16 : 0);
-    const vh = viewport.clientHeight - (panel && narrow ? panel.height : 0);
-    // Room above for the floating mode switch and frame labels, and below for the floating toolbar.
-    const top = 64, bottom = 84;
-    const z = Math.max(0.02, Math.min(maxZoom, (vw - 64) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+    const vr = viewport.getBoundingClientRect();
+    const cornerEl = document.querySelector(".review-corner");
+    const cornerRect = cornerEl && cornerEl.getClientRects().length ? cornerEl.getBoundingClientRect() : undefined;
+    const panel = review ? cornerRect : undefined;
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight - (panel ? panel.height + 24 : 0);
+    // Room above for the floating mode switch, left for the vertical toolbar, and below for the bottom-center review dock or bottom-right chat card.
+    const left = 58, right = review ? 32 : 6;
+    const top = 64;
+    let bottom = review ? 24 : 112;
+    let z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+    let px = left + (vw - left - right - w * z) / 2 - x * z;
+    let py = top + (vh - top - bottom - h * z) / 2 - y * z;
+    // If the fitted frame's bottom-right resize handle would sit behind a minimized corner chat card, lift it clear of the card.
+    if (!review && cornerEl?.classList.contains("minimized") && cornerRect && cornerRect.height > 0 && cornerRect.width > 0) {
+      const seX = vr.left + px + (x + w) * z;
+      const seY = vr.top + py + (y + h) * z;
+      if (seX + 12 >= cornerRect.left && seY + 12 >= cornerRect.top) {
+        bottom = Math.max(bottom, Math.ceil(vr.bottom - cornerRect.top) + 28);
+        z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+        px = left + (vw - left - right - w * z) / 2 - x * z;
+        py = top + (vh - top - bottom - h * z) / 2 - y * z;
+      }
+    }
     applyZoom(z);
-    panTo((vw - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);
+    panTo(px, py, persist);
   };
 
   const fit = (only?: FlowFrame[], persist = true) => {
@@ -452,7 +478,7 @@ export function Canvas({
     setMenu(false);
     setMore(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.board-comment");
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -623,15 +649,72 @@ export function Canvas({
     requestAnimationFrame(() => fit());
   };
 
-  const addFrame = (page: string) => {
+  const addFrame = (page: string, title?: string, size?: { w: number; h: number }) => {
     const list = framesRef.current;
     const last = list.at(-1);
-    const f: FlowFrame = { id: uniqueId(list, page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, "")), page, ...nextSlot(list), w: last?.w ?? DEFAULT_SIZE[0], h: last?.h ?? DEFAULT_SIZE[1] };
+    const f: FlowFrame = {
+      id: uniqueId(list, (title || page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, ""))),
+      page,
+      ...(title ? { title } : {}),
+      ...nextSlot(list),
+      w: size?.w ?? last?.w ?? DEFAULT_SIZE[0],
+      h: size?.h ?? last?.h ?? DEFAULT_SIZE[1],
+    };
     const next = [...list, f];
     setFrames(next);
     save(next, list);
     setAdding(false);
-    requestAnimationFrame(() => focusFrame(f.id));
+    return f;
+  };
+
+  const selectedFrameIds = useMemo(() => [...new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId))], [picks]);
+
+  const stackSelected = () => {
+    const list = framesRef.current;
+    const chosen = list.filter((f) => selectedFrameIds.includes(f.id));
+    if (chosen.length < 2) return;
+    const first = chosen[0];
+    const stack: StackItem[] = chosen.flatMap((f) =>
+      f.stack && f.stack.length > 1
+        ? f.stack
+        : [{ page: f.page, title: frameTitle(f) }]
+    );
+    const merged: FlowFrame = {
+      id: first.id,
+      page: stack[0].page,
+      title: frameTitle(first),
+      x: first.x,
+      y: first.y,
+      w: first.w,
+      h: first.h,
+      stack,
+      ...(first.originalPage ? { originalPage: first.originalPage } : {}),
+    };
+    const drop = new Set(chosen.slice(1).map((f) => f.id));
+    const next = list.filter((f) => !drop.has(f.id)).map((f) => (f.id === first.id ? merged : f));
+    setFrames(next);
+    save(next, list);
+    onPicks([{ frameId: merged.id, label: frameTitle(merged) }]);
+    onToast?.(`Stacked ${stack.length} pages.`);
+  };
+
+  const unstackFrame = (id: string) => {
+    const list = framesRef.current;
+    const target = list.find((f) => f.id === id);
+    if (!target?.stack || target.stack.length < 2) return;
+    const others = list.filter((f) => f.id !== id);
+    const expanded: FlowFrame[] = [];
+    for (let i = 0; i < target.stack.length; i++) {
+      const item = target.stack[i];
+      const slot = i === 0 ? { x: target.x, y: target.y } : nextSlot([...others, ...expanded]);
+      const nextId = i === 0 ? target.id : uniqueId([...others, ...expanded], item.title || item.page.split("/").pop()!.replace(/\.(tsx|html)$/, ""));
+      expanded.push({ id: nextId, page: item.page, ...(item.title ? { title: item.title } : {}), x: slot.x, y: slot.y, w: target.w, h: target.h });
+    }
+    const next = [...others, ...expanded];
+    setFrames(next);
+    save(next, list);
+    onPicks(expanded.map((f) => ({ frameId: f.id, label: frameTitle(f) })));
+    onToast?.(`Unstacked ${expanded.length} pages.`);
   };
 
   const removeFrame = (id: string) => {
@@ -664,6 +747,8 @@ export function Canvas({
     const iframe = viewportRef.current?.querySelector<HTMLIFrameElement>(`[data-frame="${CSS.escape(id)}"] iframe`);
     try { iframe?.contentWindow?.location.reload(); } catch {}
   };
+
+  useEffect(() => { setOpenStackId(null); }, [flowId, visible]);
 
   const chooseTool = useCallback((tool: "select" | "comment") => {
     setHand(false);
@@ -705,7 +790,7 @@ export function Canvas({
     };
     const keyDown = (e: KeyboardEvent) => {
       const target = e.target;
-      if (e.defaultPrevented || (reviewActive && ["enter", "d", "o"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
+      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
@@ -730,7 +815,10 @@ export function Canvas({
       else if (!modified && (key === "delete" || key === "backspace") && selected) removeFrame(selected);
       else if (!modified && key === "enter" && (selected || picked)) {
         const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
-        if (f) onOpen(f.page);
+        if (f) {
+          if (f.stack && f.stack.length > 1) setOpenStackId(f.id);
+          else onOpen(f.page);
+        }
       } else if (!modified && e.shiftKey && (e.code === "Digit1" || key === "!")) fit();
       else if (!modified && e.shiftKey && (e.code === "Digit2" || key === "@")) { const id = selected ?? picked?.frame; if (id) focusFrame(id); }
       else if ((modified && key === "0") || (!modified && !e.shiftKey && key === "0")) setZoomAt(1);
@@ -776,9 +864,15 @@ export function Canvas({
     if (!card) {
       setSelected(null);
       clearPick();
+      onEmptyClick?.();
       return;
     }
     if (target.closest(".frame-label,.rz")) return;
+    const frameObj = framesRef.current.find((f) => f.id === card.dataset.frame);
+    if (frameObj?.stack && frameObj.stack.length > 1 && mode !== "comment" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      setOpenStackId(frameObj.id);
+      return;
+    }
     if (interact || (mode === "comment" && comment)) return;
     // A click inside a frame picks the element under it; the frame itself is selected from its label.
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
@@ -920,14 +1014,16 @@ export function Canvas({
               <div className="cv-canvas" ref={canvasRef}>
                 {frames.map((f) => {
                   const sel = picks.some((p) => p.frameId === f.id && !p.elementId);
+                  const stacked = !!(f.stack && f.stack.length > 1);
                   return (
                     <div
                       key={f.id}
                       data-frame={f.id}
                       data-screen={f.page}
-                      className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
+                      className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${stacked ? " stacked" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
                       style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
                     >
+                      {stacked && <><i className="frame-deck d2" aria-hidden="true" /><i className="frame-deck d1" aria-hidden="true" /></>}
                       <div
                         className="frame-label"
                         onPointerDown={startMove(f.id, false)}
@@ -949,12 +1045,27 @@ export function Canvas({
                             }}
                           />
                         ) : (
-                          <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
-                            onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
-                          >{frameTitle(f)}</span>
+                          <>
+                            {(runningPages?.has(splitState(f.page)[0]) || f.stack?.some((s) => runningPages?.has(splitState(s.page)[0]))) && (
+                              <span className="frame-live" title="Agent is working on this page" aria-label="Agent working" />
+                            )}
+                            {stacked && (
+                              <span className="frame-stack-badge" title={`${f.stack!.length} designs in stack`}>
+                                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M8 2.2 14 5.5 8 8.8 2 5.5 8 2.2Z" />
+                                  <path d="M2 8.5 8 11.8 14 8.5" />
+                                  <path d="M2 11.2 8 14.5 14 11.2" />
+                                </svg>
+                                <span>{f.stack!.length}</span>
+                              </span>
+                            )}
+                            <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
+                              onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
+                            >{frameTitle(f)}</span>
+                          </>
                         )}
                         <span className="frame-acts">
-                          <button type="button" title="Open full page (Enter)" aria-label={`Open ${frameTitle(f)}`} onClick={() => onOpen(f.page)}>
+                          <button type="button" title={stacked ? "Open stack viewer" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked ? setOpenStackId(f.id) : onOpen(f.page)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
                           <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
@@ -1041,10 +1152,38 @@ export function Canvas({
                 Preview
               </button>
             </div>
+            {selectedFrameIds.length >= 2 && (
+              <button type="button" className="cv-stack-btn" title="Join selected frames into one stack" onClick={stackSelected}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 2.2 14 5.5 8 8.8 2 5.5 8 2.2Z" />
+                  <path d="M2 8.5 8 11.8 14 8.5" />
+                  <path d="M2 11.2 8 14.5 14 11.2" />
+                </svg>
+                <span>Stack {selectedFrameIds.length} pages</span>
+              </button>
+            )}
           </div>
 
           {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
-          {adding && flow && <AddPage files={files} onAdd={addFrame} onClose={() => setAdding(false)} />}
+          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={() => setAdding(false)} />}
+          {openStackId && (() => {
+            const sf = frames.find((f) => f.id === openStackId);
+            return sf ? (
+              <StackViewer
+                frame={sf}
+                onClose={() => setOpenStackId(null)}
+                onFrameLoad={onFrameLoad}
+                onAddToBoard={(item) => {
+                  const created = addFrame(item.page, item.title, { w: sf.w, h: sf.h });
+                  onToast?.(`Added "${frameTitle(created)}" to the board.`);
+                }}
+                onUnstack={sf.stack && sf.stack.length > 1 ? () => {
+                  unstackFrame(sf.id);
+                  setOpenStackId(null);
+                } : undefined}
+              />
+            ) : null;
+          })()}
 
           {flow && frames.length > 0 && (
             <div className="cv-toolbar" role="toolbar" aria-label="Canvas tools">

@@ -28,6 +28,8 @@
   .__cd-pop button.x{margin-right:auto;background:none;color:#a3a3a3}
   .__cd-pop button.x:hover{background:#262626}
   .__cd-pop button.apply{background:#fafafa;color:#000}
+  .__cd-pop{max-width:calc(100vw - 16px)}
+  @media (pointer:coarse){.__cd-pop textarea,.__cd-insp :is(input,select,textarea){font-size:16px!important}.__cd-pop button{min-height:36px;padding:0 14px}}
   .__cd-insp{all:initial;box-sizing:border-box;position:fixed;z-index:2147483647;width:320px;max-height:min(560px,calc(100vh - 16px));overflow:auto;background:#000;color:#fafafa;
     border-radius:12px;border:1px solid #262626;font:12px/1.4 system-ui,sans-serif;box-shadow:0 8px 30px #0008;color-scheme:dark}
   .__cd-insp *{box-sizing:border-box;font:inherit;color:inherit;letter-spacing:normal;text-transform:none}
