@@ -185,6 +185,8 @@ export function Canvas({
   onPicks,
   reviewFocus,
   reviewActive,
+  runningPages,
+  onEmptyClick,
 }: {
   visible: boolean;
   flow: Flow | null;
@@ -203,6 +205,8 @@ export function Canvas({
   onPicks: (picks: ReviewPick[]) => void;
   reviewFocus: ReviewFocus | null;
   reviewActive: boolean;
+  runningPages?: Set<string>;
+  onEmptyClick?: () => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -310,11 +314,12 @@ export function Canvas({
     const narrow = viewport.clientWidth <= 700;
     const vw = viewport.clientWidth - (panel && !narrow ? panel.width + 16 : 0);
     const vh = viewport.clientHeight - (panel && narrow ? panel.height : 0);
-    // Room above for the floating mode switch and frame labels, and below for the floating toolbar.
-    const top = 64, bottom = 84;
-    const z = Math.max(0.02, Math.min(maxZoom, (vw - 64) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+    // Room above for the floating mode switch, left for the vertical toolbar, and below for the bottom-right chat card.
+    const left = review ? 32 : 58, right = review ? 32 : 6;
+    const top = 64, bottom = review ? 84 : 112;
+    const z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
     applyZoom(z);
-    panTo((vw - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);
+    panTo(left + (vw - left - right - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);
   };
 
   const fit = (only?: FlowFrame[], persist = true) => {
@@ -452,7 +457,8 @@ export function Canvas({
     setMenu(false);
     setMore(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.board-comment");
+    if (onEmpty && e.button === 0) onEmptyClick?.();
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -776,6 +782,7 @@ export function Canvas({
     if (!card) {
       setSelected(null);
       clearPick();
+      onEmptyClick?.();
       return;
     }
     if (target.closest(".frame-label,.rz")) return;
@@ -949,9 +956,14 @@ export function Canvas({
                             }}
                           />
                         ) : (
-                          <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
-                            onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
-                          >{frameTitle(f)}</span>
+                          <>
+                            {runningPages?.has(splitState(f.page)[0]) && (
+                              <span className="frame-live" title="Agent is working on this page" aria-label="Agent working" />
+                            )}
+                            <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
+                              onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
+                            >{frameTitle(f)}</span>
+                          </>
                         )}
                         <span className="frame-acts">
                           <button type="button" title="Open full page (Enter)" aria-label={`Open ${frameTitle(f)}`} onClick={() => onOpen(f.page)}>

@@ -48,11 +48,12 @@ type ReviewProps = {
   getIntent?: () => string;
   /** The chat's suggestion slot: without a review open, the review actions render there as pills after the last message. */
   suggestSlot?: HTMLElement | null;
+  onMinimize?: () => void;
 };
 
 const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.(html|tsx)/, "") || f.id;
 
-export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot }: ReviewProps) {
+export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => ssGet(storage) || "");
@@ -296,6 +297,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     <div className="review-scope"><span title={label}>{label}</span>
       {picks.length > 0 && <button type="button" onClick={clearPicks}>Clear selection</button>}
       {session && <button type="button" disabled={running} onClick={() => { setSession(null); setId(""); ssSet(storage, ""); setError(""); }}>Close review</button>}
+      {onMinimize && <button type="button" className="review-launch" aria-controls="lside" aria-expanded={true} aria-label="Minimize panel" title="Minimize panel" onClick={onMinimize}>−</button>}
     </div>
     {match && <div className="review-detail" aria-label="Compatible call sites">
       <h2>{match.correction}</h2>

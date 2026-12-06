@@ -9,7 +9,7 @@ import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
 export type { Conversation };
 
-/** Per-project chat state: saved conversations (./chat-store) plus the one running turn. Events never touch the preview broadcast (`push` in server.ts). */
+/** Per-project chat state: saved conversations (./chat-store) plus concurrent per-scope running turns. Events never touch the preview broadcast (`push` in server.ts). */
 export const MAX_PROMPT = 20000;
 export const MAX_BODY = 100 * 1024;
 const MAX_ITEMS = 500, MAX_TEXT = 200_000, MAX_OUTPUT = 50_000, MAX_LOG = 2000;
@@ -20,13 +20,17 @@ export class ChatError extends Error {
 }
 
 export type ChatEvent =
-  | { type: "turn.begin"; conversation: { id: string; title: string; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
+  | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
   | ProviderEvent
   | { type: "reset" }
   | { type: "list" } // conversations were created, renamed or deleted: refetch the list
   | { type: "settings"; fullAccess: boolean; conversationId?: string; model?: string | null; effort?: string | null };
-/** `cid` is the conversation an event belongs to (only one turn runs per project, so it is the active one). */
+/** `cid` is the conversation an event belongs to. */
 type Logged = ChatEvent & { seq: number; cid?: string };
+
+type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
+type ActiveRun = { cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; starting: { close(): void } | null };
+const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
 const settingsFile = (root: string) => join(dataDir(root), "chat.json");
@@ -117,13 +121,12 @@ const titleOf = (text: string) => { const t = text.replace(/\s+/g, " ").trim(); 
 
 export class ProjectChat {
   private convs = new Map<string, Conversation>();
-  private session: (ProviderSession & { provider: string; cid: string; settings: TurnSettings }) | null = null;
-  private active = false; // the single admission point: set synchronously in send(), cleared when the turn ends
-  private activeId: string | null = null; // conversation owning the running or approval-waiting turn
-  private stopping = false;
-  private gen = 0;
-  private stopTimer: Timer | undefined;
-  private starting: { close(): void } | null = null; // child still initializing: owned here so Stop and shutdown can kill it
+  /** Warm live provider sessions, keyed by conversation id so switching pages reuses each page's session. */
+  private sessions = new Map<string, LiveSession>();
+  /** Active turns, keyed by conversation id. At most one turn runs per scope at a time. */
+  private runs = new Map<string, ActiveRun>();
+  private gens = new Map<string, number>();
+  private reviewActive = false;
   private saveTimer: Timer | undefined;
   private dirty = new Set<string>();
   private log: Logged[] = [];
@@ -148,12 +151,23 @@ export class ProjectChat {
     }
   }
 
-  get busy() { return this.active; }
+  get busy() { return this.runs.size > 0 || this.reviewActive; }
+  private activeIds() { return [...this.runs.keys()]; }
+  private primaryActiveId(): string | null { return this.runs.keys().next().value ?? null; }
+  private genOf(cid: string) { return this.gens.get(cid) ?? 0; }
+  private bumpGen(cid: string) { const next = this.genOf(cid) + 1; this.gens.set(cid, next); return next; }
+  private conflictFor(conv: Conversation | null, scope: string | null): string | null {
+    if (conv && this.runs.has(conv.id)) return conv.id;
+    const key = conv?.scope ?? scope ?? null;
+    if (!key) return this.primaryActiveId(); // unscoped send serializes with any active turn
+    for (const run of this.runs.values()) if (run.scopeKey === key) return run.cid;
+    return null;
+  }
 
   private reviewQueue: Promise<unknown> = Promise.resolve();
   private reviewAbort?: (reason: Error) => void;
 
-  /** A review reserves the same project slot as chat, including capture and all batches. */
+  /** A review serializes with other reviews; page chats can keep working independently. */
   review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number) => Promise<string>) => Promise<T>) {
     const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
     const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
@@ -163,14 +177,14 @@ export class ProjectChat {
     const settings = { model: selected?.model ?? settingOf(config.model, "model") ?? undefined, effort: selected?.effort ?? settingOf(config.effort, "effort") ?? undefined };
     const result = this.reviewQueue.then(async () => {
       if (!selected && (settings.model || settings.effort)) await checkSettings(provider.id, settings.model ?? null, settings.effort ?? null);
-      while (this.active && !this.closed) await Bun.sleep(100);
+      while (this.reviewActive && !this.closed) await Bun.sleep(100);
       if (this.closed) throw new ChatError(409, "The project was closed");
-      this.active = true;
+      this.reviewActive = true;
       this.emit({ type: "list" }, null);
       try {
         return await job((prompt, images = [], timeout = 120_000) => this.reviewTurn(provider, settings, prompt, images, timeout));
       } finally {
-        this.active = false;
+        this.reviewActive = false;
         this.emit({ type: "list" }, null);
       }
     });
@@ -218,14 +232,15 @@ export class ProjectChat {
 
   private list() {
     return [...this.convs.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((c) => ({ id: c.id, title: c.title, provider: c.provider, updatedAt: c.updatedAt, status: c.status, last: c.last }));
+      .map((c) => ({ id: c.id, title: c.title, scope: c.scope, provider: c.provider, updatedAt: c.updatedAt, status: c.status, last: c.last }));
   }
 
-  /** `cid` picks the conversation to include; by default the running one, else the most recently used. */
+  /** `cid` picks the conversation to include; by default a running one, else the most recently used. */
   snapshot(cid?: string | null) {
-    const sel = (cid ? this.convs.get(cid) : undefined) ?? (this.activeId ? this.convs.get(this.activeId) : undefined) ?? [...this.convs.values()].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const primary = this.primaryActiveId();
+    const sel = (cid ? this.convs.get(cid) : undefined) ?? (primary ? this.convs.get(primary) : undefined) ?? [...this.convs.values()].sort((a, b) => b.updatedAt - a.updatedAt)[0];
     return {
-      epoch: this.epoch, seq: this.seq, busy: this.active, activeId: this.activeId, fullAccess: this.fullAccess,
+      epoch: this.epoch, seq: this.seq, busy: this.busy, activeId: primary, activeIds: this.activeIds(), fullAccess: this.fullAccess,
       conversations: this.list(), conversation: sel ? structuredClone(sel) : null,
     };
   }
@@ -243,7 +258,7 @@ export class ProjectChat {
     this.dirty.clear();
   }
 
-  private emit(ev: ChatEvent, cid: string | null = this.activeId) {
+  private emit(ev: ChatEvent, cid: string | null = null) {
     if (this.closed) return;
     const logged = { ...ev, seq: ++this.seq, ...(cid ? { cid } : {}) } as Logged;
     this.log.push(logged);
@@ -298,50 +313,54 @@ export class ProjectChat {
     const context = local ? [] : resolveContext(this.root, b.context);
     const images = resolveImages(this.root, b.images);
     if (local && images.length) throw new ChatError(400, "Images cannot be sent with a command the agent runs itself");
-    if (this.active) {
-      const at = this.activeId ? this.convs.get(this.activeId) : undefined;
-      throw new ChatError(409, `The agent is already working in this project${at ? `, in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: this.activeId });
+    const scope = scopeOf(b.scope);
+    const conflict = this.conflictFor(conv, scope);
+    if (conflict) {
+      const at = this.convs.get(conflict);
+      throw new ChatError(409, `The agent is already working${at ? ` in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: conflict });
     }
-    if (conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && this.session?.cid !== conv.id) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
+    if (conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
     if (model !== (conv?.model ?? null) || effort !== (conv?.effort ?? null)) {
       await checkSettings(provider.id, model, effort);
     }
-    // validation may have awaited: look everything up again, then admit with nothing awaiting before `active` is set
+    // validation may have awaited: look everything up again, then admit synchronously into `this.runs`
     conv = b.conversationId === undefined ? null : this.conversation(b.conversationId);
-    if (this.active) throw new ChatError(409, "The agent is already working in this project. Wait for it to finish or Stop it first.", { activeConversationId: this.activeId });
-    this.active = true; // admission: nothing awaits between the check and this line
-    this.stopping = false;
+    const again = this.conflictFor(conv, scope);
+    if (again) {
+      const at = this.convs.get(again);
+      throw new ChatError(409, `The agent is already working${at ? ` in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: again });
+    }
     const created = !conv;
     if (!conv) {
       const now = Date.now();
-      conv = { id: rid(), title: titleOf(text) || "Chat", provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
+      conv = { id: rid(), title: titleOf(text) || "Chat", scope, provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
       this.convs.set(conv.id, conv);
     }
-    this.activeId = conv.id;
+    const scopeKey = conv.scope ?? scope ?? "__global__";
+    this.runs.set(conv.id, { cid: conv.id, scopeKey, stopping: false, starting: null });
     conv.updatedAt = Date.now();
     conv.model = model; conv.effort = effort;
     if (!created && typeof b.fullAccess === "boolean") conv.fullAccess = b.fullAccess;
     // the agent now has these comments in its prompt: they leave the undelivered pool (resolve still marks them done)
     const ids = new Set(context.flatMap((r) => (r.kind === "comment" ? [r.id] : [])));
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
-    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) });
+    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
     const prompt = withContext(text, context);
-    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}`, images.map(({ path, mime }) => ({ path, mime })));
+    const pageHint = !local && conv.scope?.startsWith("page:") ? ` Focus your edits on ${conv.scope.slice(5)} unless the user explicitly asks to change another file.` : "";
+    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
     return { conversationId: conv.id };
   }
 
-  private finish(status: TurnStatus, error?: string) {
-    clearTimeout(this.stopTimer);
-    if (!this.active) return;
-    const cid = this.activeId;
-    const conv = cid ? this.convs.get(cid) : undefined;
+  private finish(cid: string, status: TurnStatus, error?: string) {
+    const run = this.runs.get(cid);
+    if (!run) return;
+    clearTimeout(run.stopTimer);
+    const conv = this.convs.get(cid);
     if (conv) conv.updatedAt = Date.now();
-    this.noteSession();
+    this.noteSession(cid);
+    this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
-    this.active = false;
-    this.activeId = null;
-    this.stopping = false;
     this.flush();
   }
 
@@ -356,12 +375,12 @@ export class ProjectChat {
     const model = settingOf(b.model, "model"), effort = settingOf(b.effort, "effort");
     if (b.fullAccess === undefined && model === undefined && effort === undefined) throw new ChatError(400, "fullAccess must be true or false");
     if ((model !== undefined || effort !== undefined) && !conv) throw new ChatError(400, "Model and effort belong to a conversation");
-    if (this.active) throw new ChatError(409, "Settings cannot change while the agent is working; Stop the turn or wait for it to finish");
+    if (conv ? this.runs.has(conv.id) : this.runs.size > 0) throw new ChatError(409, "Settings cannot change while the agent is working; Stop the turn or wait for it to finish");
     if (conv && (model !== undefined || effort !== undefined)) {
       const m = model === undefined ? conv.model : model, e = effort === undefined ? conv.effort : effort;
       await checkSettings(conv.provider, m, e);
       conv = this.conversation(conv.id);
-      if (this.active) throw new ChatError(409, "Settings cannot change while the agent is working; Stop the turn or wait for it to finish");
+      if (this.runs.has(conv.id)) throw new ChatError(409, "Settings cannot change while the agent is working; Stop the turn or wait for it to finish");
       conv.model = m; conv.effort = e;
       this.touch(conv, true);
     }
@@ -392,8 +411,9 @@ export class ProjectChat {
   remove(body: unknown) {
     const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
     const conv = this.conversation(b.conversationId);
-    if (this.active && this.activeId === conv.id) throw new ChatError(409, "This chat is still working. Stop it and wait for it to end before deleting.", { activeConversationId: conv.id });
-    if (this.session?.cid === conv.id) { this.gen++; this.session.close(); this.session = null; }
+    if (this.runs.has(conv.id)) throw new ChatError(409, "This chat is still working. Stop it and wait for it to end before deleting.", { activeConversationId: conv.id });
+    const session = this.sessions.get(conv.id);
+    if (session) { this.bumpGen(conv.id); session.close(); this.sessions.delete(conv.id); }
     this.convs.delete(conv.id);
     this.dirty.delete(conv.id);
     try { removeConversation(this.root, conv.id); } catch { /* already gone */ }
@@ -403,18 +423,22 @@ export class ProjectChat {
     this.emit({ type: "list" }, null);
   }
 
-  /** Allow once / Deny for exactly one pending request of the running turn; anything stale, duplicate or foreign is refused and authorizes nothing. */
+  /** Allow once / Deny for exactly one pending request of a running turn; anything stale, duplicate or foreign is refused and authorizes nothing. */
   approve(body: unknown) {
     const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-    const conv = this.activeId ? this.convs.get(this.activeId) : undefined;
-    if (!this.active || !conv || !this.session) throw new ChatError(409, "No turn is waiting for approval");
     if (b.decision !== "allow" && b.decision !== "deny") throw new ChatError(400, "decision must be allow or deny");
+    const cid = typeof b.conversationId === "string" ? b.conversationId : this.primaryActiveId();
+    const run = cid ? this.runs.get(cid) : undefined;
+    const conv = cid ? this.convs.get(cid) : undefined;
+    const session = cid ? this.sessions.get(cid) : undefined;
+    if (!run || !conv || !session) throw new ChatError(409, "No turn is waiting for approval");
     if (typeof b.approvalId !== "string" || b.conversationId !== conv.id || b.turnId !== conv.turnId) throw new ChatError(409, "That approval request is no longer current");
-    if (this.stopping || !conv.approvals.some((a) => a.id === b.approvalId)) throw new ChatError(409, "That approval request is no longer pending");
-    if (!this.session.respond(b.approvalId, b.decision === "allow")) throw new ChatError(409, "That approval request is no longer pending");
+    if (run.stopping || !conv.approvals.some((a) => a.id === b.approvalId)) throw new ChatError(409, "That approval request is no longer pending");
+    if (!session.respond(b.approvalId, b.decision === "allow")) throw new ChatError(409, "That approval request is no longer pending");
   }
 
   private async run(conv: Conversation, text: string, images: TurnImage[]) {
+    const cid = conv.id;
     const provider = PROVIDERS[conv.provider];
     const fullAccess = conv.fullAccess;
     const want: TurnSettings = { ...(conv.model ? { model: conv.model } : {}), ...(conv.effort ? { effort: conv.effort } : {}) };
@@ -423,99 +447,117 @@ export class ProjectChat {
     // a saved session that cannot be resumed says so and stays recoverable; the prompt is never resubmitted elsewhere
     const why = (msg: string) => (resume && !conv.turnId ? `The saved ${provider.label} session could not be resumed (${msg}). Start a new chat to continue.` : msg);
     try {
-      if (this.session && this.session.cid !== conv.id) { this.gen++; this.session.close(); this.session = null; }
+      let session = this.sessions.get(cid) ?? null;
       // a live session picks up new settings per turn only if the provider supports that, and never when going back to the default
-      const had = this.session?.settings;
-      if (this.session && had && (had.model !== want.model || had.effort !== want.effort) && (!provider.perTurn || (!want.model && had.model) || (!want.effort && had.effort))) {
-        this.noteSession(); this.gen++; this.session.close(); this.session = null;
+      const had = session?.settings;
+      if (session && had && (had.model !== want.model || had.effort !== want.effort) && (!provider.perTurn || (!want.model && had.model) || (!want.effort && had.effort))) {
+        this.noteSession(cid); this.bumpGen(cid); session.close(); this.sessions.delete(cid); session = null;
         resume = conv.sessionId ?? undefined;
       }
-      if (!this.session) {
-        gen = ++this.gen; // a closed or replaced session must not speak for the current one
+      if (!session) {
+        gen = this.bumpGen(cid); // a closed or replaced session must not speak for the current one
         const mine = gen;
         const s = await provider.start({
           root: this.root,
           fullAccess,
           ...want,
           resume,
-          onSpawn: (child) => { if (mine === this.gen && !this.closed) this.starting = child; else child.close(); },
-          onEvent: (e) => { if (mine === this.gen) this.onProvider(e); },
-          onExit: (msg) => { if (mine !== this.gen) return; this.noteSession(); this.session = null; this.finish("failed", why(msg)); },
+          onSpawn: (child) => {
+            const run = this.runs.get(cid);
+            if (mine === this.genOf(cid) && !this.closed && run) run.starting = child;
+            else child.close();
+          },
+          onEvent: (e) => { if (mine === this.genOf(cid)) this.onProvider(cid, e); },
+          onExit: (msg) => {
+            if (mine !== this.genOf(cid)) return;
+            this.noteSession(cid);
+            this.sessions.delete(cid);
+            this.finish(cid, "failed", why(msg));
+          },
         });
-        this.starting = null;
-        if (this.closed || gen !== this.gen || !this.active) return s.close(); // Stop or a newer start overtook this slow startup: never run the canceled prompt
-        this.session = Object.assign(s, { provider: provider.id, cid: conv.id, settings: want });
-        this.noteSession();
+        const run = this.runs.get(cid);
+        if (run) run.starting = null;
+        if (this.closed || gen !== this.genOf(cid) || !run) return s.close(); // Stop or a newer start overtook this slow startup: never run the canceled prompt
+        session = Object.assign(s, { provider: provider.id, cid, settings: want });
+        this.sessions.set(cid, session);
+        this.noteSession(cid);
       }
-      gen = this.gen;
-      this.session!.settings = want;
-      await this.session!.send(text, fullAccess, want, images);
-      if (this.stopping) await this.session!.interrupt().catch(() => {});
+      gen = this.genOf(cid);
+      session.settings = want;
+      await session.send(text, fullAccess, want, images);
+      if (this.runs.get(cid)?.stopping) await session.interrupt().catch(() => {});
     } catch (e) {
-      if (gen >= 0 && gen !== this.gen) return; // canceled or replaced meanwhile: must not fail a newer turn
-      this.starting = null;
-      this.finish("failed", why((e as Error).message));
+      if (gen >= 0 && gen !== this.genOf(cid)) return; // canceled or replaced meanwhile: must not fail a newer turn
+      const run = this.runs.get(cid);
+      if (run) run.starting = null;
+      this.finish(cid, "failed", why((e as Error).message));
     }
   }
 
-  private killStarting() {
-    const c = this.starting;
-    this.starting = null;
+  private killStarting(run: ActiveRun) {
+    const c = run.starting;
+    run.starting = null;
     c?.close();
   }
 
-  /** Remembers the provider session id on the running conversation so it can be resumed after the process or daemon is gone. */
-  private noteSession() {
-    const id = this.session?.sessionId;
-    const conv = this.activeId ? this.convs.get(this.activeId) : undefined;
-    if (id && conv && this.session?.cid === conv.id && conv.sessionId !== id) { conv.sessionId = id; this.touch(conv, true); }
+  /** Remembers the provider session id on the conversation so it can be resumed after the process or daemon is gone. */
+  private noteSession(cid: string) {
+    const session = this.sessions.get(cid);
+    const id = session?.sessionId;
+    const conv = this.convs.get(cid);
+    if (id && conv && session?.cid === conv.id && conv.sessionId !== id) { conv.sessionId = id; this.touch(conv, true); }
   }
 
-  private onProvider(e: ProviderEvent) {
-    if (e.type === "turn.completed") return this.finish(e.status, e.error);
-    if (this.active) { this.emit(e); if (e.type === "turn.started") this.noteSession(); }
+  private onProvider(cid: string, e: ProviderEvent) {
+    if (e.type === "turn.completed") return this.finish(cid, e.status, e.error);
+    if (this.runs.has(cid)) { this.emit(e, cid); if (e.type === "turn.started") this.noteSession(cid); }
   }
 
   stop(body: unknown) {
     const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-    const conv = this.activeId ? this.convs.get(this.activeId) : undefined;
-    if (!this.active || !conv) throw new ChatError(409, "No turn is running");
-    if (b.conversationId !== undefined && b.conversationId !== conv.id) throw new ChatError(409, "That conversation is not the running one", { activeConversationId: conv.id });
+    const cid = typeof b.conversationId === "string" ? b.conversationId : this.primaryActiveId();
+    const run = cid ? this.runs.get(cid) : undefined;
+    const conv = cid ? this.convs.get(cid) : undefined;
+    if (!run || !conv) {
+      if (b.conversationId !== undefined && this.runs.size > 0) throw new ChatError(409, "That conversation is not the running one", { activeConversationId: this.primaryActiveId() });
+      throw new ChatError(409, "No turn is running");
+    }
     if (b.turnId !== undefined && b.turnId !== conv.turnId) throw new ChatError(409, "That turn is not the running one");
-    if (this.stopping) return;
-    this.stopping = true;
-    const s = this.session;
+    if (run.stopping) return;
+    run.stopping = true;
+    const s = this.sessions.get(cid);
     if (s && conv.turnId) s.interrupt().catch(() => {});
     // an agent that ignores the interrupt must not keep editing: kill it and keep what it said so far
-    this.stopTimer = setTimeout(() => {
-      if (!this.active) return;
-      this.gen++;
-      this.noteSession();
-      this.killStarting();
-      this.session?.close();
-      this.session = null;
-      this.finish("interrupted");
+    run.stopTimer = setTimeout(() => {
+      if (!this.runs.has(cid)) return;
+      this.bumpGen(cid);
+      this.noteSession(cid);
+      this.killStarting(run);
+      this.sessions.get(cid)?.close();
+      this.sessions.delete(cid);
+      this.finish(cid, "interrupted");
     }, stopGrace());
   }
 
-  /** Daemon shutdown or project removal: a running turn ends as interrupted (saved), its agent process is killed, pending requests close. */
+  /** Daemon shutdown or project removal: running turns end as interrupted (saved), agent processes are killed, pending requests close. */
   close() {
-    clearTimeout(this.stopTimer);
     this.reviewAbort?.(new ChatError(409, "The project was closed"));
-    if (this.active && this.activeId) {
-      this.gen++;
-      this.noteSession();
-      this.killStarting();
-      this.session?.close();
-      this.session = null;
-      this.finish("interrupted");
+    for (const [cid, run] of [...this.runs.entries()]) {
+      clearTimeout(run.stopTimer);
+      this.bumpGen(cid);
+      this.noteSession(cid);
+      this.killStarting(run);
+      this.sessions.get(cid)?.close();
+      this.sessions.delete(cid);
+      this.finish(cid, "interrupted");
     }
     this.flush();
     this.closed = true;
-    this.gen++;
-    this.killStarting();
-    this.session?.close();
-    this.session = null;
+    for (const [cid, session] of [...this.sessions.entries()]) {
+      this.bumpGen(cid);
+      session.close();
+      this.sessions.delete(cid);
+    }
     for (const c of this.clients) try { c.close(); } catch { /* already closed */ }
     this.clients.clear();
   }
