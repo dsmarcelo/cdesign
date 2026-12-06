@@ -1336,7 +1336,7 @@ export function App() {
         reviewActive={reviewActive}
         runningPages={runningPages}
         onEmptyClick={() => {
-          if (corner && cornerOpen && !reviewActive) {
+          if (corner && cornerOpen && !reviewActive && !document.querySelector(".has-review")) {
             setCornerOpen(false);
             ssSet("cd-flow-chat", "");
           }

@@ -311,12 +311,11 @@ export function Canvas({
     const viewport = viewportRef.current;
     if (!viewport) return;
     const panel = review ? document.querySelector(".review-corner")?.getBoundingClientRect() : undefined;
-    const narrow = viewport.clientWidth <= 700;
-    const vw = viewport.clientWidth - (panel && !narrow ? panel.width + 16 : 0);
-    const vh = viewport.clientHeight - (panel && narrow ? panel.height : 0);
-    // Room above for the floating mode switch, left for the vertical toolbar, and below for the bottom-right chat card.
-    const left = review ? 32 : 58, right = review ? 32 : 6;
-    const top = 64, bottom = review ? 84 : 112;
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight - (panel ? panel.height + 24 : 0);
+    // Room above for the floating mode switch, left for the vertical toolbar, and below for the bottom-center review dock or bottom-right chat card.
+    const left = 58, right = review ? 32 : 6;
+    const top = 64, bottom = review ? 24 : 112;
     const z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
     applyZoom(z);
     panTo(left + (vw - left - right - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);

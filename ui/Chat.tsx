@@ -789,15 +789,42 @@ export function ChatPane({
     setPosting(false);
     stateRef.current.posting = false;
   };
+  const sendPrompt = async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (!isReady) return showNote("No agent is ready to implement the review. Copy the prompt instead.", true);
+    if (scopeBusy || posting) return showNote("The agent is busy; wait for this turn to finish.");
+    setPosting(true);
+    stateRef.current.posting = true;
+    try {
+      const r = await postTurn(clean, undefined, undefined);
+      if (r.ok) await afterPost(r);
+      else showNote((await r.json().catch(() => ({}))).error || "Could not send prompt", true);
+    } catch {
+      showNote("Could not reach cdesign", true);
+    }
+    setPosting(false);
+    stateRef.current.posting = false;
+  };
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
   const applyRef = useRef(applyOne);
   applyRef.current = applyOne;
   useEffect(() => {
-    const on = (e: Event) => {
+    const onApply = (e: Event) => {
       const { id, text } = (e as CustomEvent<{ id?: unknown; text?: unknown }>).detail ?? {};
       if (typeof id === "string") void applyRef.current(id, typeof text === "string" ? text.slice(0, 2000) : undefined);
     };
-    addEventListener("cd-apply-comment", on);
-    return () => removeEventListener("cd-apply-comment", on);
+    const onPrompt = (e: Event) => {
+      const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
+      if (typeof text === "string") void sendPromptRef.current(text);
+    };
+    addEventListener("cd-apply-comment", onApply);
+    addEventListener("cd-send-prompt", onPrompt);
+    return () => {
+      removeEventListener("cd-apply-comment", onApply);
+      removeEventListener("cd-send-prompt", onPrompt);
+    };
   }, []);
 
   const stop = () =>

@@ -2,22 +2,42 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
-import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewSession } from "../src/review-contract";
+import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewSession } from "../src/review-contract";
 import type { ReviewPick } from "../src/review-dom";
 import { ssGet, ssSet } from "./lib";
 
-export type ReviewFocus = { frameId: string; page?: string; elementId?: string; changes?: Change[]; original: boolean; turn: number };
+export type ReviewFocus = { frameId: string; page?: string; elementId?: string; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
 
 export function showProposal(el: HTMLElement, focus: ReviewFocus) {
-  if (focus.original || !focus.changes?.length) return;
-  const previous = focus.changes.map(({ prop }) => ({ prop, value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) }));
-  for (const { prop, value } of focus.changes) {
+  if (focus.original) return;
+  const entries: [string, string][] = [];
+  if (focus.preview?.styles) {
+    for (const [prop, value] of Object.entries(focus.preview.styles)) entries.push([prop, value]);
+  }
+  if (focus.changes?.length) {
+    for (const { prop, value } of focus.changes) entries.push([prop, value]);
+  }
+  const replaceText = focus.preview?.text !== undefined && el.childElementCount === 0;
+  if (!entries.length && !replaceText) return;
+  const seen = new Set<string>();
+  const previous: { prop: string; value: string; priority: string }[] = [];
+  for (const [prop] of entries) {
+    if (seen.has(prop)) continue;
+    seen.add(prop);
+    previous.push({ prop, value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) });
+  }
+  const prevText = replaceText ? el.textContent : null;
+  for (const [prop, value] of entries) {
     if (el.ownerDocument.defaultView?.CSS.supports(prop, value)) el.style.setProperty(prop, value, "important");
   }
-  return () => previous.forEach(({ prop, value, priority }) => {
-    if (value) el.style.setProperty(prop, value, priority);
-    else el.style.removeProperty(prop);
-  });
+  if (replaceText && focus.preview?.text !== undefined) el.textContent = focus.preview.text;
+  return () => {
+    previous.forEach(({ prop, value, priority }) => {
+      if (value) el.style.setProperty(prop, value, priority);
+      else el.style.removeProperty(prop);
+    });
+    if (replaceText && prevText !== null) el.textContent = prevText;
+  };
 }
 
 export async function reviewAPI(path = "", body?: unknown) {
@@ -66,15 +86,18 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => ssGet(storage) || "");
   const [index, setIndex] = useState(() => Number(ssGet(storage + ":index")) || 0);
+  const [started, setStarted] = useState(() => ssGet(storage + ":started") === "1");
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [starting, setStarting] = useState(false);
   const [sending, setSending] = useState(false);
-  const [feedback, setFeedback] = useState(false);
+  const [feedbackText, setFeedbackText] = useState("");
   const [original, setOriginal] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [clipboardFallback, setClipboardFallback] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [focusTurn, setFocusTurn] = useState(0);
   const [suggestions, setSuggestions] = useState<{ key: string; pickKey: string; actions: ReviewAction[]; ranked: ReviewAction[] } | null>(null);
   const [frameStateKey, setFrameStateKey] = useState(() => JSON.stringify(getFrameStates?.() ?? []));
@@ -84,7 +107,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const sequence = useRef(0);
   const finding = session?.findings[index];
   const frame = session?.frames.find((f) => f.id === finding?.frameId);
-  const live = visible && !!finding && session?.status === "complete";
+  const inStepper = !!(match || (session && started && session.status === "complete" && finding));
+  const live = visible && inStepper && !!finding && session?.status === "complete";
 
   useEffect(() => {
     if (!id || !visible) return;
@@ -190,16 +214,24 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     finally { setSending(false); }
   }
 
-  const canPreview = !!finding?.operation && finding.decision !== "applied";
+  useEffect(() => {
+    if (!inStepper && session && suggestSlot) {
+      requestAnimationFrame(() => suggestSlot.scrollIntoView({ block: "end", behavior: "instant" }));
+    }
+  }, [inStepper, session?.status, session?.findings.length, suggestSlot]);
+
+  const hasPreview = !!(finding?.operation?.changes?.length || (finding?.preview?.styles && Object.keys(finding.preview.styles).length) || finding?.preview?.text !== undefined);
+  const canPreview = hasPreview && finding?.decision !== "applied";
   const changes = canPreview ? finding?.operation?.changes : undefined;
+  const preview = canPreview ? finding?.preview : undefined;
   useEffect(() => {
     onActive(live);
     return () => onActive(false);
   }, [live, onActive]);
   useEffect(() => {
-    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, changes, original, turn: focusTurn } : null);
+    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, changes, preview, original, turn: focusTurn } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.frameId, frame?.page, changes, original, focusTurn, onFocus]);
+  }, [live, finding?.id, finding?.elementId, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
 
   async function start() {
     setError("");
@@ -216,8 +248,34 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   function openReview(next: ReviewSession) {
     setSession(next);
     setId(next.id);
+    setStarted(false);
+    ssSet(storage + ":started", "");
     go(0);
     ssSet(storage, next.id);
+  }
+
+  function startStepping() {
+    setStarted(true);
+    ssSet(storage + ":started", "1");
+    setFocusTurn((n) => n + 1);
+  }
+
+  function exitStepping() {
+    if (match) { setMatch(null); return; }
+    setStarted(false);
+    ssSet(storage + ":started", "");
+  }
+
+  function dismissReview() {
+    setSession(null);
+    setMatch(null);
+    setId("");
+    setStarted(false);
+    ssSet(storage, "");
+    ssSet(storage + ":started", "");
+    setError("");
+    setNotice("");
+    setFeedbackText("");
   }
 
   function go(next: number) {
@@ -226,30 +284,43 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setConfirming(false);
     setClipboardFallback("");
     setOriginal(false);
-    setFeedback(false);
+    setFeedbackText("");
     setFocusTurn((n) => n + 1);
   }
 
-  async function update(action: string, body: unknown) {
-    if (sending) return;
+  async function update(action: string, body: unknown): Promise<ReviewSession | null> {
+    if (sending) return null;
     setError("");
     setNotice("");
     setSending(true);
     sequence.current++;
     try {
-      setSession(await reviewAPI(`/${id}/${action}`, body));
-      setFeedback(false);
+      const next: ReviewSession = await reviewAPI(`/${id}/${action}`, body);
+      setSession(next);
+      if (action === "refine") setFeedbackText("");
       setConfirming(false);
-    } catch (e) { setError((e as Error).message); }
+      return next;
+    } catch (e) { setError((e as Error).message); return null; }
     finally { setSending(false); }
   }
 
-  const decide = (decision: "accepted" | "dismissed" | "pending") => {
-    if (finding && !finding.refining && finding.decision !== "applied") void update("decide", { findingId: finding.id, revision: finding.revision, decision });
+  const decide = async (decision: "accepted" | "dismissed" | "pending") => {
+    if (!finding || finding.refining || finding.decision === "applied") return;
+    const next = await update("decide", { findingId: finding.id, revision: finding.revision, decision });
+    if (!next || decision === "pending") return;
+    const isPending = (f: ReviewSession["findings"][number]) => !f.refining && !f.decision;
+    const after = next.findings.findIndex((f, i) => i > index && isPending(f));
+    const before = after === -1 ? next.findings.findIndex((f, i) => i < index && isPending(f)) : -1;
+    const target = after !== -1 ? after : before;
+    if (target !== -1) go(target);
+    else if (next.findings.every((f) => !isPending(f))) {
+      setStarted(false);
+      ssSet(storage + ":started", "");
+    }
   };
 
   useEffect(() => {
-    if (!live) return;
+    if (!live || !session) return;
     const down = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]")) return;
       const target = e.target;
@@ -258,6 +329,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       if (key === "o" && canPreview) setOriginal(true);
       else if (key === "enter" && !(target instanceof Element && target.closest("button,a,[role=button]")) && !e.repeat) decide("accepted");
       else if (key === "d" && !e.repeat) decide("dismissed");
+      else if (e.key === "ArrowLeft" && index > 0 && !e.repeat) go(index - 1);
+      else if (e.key === "ArrowRight" && index + 1 < session.findings.length && !e.repeat) go(index + 1);
       else return;
       e.preventDefault();
     };
@@ -272,12 +345,14 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   if (!visible) return null;
   const running = session?.status === "capturing" || session?.status === "reviewing";
   const accepted = session?.findings.filter((f) => !f.refining && (f.decision === "accepted" || f.decision === "applied")) ?? [];
+  const dismissed = session?.findings.filter((f) => !f.refining && f.decision === "dismissed") ?? [];
+  const pendingCount = session?.findings.filter((f) => !f.refining && !f.decision).length ?? 0;
+  const allDecided = !!(session && session.status === "complete" && session.findings.length > 0 && pendingCount === 0);
   const applicable = accepted.filter((f) => f.decision === "accepted" && f.operation && !f.refining);
   const applyVersion = applicable.map((f) => [f.id, f.revision]);
   const shared = [...new Set(applicable.flatMap((f) => f.sharedFrames ?? []))];
   const failed = session?.frames.filter((f) => f.error) ?? [];
   const more = actions.filter((a) => !ranked.some((r) => r.actionId === a.actionId));
-  const label = session?.scopeLabel ?? (picks.length ? picks.length === 1 ? picks[0].label : `${picks.length} selected` : scopeTitle);
   const copy = async () => {
     setClipboardFallback("");
     const text = reviewAPI(`/${id}/handoff`).then((j) => j.text as string);
@@ -287,15 +362,134 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       } else {
         await navigator.clipboard.writeText(await text);
       }
-      setNotice("Implementation prompt copied.");
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     } catch {
       try { setClipboardFallback(await text); }
       catch (e) { setError((e as Error).message); }
     }
   };
 
-  if (!session && !match) {
+  const implementInChat = async () => {
+    if (!id || !accepted.length || sending) return;
+    setError("");
+    setSending(true);
+    try {
+      const { text } = await reviewAPI(`/${id}/handoff`);
+      if (typeof text === "string" && text.trim()) {
+        dispatchEvent(new CustomEvent("cd-send-prompt", { detail: { text } }));
+      }
+    } catch (e) { setError((e as Error).message); }
+    finally { setSending(false); }
+  };
+
+  if (!inStepper) {
     if (!suggestSlot) return null;
+    if (session) {
+      if (allDecided) {
+        return createPortal(<>
+          <div className="review-complete" role="region" aria-label="Review complete">
+            <div className="review-complete-top">
+              <span className="review-ready-ic is-done" aria-hidden="true">
+                <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4.2 9.4 7.5 12.6 13.8 5.6" />
+                </svg>
+              </span>
+              <div className="review-ready-copy">
+                <strong>Review complete</strong>
+                <span className="review-ready-sub">
+                  {accepted.length} accepted · {dismissed.length} dismissed ·{" "}
+                  <button type="button" className="review-link" onClick={() => { go(0); startStepping(); }}>Reopen</button>
+                </span>
+              </div>
+              <button type="button" className="review-details-btn" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>
+                <span>Details</span>
+                <svg className={showDetails ? "open" : undefined} aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4.5 6.5 8 10l3.5-3.5" />
+                </svg>
+              </button>
+            </div>
+            {showDetails && <div className="review-complete-details">
+              <ul>
+                {session.findings.map((f, i) => (
+                  <li key={f.id}>
+                    <button type="button" className="review-item-row" onClick={() => { go(i); startStepping(); }}>
+                      <span className={`review-badge ${f.decision ?? "pending"}`}>{f.decision === "dismissed" ? "×" : "✓"}</span>
+                      <span className="review-item-title">{f.correction}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="review-complete-extra">
+                {applicable.length > 0 && <button type="button" className="review-ready-dismiss" disabled={sending} onClick={() => shared.length ? setConfirming(true) : void update("apply", { findings: applyVersion })}>Apply to prototype</button>}
+                <button type="button" className="review-ready-dismiss" onClick={dismissReview}>Dismiss</button>
+              </div>
+              {confirming && <div className="review-confirm" role="group" aria-label="Confirm shared source changes">
+                <p>Changes will affect shared source used by {session.frames.filter((f) => shared.includes(f.id)).map(titleOf).join(", ")} and any other previews that use it.</p>
+                <div className="review-handoff-acts">
+                  <button type="button" className="review-ghost" onClick={() => setConfirming(false)}>Cancel</button>
+                  <button type="button" className="review-primary" disabled={sending} onClick={() => void update("apply", { confirmShared: true, findings: applyVersion })}>Confirm shared edits</button>
+                </div>
+              </div>}
+            </div>}
+            <div className="review-complete-foot">
+              <button type="button" className="review-copy-link" disabled={!accepted.length} onClick={copy}>
+                {copied ? "Prompt copied!" : "Copy a prompt for your coding agent"}
+              </button>
+              <button type="button" className="review-implement-btn" disabled={!accepted.length || sending} onClick={() => void implementInChat()}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />
+                </svg>
+                <span>Implement</span>
+              </button>
+            </div>
+          </div>
+          {clipboardFallback && <label className="review-clipboard">Copy the implementation prompt
+            <textarea aria-label="Implementation prompt" readOnly value={clipboardFallback} onFocus={(e) => e.currentTarget.select()} />
+          </label>}
+          {error && <p role="alert" className="review-error">{error}</p>}
+          {notice && <small role="status">{notice}</small>}
+        </>, suggestSlot);
+      }
+      const count = session.findings.length;
+      const done = session.status === "complete";
+      const failedStatus = session.status === "failed";
+      const partial = done && count > 0 && pendingCount < count;
+      const subtitle = running
+        ? (session.status === "capturing"
+          ? `Capturing frames (${session.frames.filter((f) => f.image || f.error).length}/${session.frames.length})…`
+          : "Reviewing captured screens…")
+        : failedStatus
+          ? (session.error || "Review failed.")
+          : partial
+            ? `${pendingCount} of ${count} left to review`
+            : count > 0
+              ? `${count} ${count === 1 ? "change" : "changes"} ready`
+              : "No actionable changes found";
+      return createPortal(<>
+        <div className={`review-ready${running ? " is-running" : ""}${failedStatus ? " is-error" : ""}`} role="region" aria-label="Suggested changes">
+          <span className="review-ready-ic" aria-hidden="true">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="6.5" y="3.5" width="8.5" height="11" rx="1.8" />
+              <path d="M4.2 5.2v7.6M2.2 6.8v4.4" />
+            </svg>
+          </span>
+          <div className="review-ready-copy">
+            <strong>Suggested changes</strong>
+            <span className="review-ready-sub" role={running ? "status" : failedStatus ? "alert" : undefined}>
+              {running && <i className="review-dot" aria-hidden="true" />}
+              {subtitle}
+            </span>
+          </div>
+          <div className="review-ready-acts">
+            {!running && <button type="button" className="review-ready-dismiss" onClick={dismissReview}>Dismiss</button>}
+            {done && count > 0 && <button type="button" className="review-ready-start" onClick={startStepping}>{partial ? "Resume review" : "Start review"}</button>}
+          </div>
+        </div>
+        {error && <p role="alert" className="review-error">{error}</p>}
+        {notice && <small role="status">{notice}</small>}
+      </>, suggestSlot);
+    }
     const canReview = flowId ? frameCount > 0 : !!page;
     return createPortal(<>
       {canReview ? <div role="list" aria-label="Suggestions" className="review-actions">
@@ -311,82 +505,169 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     </>, suggestSlot);
   }
 
+  const submitFeedback = () => {
+    const text = feedbackText.trim();
+    if (!finding || !text || sending || finding.refining || finding.decision === "applied") return;
+    void update("refine", { findingId: finding.id, revision: finding.revision, feedback: text });
+  };
+
   return <section className="review-surface has-review" aria-label="Design review">
-    <div className="review-scope"><span title={label}>{label}</span>
-      {picks.length > 0 && <button type="button" onClick={clearPicks}>Clear selection</button>}
-      {session && <button type="button" disabled={running} onClick={() => { setSession(null); setId(""); ssSet(storage, ""); setError(""); }}>Close review</button>}
-      {onMinimize && <button type="button" className="review-launch" aria-controls="lside" aria-expanded={true} aria-label="Minimize panel" title="Minimize panel" onClick={onMinimize}>−</button>}
-    </div>
-    {match && <div className="review-detail" aria-label="Compatible call sites">
-      <h2>{match.correction}</h2>
-      <p>Choose which compatible call sites to update.</p>
-      {match.matches.map((item, i) => <label className="review-match" key={item.frameId + item.elementId}>
-        <input type="checkbox" checked={selectedMatches.includes(i)} onChange={(e) => setSelectedMatches((previous) => e.target.checked ? [...previous, i] : previous.filter((x) => x !== i))} />
-        <span>{item.title}<small>{item.callSite}</small></span>
-      </label>)}
-      <button type="button" disabled={sending || !selectedMatches.length} onClick={() => void applyMatches()}>Apply to selected call sites</button>
-      <button type="button" disabled={sending} onClick={() => setMatch(null)}>Cancel</button>
-    </div>}
-    {session && <div className="review-detail">
-      {running && <p role="status">{session.status === "capturing" ? `Capturing frames (${session.frames.filter((f) => f.image || f.error).length}/${session.frames.length})…` : "Reviewing captured screens…"}</p>}
-      {session.status === "failed" && <p role="alert">{session.error}</p>}
-      {session.status === "complete" && !finding && <p role="status">No actionable findings in the captured screens.</p>}
-      {finding && frame && <>
-        <div className="review-nav">
-          <button type="button" disabled={index === 0} onClick={() => go(index - 1)}>Previous</button>
-          <span aria-live="polite">{index + 1} of {session.findings.length}</span>
-          <button type="button" disabled={index + 1 >= session.findings.length} onClick={() => go(index + 1)}>Next</button>
+    <div className="review-shell">
+      <div className="review-card review-detail">
+        <div className="review-head">
+          <div className="review-head-left">
+            <span className="review-kicker">{match ? "Compatible call sites" : "Suggested changes"}</span>
+            {finding && frame && (
+              <button type="button" className="review-reference" onClick={() => setFocusTurn((n) => n + 1)} title="Jump to element in preview">
+                {titleOf(frame)}
+              </button>
+            )}
+          </div>
+          <div className="review-head-right">
+            {finding && frame && session && <>
+              <span className="review-count" aria-live="polite">{index + 1} of {session.findings.length}</span>
+              <button type="button" className="review-ic" disabled={index === 0} aria-label="Previous" title="Previous (←)" onClick={() => go(index - 1)}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3.5 5.5 8 10 12.5" /></svg>
+              </button>
+              <button type="button" className="review-ic" disabled={index + 1 >= session.findings.length} aria-label="Next" title="Next (→)" onClick={() => go(index + 1)}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+              </button>
+            </>}
+            <button type="button" className="review-ic" disabled={running} aria-label="Close review" title="Close review" onClick={exitStepping}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+            </button>
+          </div>
         </div>
-        <button type="button" className="review-reference" onClick={() => setFocusTurn((n) => n + 1)} title="Focus in preview">{titleOf(frame)}</button>
-        <h2>{finding.correction}</h2>
-        <p>{finding.evidence}</p>
-        <p className="review-impact">{finding.impact}</p>
-        {finding.limitation && <small>{finding.limitation}</small>}
-        <details><summary>Verification and scope</summary>
-          <p>{finding.verification}</p>
-          {!!finding.relatedFrameIds.length && <p>Related frames {session.frames.filter((f) => finding.relatedFrameIds.includes(f.id)).map(titleOf).join(", ")}</p>}
-          {finding.sharedFrames && <p>This change can affect other occurrences of the shared source.</p>}
-          {frame.image && <a href={`/__cd/chat/image/${frame.image}`} target="_blank" rel="noreferrer">Captured frame</a>}
-        </details>
-        {canPreview && <button type="button" aria-pressed={original} title="Hold O to see the original" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true); }}
-          onLostPointerCapture={() => setOriginal(false)} onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)}
-          onKeyDown={(e) => { if (e.code === "Space") { e.preventDefault(); setOriginal(true); } }}
-          onKeyUp={(e) => { if (e.code === "Space") setOriginal(false); }} onBlur={() => setOriginal(false)}
-        >{original ? "Viewing original" : "Hold to see original"}</button>}
-        <div className="review-decisions">
-          {finding.decision === "applied" ? <span>Applied to prototype</span> : <>
-            <button type="button" aria-pressed={finding.decision === "accepted"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "accepted" ? "pending" : "accepted")}>{finding.decision === "accepted" ? "Accepted" : "Accept"}</button>
-            <button type="button" aria-pressed={finding.decision === "dismissed"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "dismissed" ? "pending" : "dismissed")}>{finding.decision === "dismissed" ? "Dismissed" : "Dismiss"}</button>
-            <button type="button" disabled={finding.refining} aria-expanded={feedback} onClick={() => setFeedback(!feedback)}>{finding.refining ? "Revision queued…" : "Give feedback"}</button>
+
+        {match && <div className="review-match-list" aria-label="Compatible call sites">
+          <h2>{match.correction}</h2>
+          <p className="review-desc">Choose which compatible call sites to update.</p>
+          {match.matches.map((item, i) => <label className="review-match" key={item.frameId + item.elementId}>
+            <input type="checkbox" checked={selectedMatches.includes(i)} onChange={(e) => setSelectedMatches((previous) => e.target.checked ? [...previous, i] : previous.filter((x) => x !== i))} />
+            <span>{item.title}<small>{item.callSite}</small></span>
+          </label>)}
+          <div className="review-foot">
+            <span />
+            <div className="review-decisions">
+              <button type="button" className="review-ghost" disabled={sending} onClick={() => setMatch(null)}>Cancel</button>
+              <button type="button" className="review-primary" disabled={sending || !selectedMatches.length} onClick={() => void applyMatches()}>Apply to selected call sites</button>
+            </div>
+          </div>
+        </div>}
+
+        {session && <>
+          {running && <div className="review-running" role="status">
+            <span className="review-dot" aria-hidden="true" />
+            <span>{session.status === "capturing" ? `Capturing frames (${session.frames.filter((f) => f.image || f.error).length}/${session.frames.length})…` : "Reviewing captured screens…"}</span>
+          </div>}
+          {session.status === "failed" && <p role="alert" className="review-error">{session.error}</p>}
+          {session.status === "complete" && !finding && <p role="status" className="review-desc">No actionable findings in the captured screens.</p>}
+
+          {finding && frame && <>
+            <h2>{finding.correction}</h2>
+            <p className="review-desc">{finding.evidence}</p>
+            {finding.limitation && <small className="review-limit">{finding.limitation}</small>}
+            <details className="review-more-info">
+              <summary>Details</summary>
+              <p className="review-impact">{finding.impact}</p>
+              <p>{finding.verification}</p>
+              {!!finding.relatedFrameIds.length && <p>Related frames: {session.frames.filter((f) => finding.relatedFrameIds.includes(f.id)).map(titleOf).join(", ")}</p>}
+              {finding.sharedFrames && <p>This change can affect other occurrences of the shared source.</p>}
+              {frame.image && <a href={`/__cd/chat/image/${frame.image}`} target="_blank" rel="noreferrer">Captured frame</a>}
+            </details>
+
+            <div className="review-foot">
+              <div className="review-foot-left">
+                {canPreview && <button type="button" className="review-orig" aria-pressed={original} title="Hold O to see the original"
+                  onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true); }}
+                  onLostPointerCapture={() => setOriginal(false)} onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)}
+                  onKeyDown={(e) => { if (e.code === "Space") { e.preventDefault(); setOriginal(true); } }}
+                  onKeyUp={(e) => { if (e.code === "Space") setOriginal(false); }} onBlur={() => setOriginal(false)}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8Z" />
+                    <circle cx="8" cy="8" r="1.9" />
+                  </svg>
+                  <span>{original ? "Viewing original" : "Show original"}</span>
+                  <kbd>O</kbd>
+                </button>}
+              </div>
+              <div className="review-decisions">
+                {finding.decision === "applied" ? <span className="review-applied">Applied to prototype</span> : <>
+                  <button type="button" className="review-ghost" aria-pressed={finding.decision === "dismissed"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "dismissed" ? "pending" : "dismissed")}>
+                    <span>{finding.decision === "dismissed" ? "Dismissed" : "Dismiss"}</span>
+                    <kbd>D</kbd>
+                  </button>
+                  <button type="button" className="review-primary" aria-pressed={finding.decision === "accepted"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "accepted" ? "pending" : "accepted")}>
+                    <span>{finding.decision === "accepted" ? "Accepted" : "Accept"}</span>
+                    <kbd>↵</kbd>
+                  </button>
+                </>}
+              </div>
+            </div>
           </>}
-        </div>
-        {feedback && <form className="review-feedback" onSubmit={(event) => {
+
+          {accepted.length > 0 && <div className="review-handoff">
+            <span>{accepted.length} accepted</span>
+            <div className="review-handoff-acts">
+              <button type="button" className="review-ghost" onClick={copy}>Copy implementation prompt</button>
+              <button type="button" className="review-primary" disabled={!applicable.length || sending} onClick={() => shared.length ? setConfirming(true) : void update("apply", { findings: applyVersion })}>Apply to prototype</button>
+            </div>
+          </div>}
+
+          {clipboardFallback && <label className="review-clipboard">Copy the implementation prompt
+            <textarea aria-label="Implementation prompt" readOnly value={clipboardFallback} onFocus={(e) => e.currentTarget.select()} />
+          </label>}
+
+          {confirming && <div className="review-confirm" role="group" aria-label="Confirm shared source changes">
+            <p>Changes will affect shared source used by {session.frames.filter((f) => shared.includes(f.id)).map(titleOf).join(", ")} and any other previews that use it.</p>
+            <div className="review-handoff-acts">
+              <button type="button" className="review-ghost" onClick={() => setConfirming(false)}>Cancel</button>
+              <button type="button" className="review-primary" disabled={sending} onClick={() => void update("apply", { confirmShared: true, findings: applyVersion })}>Confirm shared edits</button>
+            </div>
+          </div>}
+
+          {failed.length + session.warnings.length > 0 && <details className="review-more-info">
+            <summary>{failed.length + session.warnings.length} capture or review notices</summary>
+            <ul>{failed.map((f) => <li key={f.id}>{titleOf(f)}: {f.error}</li>)}{session.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </details>}
+        </>}
+
+        {error && <p role="alert" className="review-error">{error}</p>}
+        {notice && <p role="status" className="review-notice">{notice}</p>}
+      </div>
+
+      {finding && frame && finding.decision !== "applied" && (
+        <form className="review-feedback review-ask" onSubmit={(event) => {
           event.preventDefault();
-          void update("refine", { findingId: finding.id, revision: finding.revision, feedback: new FormData(event.currentTarget).get("feedback") });
+          submitFeedback();
         }}>
-          <textarea name="feedback" aria-label="Feedback for this finding" placeholder="What should the agent reconsider?" maxLength={2000} required />
-          <button type="submit" disabled={sending}>Queue revision</button>
-        </form>}
-      </>}
-      {accepted.length > 0 && <div className="review-handoff">
-        <span>{accepted.length} accepted</span>
-        <button type="button" disabled={!applicable.length || sending} onClick={() => shared.length ? setConfirming(true) : void update("apply", { findings: applyVersion })}>Apply to prototype</button>
-        <button type="button" onClick={copy}>Copy implementation prompt</button>
-      </div>}
-      {clipboardFallback && <label className="review-feedback">Copy the implementation prompt
-        <textarea aria-label="Implementation prompt" readOnly value={clipboardFallback} onFocus={(e) => e.currentTarget.select()} />
-      </label>}
-      {confirming && <div className="review-confirm" role="group" aria-label="Confirm shared source changes">
-        <p>Changes will affect shared source used by {session.frames.filter((f) => shared.includes(f.id)).map(titleOf).join(", ")} and any other previews that use it.</p>
-        <button type="button" disabled={sending} onClick={() => void update("apply", { confirmShared: true, findings: applyVersion })}>Confirm shared edits</button>
-        <button type="button" onClick={() => setConfirming(false)}>Cancel</button>
-      </div>}
-      {failed.length + session.warnings.length > 0 && <details>
-        <summary>{failed.length + session.warnings.length} capture or review notices</summary>
-        <ul>{failed.map((f) => <li key={f.id}>{titleOf(f)}: {f.error}</li>)}{session.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
-      </details>}
-    </div>}
-    {error && <p role="alert" className="review-error">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
+          <svg className="review-ask-ic" aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M8 2.25c-3.45 0-6.25 2.35-6.25 5.25 0 1.4.66 2.68 1.74 3.62-.15.92-.57 1.76-1.1 2.35a.3.3 0 0 0 .22.5c1.22 0 2.37-.37 3.25-.94.68.18 1.4.27 2.14.27 3.45 0 6.25-2.35 6.25-5.25S11.45 2.25 8 2.25Z" />
+          </svg>
+          <textarea
+            name="feedback"
+            rows={1}
+            aria-label="Feedback for this finding"
+            placeholder={finding.refining ? "Revision queued…" : "Ask a question or request a change..."}
+            maxLength={2000}
+            value={feedbackText}
+            disabled={finding.refining}
+            onChange={(e) => setFeedbackText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submitFeedback();
+              }
+            }}
+          />
+          <button type="submit" className="review-ask-send" aria-label="Send feedback" title="Send" disabled={sending || finding.refining || !feedbackText.trim()}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
+            </svg>
+          </button>
+        </form>
+      )}
+    </div>
   </section>;
 }

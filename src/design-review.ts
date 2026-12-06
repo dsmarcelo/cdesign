@@ -14,7 +14,7 @@ import { reviewNodes, type ReviewPick } from "./review-dom";
 import { screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget } from "./review-variants";
-import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewSession } from "./review-contract";
+import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const TAKES: [string, string][] = [
@@ -152,6 +152,28 @@ const safeValue = (prop: string, value: string) => {
   return /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|transparent|currentcolor|black|white|red|blue|green|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch)\([\d.,% /+-]+\))$/i.test(value);
 };
 
+const safePreviewProp = (prop: string) => /^[a-z][a-z0-9-]{0,48}$/.test(prop) && !/^(?:behavior|content|-moz-binding)$/.test(prop);
+const safePreviewValue = (value: string) => value.length <= 200 && !/(?:url\s*\(|expression\s*\(|@import|javascript:|data:|[;{}<>])/i.test(value);
+
+function normalizePreview(raw: unknown): ReviewPreview | undefined {
+  if (!object(raw)) return undefined;
+  const r = raw as Record<string, any>;
+  const out: ReviewPreview = {};
+  if (object(r.styles)) {
+    const styles: Record<string, string> = {};
+    for (const [k, val] of Object.entries(r.styles).slice(0, 24)) {
+      const prop = k.trim().toLowerCase();
+      const value = typeof val === "string" ? val.trim() : "";
+      if (value && safePreviewProp(prop) && safePreviewValue(value)) styles[prop] = value;
+    }
+    if (Object.keys(styles).length) out.styles = styles;
+  }
+  if (typeof r.text === "string" && r.text.trim() && r.text.trim().length <= 500) {
+    out.text = r.text.trim();
+  }
+  return out.styles || out.text !== undefined ? out : undefined;
+}
+
 function normalization(root: string, value: unknown, frames: ReviewEvidence[], picks: ReviewPick[], allowed: Set<string>, warnings: string[]): ReviewFinding | null {
   const v = value as Record<string, any>;
   if (!object(v) || !allowed.has(v.frameId)) return null;
@@ -163,7 +185,9 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
   const evidence = short(v.evidence), impact = short(v.impact), correction = short(v.correction), verification = short(v.verification);
   if (!evidence || !impact || !correction || !verification || !Number.isInteger(v.priority) || v.priority < 1 || v.priority > 5) return null;
   if (!Array.isArray(v.relatedFrameIds) || v.relatedFrameIds.length > frames.length || v.relatedFrameIds.some((id: unknown) => !frames.some((f) => !f.error && f.id === id))) return null;
+  const preview = target ? normalizePreview(v.preview) : undefined;
   const finding: ReviewFinding = { id: randomUUID(), revision: 1, frameId: frame.id, ...(target ? { elementId: target.id, before: target.styles } : {}),
+    ...(preview ? { preview } : {}),
     evidence, impact, correction, verification, priority: v.priority, relatedFrameIds: [...new Set<string>(v.relatedFrameIds)].filter((id) => id !== frame.id) };
   if (v.operation === undefined || v.operation === null) return finding;
   const { scope, changes } = v.operation;
@@ -838,6 +862,7 @@ ${list.join("\n")}`;
         ...(frame.image ? [`Captured frame: .cdesign/chat-images/${frame.image}`] : []),
         `Evidence: ${f.evidence}`, `Impact: ${f.impact}`,
         ...(f.operation ? [`Scope: ${f.operation.scope}`, `Before: ${JSON.stringify(f.before)}`, `Proposed: ${JSON.stringify(f.operation.changes)}`] : []),
+        ...(f.preview ? [`Previewed change: ${JSON.stringify(f.preview)}`] : []),
         `Expected behavior and verification: ${f.verification}`,
       ].join("\n");
     })].join("\n\n");
