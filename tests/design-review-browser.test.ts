@@ -364,15 +364,11 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
       };
       document.querySelector('[data-frame="closed"] .frame-name').dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
     })()`);
-    const stateAction = "Show actions menu open";
+    await ready("More…");
+    await click("More…");
+    await ready("Show actions menu open");
     await until(() => ev(`window.stateRequests.some(({route, body}) => route === "rank" && body.liveStates?.some(f => f.frameId === "closed" && f.hash === ""))`),
       "Ranking did not receive the live frame snapshot");
-    await until(() => ev(`(() => {
-      if (${button(stateAction)}) return true;
-      const more = ${button("More…")};
-      if (more?.getAttribute("aria-expanded") === "false") more.click();
-      return false;
-    })()`), `Missing button: ${stateAction}`);
     await click("Show actions menu open");
     await until(() => ev(`!!document.querySelector('[data-frame="tsx"] .cv-review-target') &&
       document.querySelector('[data-frame="tsx"] iframe').contentWindow.location.hash === "#actions-menu-open"`), "The eligible state action did not focus the known state");
