@@ -3,30 +3,27 @@ name: Desktop release
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-    inputs:
-      draft:
-        description: "Publish as a draft release (review it on GitHub before it goes public)"
-        required: true
-        type: boolean
-        default: true
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
       - name: Set the desktop version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: version
         run: |
           bun -e '
@@ -37,6 +34,7 @@ jobs:
 
   build-linux:
     needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
@@ -58,6 +56,7 @@ jobs:
   # Include Windows assets when the build succeeds, and publish Linux even if it fails.
   build-windows:
     needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     continue-on-error: true
     env:
@@ -78,14 +77,13 @@ jobs:
 
   publish:
     needs: [verify, build-linux, build-windows]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.verify.outputs.version }}
-      KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -109,8 +107,6 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --draft
           fi
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
-          if [ "$KEEP_DRAFT" != "true" ]; then
-            release_url=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
-            # Let GitHub choose the latest release by version when builds finish out of order.
-            gh api --method PATCH "$release_url" -F draft=false -f make_latest=legacy --jq .html_url
-          fi
+          release_url=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json apiUrl --jq .apiUrl)
+          # Let GitHub choose the latest release by version when builds finish out of order.
+          gh api --method PATCH "$release_url" -F draft=false -f make_latest=legacy --jq .html_url
