@@ -67,7 +67,8 @@ const nextSlot = (frames: FlowFrame[]) =>
   frames.length ? { x: Math.max(...frames.map((f) => f.x + f.w)) + GAP, y: Math.min(...frames.map((f) => f.y)) } : { x: 0, y: 0 };
 
 /** Asks the chat to apply one saved comment now (ChatPane sends it as its own turn; App opens the panel). */
-export const applyComment = (id: string, text: string) => dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id, text } }));
+export const applyComment = (id: string, text: string, page?: string) =>
+  dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id, text, page } }));
 
 /** Mirrors overlay.js .__cd-pop: anchored under the picked element, `file:id · selector`, a one-to-three-line input, Cancel / Add (queue) / Apply (send to chat now). */
 function BoardComment({ element, style, onClose }: { element: BoardElement; style: React.CSSProperties; onClose: () => void }) {
@@ -97,7 +98,7 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
       });
       if (!response.ok) throw new Error();
       const saved = await response.json().catch(() => null);
-      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text);
+      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text, element.page);
       if (input.current?.isConnected) onClose();
     } catch {
       setError("Could not save the comment. Try again.");

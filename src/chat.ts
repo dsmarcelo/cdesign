@@ -282,6 +282,14 @@ export class ProjectChat {
     this.clients.add(c);
   }
   unsubscribe(c: ReadableStreamDefaultController) { this.clients.delete(c); }
+  /** Sends an SSE keepalive comment so tunnel proxies and mobile carriers don't drop idle chat streams. */
+  ping() {
+    if (!this.clients.size) return;
+    const chunk = new TextEncoder().encode(": ping\n\n");
+    for (const c of this.clients) {
+      try { c.enqueue(chunk); } catch { this.clients.delete(c); }
+    }
+  }
 
   /** Stores one attached image; uploads no saved message references are pruned once they are a day old. */
   upload(bytes: Uint8Array) {

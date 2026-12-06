@@ -298,7 +298,7 @@ export function ChatPane({
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
   const caps = providerObj?.capabilities ?? NONE_CAPS;
-  const isReady = providers.find((p) => p.id === selectedProvider)?.state === "ready";
+  const isReady = providerObj?.state === "ready";
   const curSettings = conv ?? fresh;
   const mine = !!conv && activeIds.includes(conv.id);
   const scopeBusy = mine || (!!chatScope && convs.some((c) => c.scope === chatScope.key && activeIds.includes(c.id)));
@@ -513,7 +513,7 @@ export function ChatPane({
           if (ev.conversation.scope) rememberScopeConv(ev.conversation.scope, ev.conversation.id);
           if (curConv?.id !== ev.conversation.id) {
             const sameScope = !ev.conversation.scope || !st.scopeKey || ev.conversation.scope === st.scopeKey;
-            if (!(st.draft && st.posting && sameScope)) break;
+            if (!((st.draft || !curConv) && st.posting && sameScope)) break;
             st.draft = false;
             lsSet("cd-conv", ev.conversation.id);
           }
@@ -640,13 +640,25 @@ export function ChatPane({
       if (nextProv) loadCommands(nextProv);
     };
 
+    const resync = () => {
+      if (document.hidden || !st.loaded) return;
+      void load().then(() => {
+        if (!st.es || st.es.readyState === EventSource.CLOSED) connect();
+      }).catch(() => {});
+    };
+
     (async () => {
       await load().catch(() => showNote("Could not load the chat", true));
       await discover();
       connect();
     })();
 
+    document.addEventListener("visibilitychange", resync);
+    window.addEventListener("online", resync);
+
     return () => {
+      document.removeEventListener("visibilitychange", resync);
+      window.removeEventListener("online", resync);
       st.es?.close();
       clearTimeout(st.armedTimer);
     };
@@ -722,18 +734,18 @@ export function ChatPane({
   const imageIds = attachments.flatMap((a) => (a.id ? [a.id] : []));
 
   /** Chats always run in Full access; old conversations saved as Normal are switched by the next turn. */
-  const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined) =>
+  const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined, scopeOverride?: string | null) =>
     post(
       "/send",
       conv
-        ? { text, provider: selectedProvider, conversationId: conv.id, fullAccess: true, context, images }
-        : { text, provider: selectedProvider, scope: chatScope?.key, fullAccess: true, model: fresh.model, effort: fresh.effort, context, images }
+        ? { text, provider: conv.provider, conversationId: conv.id, fullAccess: true, context, images }
+        : { text, provider: selectedProvider, scope: scopeOverride ?? chatScope?.key, fullAccess: true, model: fresh.model, effort: fresh.effort, context, images }
     );
 
-  const afterPost = async (r: Response) => {
+  const afterPost = async (r: Response, scopeOverride?: string | null) => {
     const { conversationId } = await r.json().catch(() => ({}));
-    if (conversationId) rememberScopeConv(chatScope?.key ?? null, conversationId);
-    if (stateRef.current.draft && conversationId) {
+    if (conversationId) rememberScopeConv(scopeOverride ?? chatScope?.key ?? null, conversationId);
+    if (conversationId && (stateRef.current.draft || stateRef.current.conv?.id !== conversationId)) {
       stateRef.current.draft = false;
       await load(conversationId).catch(() => {});
     }
@@ -777,15 +789,19 @@ export function ChatPane({
   };
 
   /** Apply from a comment box: that one saved comment becomes its own turn (the composer draft, images, selection and other comments stay put). */
-  const applyOne = async (id: string, given?: string) => {
+  const applyOne = async (id: string, given?: string, page?: string) => {
     const text = given ?? comments.find((x) => x.id === id)?.text;
     if (!isReady) return showNote("The comment was saved, but no agent is ready to apply it. Send it later from here.", true);
     if (scopeBusy || posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
     setPosting(true);
     stateRef.current.posting = true;
+    const ctx: Record<string, unknown> = { comments: [id] };
+    const pageFile = page?.split("#")[0] || chatScope?.page || pageCtx?.file;
+    if (pageFile) ctx.page = { file: pageFile };
+    const targetScope = !conv && pageFile ? "page:" + pageFile : undefined;
     try {
-      const r = await postTurn(text ? `Apply this comment: ${text}` : "Apply this comment.", { comments: [id] }, undefined);
-      if (r.ok) await afterPost(r);
+      const r = await postTurn(text ? `Apply this comment: ${text}` : "Apply this comment.", ctx, undefined, targetScope);
+      if (r.ok) await afterPost(r, targetScope);
       else showNote((await r.json().catch(() => ({}))).error || "The comment was saved but could not be sent", true);
     } catch {
       showNote("The comment was saved but cdesign could not be reached", true);
@@ -816,8 +832,14 @@ export function ChatPane({
   applyRef.current = applyOne;
   useEffect(() => {
     const onApply = (e: Event) => {
-      const { id, text } = (e as CustomEvent<{ id?: unknown; text?: unknown }>).detail ?? {};
-      if (typeof id === "string") void applyRef.current(id, typeof text === "string" ? text.slice(0, 2000) : undefined);
+      const { id, text, page } = (e as CustomEvent<{ id?: unknown; text?: unknown; page?: unknown }>).detail ?? {};
+      if (typeof id === "string") {
+        void applyRef.current(
+          id,
+          typeof text === "string" ? text.slice(0, 2000) : undefined,
+          typeof page === "string" ? page : undefined
+        );
+      }
     };
     const onPrompt = (e: Event) => {
       const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};

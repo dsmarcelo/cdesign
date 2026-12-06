@@ -1104,27 +1104,30 @@ export function App() {
             <path d="M6 3v10" />
           </svg>
         </button>
-        {/* Phone only: opens the chat drawer on the full-page view. The canvas has its own floating Chat button. */}
-        {!corner && (
-          <button
-            id="pl"
-            type="button"
-            className={`ic${!leftHidden && sideTab === "chat" ? " on" : ""}`}
-            title="Chat"
-            aria-label="Chat"
-            aria-expanded={!leftHidden}
-            onClick={() => {
-              const isMob = matchMedia("(max-width:700px)").matches;
-              if (isMob && !mob) setMob(true);
-              if (leftHidden) selectTab("chat");
-              setMobHideLeft((h) => !h);
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8l-3.25 2.5v-2.5H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z" />
-            </svg>
-          </button>
-        )}
+        {/* Phone only: opens/minimizes the chat drawer on both the canvas and full-page views. */}
+        <button
+          id="pl"
+          type="button"
+          className={`ic${!leftHidden && sideTab === "chat" ? " on" : ""}`}
+          title="Chat"
+          aria-label="Chat"
+          aria-expanded={!leftHidden}
+          onClick={() => {
+            const isMob = matchMedia("(max-width:700px)").matches;
+            if (isMob && !mob) setMob(true);
+            if (corner) {
+              selectTab("chat");
+              cornerToggle();
+              return;
+            }
+            if (leftHidden) selectTab("chat");
+            setMobHideLeft((h) => !h);
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8l-3.25 2.5v-2.5H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z" />
+          </svg>
+        </button>
         <div className="bar-proj">
           <select
             id="proj"

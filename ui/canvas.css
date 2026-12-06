@@ -40,6 +40,7 @@
 
 .frame{position:absolute}
 .frame.sel{z-index:1}
+.frame:has(.board-comment){z-index:10}
 .frame-label{position:absolute;left:0;right:0;bottom:100%;display:flex;align-items:center;gap:.4em;height:calc(28px / var(--z,1));padding-bottom:calc(6px / var(--z,1));font-size:calc(12px / var(--z,1));color:#a3a3a3;cursor:grab;white-space:nowrap}
 .frame-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .frame-live{flex:none;width:.55em;height:.55em;border-radius:50%;background:#38bdf8;box-shadow:0 0 0 .2em rgba(56,189,248,.22);animation:cc-pulse 1s infinite}
