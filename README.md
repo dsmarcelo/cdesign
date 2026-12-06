@@ -76,7 +76,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 
 ## Desktop app (Linux AppImage, Windows installer)
 
-Every push to `main` that passes CI publishes a versioned Linux AppImage and its update feed on [GitHub Releases](https://github.com/dsmarcelo/cdesign/releases). The release also includes a Windows installer and update feed when the Windows build succeeds. The workflow adds its run number minus one to the patch version in `package.json`, so reruns reuse the same version. Manual runs on `main` default to draft releases.
+Every push to `main` that passes CI publishes a versioned Linux AppImage and its update feed on [GitHub Releases](https://github.com/dsmarcelo/cdesign/releases). The release also includes a Windows installer and update feed when the Windows build succeeds. The workflow adds its run number minus one to the patch version in `package.json`, so reruns reuse the same version. Manual runs on `main` default to draft releases. Pull requests targeting `main` run typecheck and tests without packaging or publishing. Pull request runs also advance the workflow run number, so release patch versions can skip numbers.
 
 The app bundles Bun and the cdesign runtime, runs the same single daemon, and keeps it running in the system tray after you close the window, so agents using `cdesign wait` or MCP keep working until you choose **Quit**.
 

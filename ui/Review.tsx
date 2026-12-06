@@ -124,7 +124,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
         const next: ReviewSession = await reviewAPI("/" + id);
         if (current && version === sequence.current) setSession((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
       } catch (e) {
-        if (current) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
+        if (current && version === sequence.current) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
       } finally { request = false; }
     };
     void read();
@@ -269,6 +269,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }
 
   function dismissReview() {
+    sequence.current++;
     setSession(null);
     setMatch(null);
     setId("");
@@ -295,15 +296,18 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setError("");
     setNotice("");
     setSending(true);
-    sequence.current++;
+    const version = ++sequence.current;
     try {
       const next: ReviewSession = await reviewAPI(`/${id}/${action}`, body);
+      if (version !== sequence.current) return null;
       setSession(next);
       if (action === "refine") setFeedbackText("");
       setConfirming(false);
       return next;
-    } catch (e) { setError((e as Error).message); return null; }
-    finally { setSending(false); }
+    } catch (e) {
+      if (version === sequence.current) setError((e as Error).message);
+      return null;
+    } finally { setSending(false); }
   }
 
   const decide = async (decision: "accepted" | "dismissed" | "pending") => {

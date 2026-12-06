@@ -800,9 +800,13 @@ export function App() {
           return;
         }
         if (e.data === "reload") {
-          try { fr1Ref.current?.contentWindow?.location.reload(); } catch {}
-          if (viewRef.current === "split") {
-            try { fr2Ref.current?.contentWindow?.location.reload(); } catch {}
+          const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
+          for (const frame of frames) {
+            try {
+              const preview = frame?.contentWindow?.location;
+              // Reloading the initial blank document can cancel a preview navigation in flight.
+              if (preview && preview.href !== "about:blank") preview.reload();
+            } catch {}
           }
           fetchFiles();
           refreshMap();

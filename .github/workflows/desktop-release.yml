@@ -3,6 +3,8 @@ name: Desktop release
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       draft:
@@ -16,17 +18,20 @@ permissions:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
       - name: Set the desktop version
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         id: version
         run: |
           bun -e '
@@ -37,6 +42,7 @@ jobs:
 
   build-linux:
     needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     env:
       CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
@@ -58,6 +64,7 @@ jobs:
   # Include Windows assets when the build succeeds, and publish Linux even if it fails.
   build-windows:
     needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     continue-on-error: true
     env:
@@ -78,7 +85,7 @@ jobs:
 
   publish:
     needs: [verify, build-linux, build-windows]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
