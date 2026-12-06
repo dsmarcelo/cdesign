@@ -293,3 +293,39 @@ test("a stale sequence number from an earlier daemon run asks the client to relo
   expect(raw).toContain('"reset"');
   await reader.cancel();
 }, 30000);
+
+test("different page and board scopes run concurrently with isolated history, while the same scope serializes", async () => {
+  const w = world();
+  await w.start();
+  const [r1, r2, rBoard] = await Promise.all([
+    w.post("chat/send", { text: "slow page one", provider: "codex", scope: "page:design/pages/One.tsx" }),
+    w.post("chat/send", { text: "page two", provider: "codex", scope: "page:design/pages/Two.tsx" }),
+    w.post("chat/send", { text: "board review note", provider: "codex", scope: "flow:main" }),
+  ]);
+  expect([r1.status, r2.status, rBoard.status]).toEqual([202, 202, 202]);
+  const [{ conversationId: id1 }, { conversationId: id2 }, { conversationId: idBoard }] = await Promise.all([
+    r1.json() as Promise<{ conversationId: string }>,
+    r2.json() as Promise<{ conversationId: string }>,
+    rBoard.json() as Promise<{ conversationId: string }>,
+  ]);
+  expect(new Set([id1, id2, idBoard]).size).toBe(3);
+  // A second send to the same running page scope is rejected with 409.
+  const dup = await w.post("chat/send", { text: "another on page one", provider: "codex", scope: "page:design/pages/One.tsx" });
+  expect(dup.status).toBe(409);
+  expect((await dup.json() as any).activeConversationId).toBe(id1);
+  // Page two and board finish while page one is still running.
+  await w.until(async () => (await w.snap(id2)).conversation.last === "completed" && (await w.snap(idBoard)).conversation.last === "completed", 15000);
+  expect((await w.snap()).activeIds).toContain(id1);
+  // Stopping page one interrupts only page one.
+  expect((await w.post("chat/stop", { conversationId: id1 })).status).toBe(202);
+  await w.until(async () => !(await w.snap()).busy, 15000);
+  const [s1, s2, sBoard] = await Promise.all([w.snap(id1), w.snap(id2), w.snap(idBoard)]);
+  expect(s1.conversation.scope).toBe("page:design/pages/One.tsx");
+  expect(s1.conversation.last).toBe("interrupted");
+  expect(s2.conversation.scope).toBe("page:design/pages/Two.tsx");
+  expect(s2.conversation.last).toBe("completed");
+  expect(s2.conversation.items.some((i: any) => i.text === "page two")).toBe(true);
+  expect(s2.conversation.items.some((i: any) => i.text === "slow page one")).toBe(false);
+  expect(sBoard.conversation.scope).toBe("flow:main");
+  expect(sBoard.conversation.last).toBe("completed");
+}, 60000);

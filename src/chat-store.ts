@@ -6,6 +6,8 @@ import type { Approval, Item } from "./chat-providers";
 export type Conversation = {
   id: string;
   title: string;
+  /** Optional UI scope key (e.g. "page:design/pages/Home.tsx" or "flow:main") so each page and board keeps its own chat. */
+  scope: string | null;
   provider: string;
   fullAccess: boolean;
   /** Chosen model / reasoning effort; null = the provider default. Saved with the chat so reopening restores it. */
@@ -59,6 +61,7 @@ export function loadConversations(root: string): Conversation[] {
       out.push({
         id: c.id,
         title: typeof c.title === "string" && c.title ? c.title : "Chat",
+        scope: typeof c.scope === "string" && c.scope ? c.scope : null,
         provider: c.provider,
         fullAccess: c.fullAccess !== false,
         model: typeof c.model === "string" && c.model ? c.model : null,

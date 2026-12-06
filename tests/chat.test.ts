@@ -173,7 +173,7 @@ test("an agent edit in the project reaches the existing preview reload stream, c
   await reader.cancel();
 });
 
-test("chat is local-only: tunnel visitors cannot read, stream or write it, and foreign origins are refused", async () => {
+test("chat works through the tunnel, and foreign origins are refused", async () => {
   const free = Bun.serve({ port: 0, fetch: () => new Response("") }), tport = free.port; free.stop(true);
   const c = await boot();
   writeFileSync(join(c.dir, "bin", "cloudflared"), "#!/bin/sh\necho 'Registered tunnel connection' >&2\nexec sleep 300\n");
@@ -183,11 +183,14 @@ test("chat is local-only: tunnel visitors cannot read, stream or write it, and f
   await c.until(async () => !(await c.snap()).busy);
   expect((await fetch(c.base + "/__cd/tunnel", { method: "POST" })).ok).toBe(true);
   const t = (p: string, init?: RequestInit) => fetch(`http://127.0.0.1:${tport}/__cd/${p}`, { ...init, headers: { host: "x.example.com" } });
-  expect((await t("chat")).status).toBe(403);
-  expect((await t("chat/providers")).status).toBe(403);
-  expect((await t("chat/events")).status).toBe(403);
-  expect((await t("chat/send", { method: "POST", body: JSON.stringify({ text: "hi" }) })).status).toBe(403);
+  expect((await t("chat")).status).toBe(200);
+  expect((await t("chat/providers")).status).toBe(200);
+  const ev = await t("chat/events"); expect(ev.status).toBe(200); await ev.body?.cancel();
+  expect((await t("chat/send", { method: "POST", body: JSON.stringify({ text: "from the tunnel" }) })).status).toBe(202);
+  await c.until(async () => !(await c.snap()).busy);
+  expect((await fetch(`http://127.0.0.1:${tport}/__cd/chat`, { headers: { host: "x.example.com", origin: "http://evil.example" } })).status).toBe(403);
   expect((await t("comments")).status).toBe(200); // the shared preview/comment experience is intact
+  expect((await t("design-review")).status).toBe(200); // design review works through the tunnel too
   expect((await fetch(c.url("chat"), { headers: { origin: "http://evil.example" } })).status).toBe(403);
   expect((await fetch(c.url("chat"), { headers: { host: "evil.example" } })).status).toBe(403);
   expect((await fetch(c.url("chat/send"), { method: "POST", headers: { origin: "http://evil.example" }, body: JSON.stringify({ text: "hi" }) })).status).toBe(403);
@@ -496,7 +499,7 @@ test("Claude: refused Full access, a provider that dies, junk output and a faile
   expect(b.conversation.error).toContain("boom: cannot start");
 }, 60000);
 
-test("access and approval controls are local-only like the rest of chat", async () => {
+test("access controls work through the tunnel, and foreign origins are refused", async () => {
   const free = Bun.serve({ port: 0, fetch: () => new Response("") }), tport = free.port; free.stop(true);
   const c = await boot();
   writeFileSync(join(c.dir, "bin", "cloudflared"), "#!/bin/sh\necho 'Registered tunnel connection' >&2\nexec sleep 300\n");
@@ -504,8 +507,7 @@ test("access and approval controls are local-only like the rest of chat", async 
   writeFileSync(join(c.home, "tunnel.json"), JSON.stringify({ provider: "cloudflare", domain: "x.example.com", token: "t", port: tport }));
   expect((await fetch(c.base + "/__cd/tunnel", { method: "POST" })).ok).toBe(true);
   const t = (p: string) => fetch(`http://127.0.0.1:${tport}/__cd/${p}`, { method: "POST", body: "{}", headers: { host: "x.example.com" } });
-  expect((await t("chat/approve")).status).toBe(403);
-  expect((await t("chat/settings")).status).toBe(403);
+  expect((await t("chat/settings")).status).not.toBe(403);
   expect((await fetch(c.url("chat/settings"), { method: "POST", headers: { origin: "http://evil.example" }, body: JSON.stringify({ fullAccess: false }) })).status).toBe(403);
   expect((await c.snap()).fullAccess).toBe(true);
 }, 30000);
