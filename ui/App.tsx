@@ -291,12 +291,6 @@ export function App() {
     if (!corner) { setPagePicks(next); return; }
     ssSet("cd-picks:" + scopeKey, JSON.stringify(next));
     setBoardPicks((old) => ({ ...old, [scopeKey]: next }));
-    if (next.length > 0) {
-      setActiveTab("chat");
-      lsSet("cd-ltab", "chat");
-      setCornerOpen(true);
-      ssSet("cd-flow-chat", "1");
-    }
   }, [corner, scopeKey]);
   const cornerToggle = useCallback(() => {
     setCornerOpen((old) => { ssSet("cd-flow-chat", old ? "" : "1"); return !old; });
@@ -307,13 +301,33 @@ export function App() {
   useEffect(() => {
     if (inMap || !reviewFocus) return;
     const iframe = fr1Ref.current;
-    const el = iframe?.contentDocument && reviewNodes(iframe.contentDocument).find(({ node }) => node.id === reviewFocus.elementId)?.element;
-    if (el && "style" in el) {
-      const restore = showProposal(el as HTMLElement, reviewFocus);
-      el.classList.add("__cd-review");
-      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-      return () => { el.classList.remove("__cd-review"); restore?.(); };
-    }
+    if (!iframe) return;
+    let cleanup: (() => void) | undefined;
+    let attempts = 0;
+    let timer = 0;
+    const attach = () => {
+      cleanup?.();
+      cleanup = undefined;
+      const el = iframe.contentDocument && reviewNodes(iframe.contentDocument).find(({ node }) => node.id === reviewFocus.elementId)?.element;
+      if (el && "style" in el) {
+        const restore = showProposal(el as HTMLElement, reviewFocus);
+        el.classList.add("__cd-review");
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        cleanup = () => { el.classList.remove("__cd-review"); restore?.(); };
+        return true;
+      }
+      return false;
+    };
+    const retry = () => {
+      if (!attach() && ++attempts < 40) timer = window.setTimeout(retry, 75);
+    };
+    retry();
+    iframe.addEventListener("load", attach);
+    return () => {
+      clearTimeout(timer);
+      iframe.removeEventListener("load", attach);
+      cleanup?.();
+    };
   }, [inMap, reviewFocus]);
 
   const toast = useCallback((t: string) => {
@@ -476,7 +490,9 @@ export function App() {
     if (!mapRouteRef.current) return;
     for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]")) {
       try {
-        f.contentWindow?.location.reload();
+        const href = f.contentWindow?.location.href;
+        if (!href || href === "about:blank") f.src = f.src;
+        else f.contentWindow?.location.reload();
       } catch {}
     }
   }, [fetchMap]);
@@ -845,7 +861,7 @@ export function App() {
       }
       const webOpen = (document.getElementById("website-dialog") as HTMLDialogElement | null)?.open;
       const shareOpen = (document.getElementById("share-dialog") as HTMLDialogElement | null)?.open;
-      if (webOpen || shareOpen || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
+      if (webOpen || shareOpen || document.querySelector(".sv-overlay, dialog[open]") || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
       if (e.key === "m" && !e.ctrlKey && !e.metaKey) {
         if (mapRouteRef.current && curRef.current) setCur(curRef.current);
         else goMap();
@@ -855,6 +871,7 @@ export function App() {
       if (e.key === "c" && !mapRouteRef.current) setMode("comment");
       if (e.key === "s" && !mapRouteRef.current) setMode("select");
       if (e.key === "Escape") {
+        if (document.querySelector(".has-review")) return;
         if (modeRef.current) setMode(modeRef.current);
         else goMap();
       }
@@ -1492,7 +1509,7 @@ export function App() {
         </div>
       </main>
 
-      {mob && !leftHidden && !corner && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
+      {mob && !leftHidden && !corner && !reviewActive && <div id="mob-backdrop" onClick={() => setMobHideLeft(true)} />}
 
       <div id="pick">
         {currentProject === null && (

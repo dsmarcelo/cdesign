@@ -184,7 +184,10 @@ export function removeFrame(root: string, id: string, ref: string): boolean {
 
 export function flowText(f: Flow): string {
   const lines = [`${f.title} (${f.file})${f.description ? `\n${f.description}` : ""}`, "frames:"];
-  for (const s of f.frames) lines.push(`  ▢ ${s.id}${s.title ? ` "${s.title}"` : ""}: ${s.page} at ${s.x},${s.y} size ${s.w}×${s.h}`);
+  for (const s of f.frames) {
+    const stackNote = s.stack && s.stack.length > 1 ? ` [stack of ${s.stack.length}: ${s.stack.map((it) => it.page).join(", ")}]` : "";
+    lines.push(`  ▢ ${s.id}${s.title ? ` "${s.title}"` : ""}: ${s.page} at ${s.x},${s.y} size ${s.w}×${s.h}${stackNote}`);
+  }
   if (!f.frames.length) lines.push("  (none)");
   if (f.errors.length) lines.push("problems:", ...f.errors.map((e) => `  ${e}`));
   return lines.join("\n");
@@ -192,6 +195,10 @@ export function flowText(f: Flow): string {
 
 /** Short line for `cdesign page`: the flows (canvas tabs) that show the open file. */
 export function pageFlowNote(root: string, file: string): string {
-  const where = listFlows(root).flatMap((f) => f.frames.filter((s) => baseFile(s.page) === file).map((s) => `${f.id}/${s.id}`));
+  const where = listFlows(root).flatMap((f) =>
+    f.frames
+      .filter((s) => baseFile(s.page) === file || (s.stack?.some((it) => baseFile(it.page) === file) ?? false))
+      .map((s) => `${f.id}/${s.id}`)
+  );
   return where.length ? `Flow: shown as ${where.join(", ")}.` : "";
 }

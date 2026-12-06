@@ -55,7 +55,8 @@ export const frameTitle = (f: FlowFrame) => {
 };
 
 /** Takes and duplicates live in their own variant folder; removing one deletes that folder. */
-const isTake = (f: FlowFrame) => f.page.startsWith("design/prototype/variants/");
+const isTake = (f: FlowFrame) =>
+  [f.page, ...(f.stack ?? []).map((s) => s.page)].some((p) => p.startsWith("design/prototype/variants/"));
 const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || "frame";
 const uniqueId = (frames: FlowFrame[], base: string) => {
   let id = slug(base), n = 2;
@@ -313,15 +314,32 @@ export function Canvas({
   const fitRect = (x: number, y: number, w: number, h: number, maxZoom: number, persist = true, review = false) => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const panel = review ? document.querySelector(".review-corner")?.getBoundingClientRect() : undefined;
+    const vr = viewport.getBoundingClientRect();
+    const cornerEl = document.querySelector(".review-corner");
+    const cornerRect = cornerEl && cornerEl.getClientRects().length ? cornerEl.getBoundingClientRect() : undefined;
+    const panel = review ? cornerRect : undefined;
     const vw = viewport.clientWidth;
     const vh = viewport.clientHeight - (panel ? panel.height + 24 : 0);
     // Room above for the floating mode switch, left for the vertical toolbar, and below for the bottom-center review dock or bottom-right chat card.
     const left = 58, right = review ? 32 : 6;
-    const top = 64, bottom = review ? 24 : 112;
-    const z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+    const top = 64;
+    let bottom = review ? 24 : 112;
+    let z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+    let px = left + (vw - left - right - w * z) / 2 - x * z;
+    let py = top + (vh - top - bottom - h * z) / 2 - y * z;
+    // If the fitted frame's bottom-right resize handle would sit behind a minimized corner chat card, lift it clear of the card.
+    if (!review && cornerEl?.classList.contains("minimized") && cornerRect && cornerRect.height > 0 && cornerRect.width > 0) {
+      const seX = vr.left + px + (x + w) * z;
+      const seY = vr.top + py + (y + h) * z;
+      if (seX + 12 >= cornerRect.left && seY + 12 >= cornerRect.top) {
+        bottom = Math.max(bottom, Math.ceil(vr.bottom - cornerRect.top) + 28);
+        z = Math.max(0.02, Math.min(maxZoom, (vw - left - right) / Math.max(1, w), (vh - top - bottom) / Math.max(1, h)));
+        px = left + (vw - left - right - w * z) / 2 - x * z;
+        py = top + (vh - top - bottom - h * z) / 2 - y * z;
+      }
+    }
     applyZoom(z);
-    panTo(left + (vw - left - right - w * z) / 2 - x * z, top + (vh - top - bottom - h * z) / 2 - y * z, persist);
+    panTo(px, py, persist);
   };
 
   const fit = (only?: FlowFrame[], persist = true) => {
@@ -460,7 +478,6 @@ export function Canvas({
     setMore(false);
     const touch = e.pointerType === "touch";
     const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.board-comment");
-    if (onEmpty && e.button === 0) onEmptyClick?.();
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -680,6 +697,25 @@ export function Canvas({
     onToast?.(`Stacked ${stack.length} pages.`);
   };
 
+  const unstackFrame = (id: string) => {
+    const list = framesRef.current;
+    const target = list.find((f) => f.id === id);
+    if (!target?.stack || target.stack.length < 2) return;
+    const others = list.filter((f) => f.id !== id);
+    const expanded: FlowFrame[] = [];
+    for (let i = 0; i < target.stack.length; i++) {
+      const item = target.stack[i];
+      const slot = i === 0 ? { x: target.x, y: target.y } : nextSlot([...others, ...expanded]);
+      const nextId = i === 0 ? target.id : uniqueId([...others, ...expanded], item.title || item.page.split("/").pop()!.replace(/\.(tsx|html)$/, ""));
+      expanded.push({ id: nextId, page: item.page, ...(item.title ? { title: item.title } : {}), x: slot.x, y: slot.y, w: target.w, h: target.h });
+    }
+    const next = [...others, ...expanded];
+    setFrames(next);
+    save(next, list);
+    onPicks(expanded.map((f) => ({ frameId: f.id, label: frameTitle(f) })));
+    onToast?.(`Unstacked ${expanded.length} pages.`);
+  };
+
   const removeFrame = (id: string) => {
     const list = framesRef.current;
     const next = list.filter((f) => f.id !== id);
@@ -710,6 +746,8 @@ export function Canvas({
     const iframe = viewportRef.current?.querySelector<HTMLIFrameElement>(`[data-frame="${CSS.escape(id)}"] iframe`);
     try { iframe?.contentWindow?.location.reload(); } catch {}
   };
+
+  useEffect(() => { setOpenStackId(null); }, [flowId, visible]);
 
   const chooseTool = useCallback((tool: "select" | "comment") => {
     setHand(false);
@@ -751,7 +789,7 @@ export function Canvas({
     };
     const keyDown = (e: KeyboardEvent) => {
       const target = e.target;
-      if (e.defaultPrevented || (reviewActive && ["enter", "d", "o"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
+      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
@@ -776,7 +814,10 @@ export function Canvas({
       else if (!modified && (key === "delete" || key === "backspace") && selected) removeFrame(selected);
       else if (!modified && key === "enter" && (selected || picked)) {
         const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
-        if (f) onOpen(f.page);
+        if (f) {
+          if (f.stack && f.stack.length > 1) setOpenStackId(f.id);
+          else onOpen(f.page);
+        }
       } else if (!modified && e.shiftKey && (e.code === "Digit1" || key === "!")) fit();
       else if (!modified && e.shiftKey && (e.code === "Digit2" || key === "@")) { const id = selected ?? picked?.frame; if (id) focusFrame(id); }
       else if ((modified && key === "0") || (!modified && !e.shiftKey && key === "0")) setZoomAt(1);
@@ -827,7 +868,7 @@ export function Canvas({
     }
     if (target.closest(".frame-label,.rz")) return;
     const frameObj = framesRef.current.find((f) => f.id === card.dataset.frame);
-    if (frameObj?.stack && frameObj.stack.length > 1 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    if (frameObj?.stack && frameObj.stack.length > 1 && mode !== "comment" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
       setOpenStackId(frameObj.id);
       return;
     }
@@ -1004,7 +1045,7 @@ export function Canvas({
                           />
                         ) : (
                           <>
-                            {runningPages?.has(splitState(f.page)[0]) && (
+                            {(runningPages?.has(splitState(f.page)[0]) || f.stack?.some((s) => runningPages?.has(splitState(s.page)[0]))) && (
                               <span className="frame-live" title="Agent is working on this page" aria-label="Agent working" />
                             )}
                             {stacked && (
@@ -1135,6 +1176,10 @@ export function Canvas({
                   const created = addFrame(item.page, item.title, { w: sf.w, h: sf.h });
                   onToast?.(`Added "${frameTitle(created)}" to the board.`);
                 }}
+                onUnstack={sf.stack && sf.stack.length > 1 ? () => {
+                  unstackFrame(sf.id);
+                  setOpenStackId(null);
+                } : undefined}
               />
             ) : null;
           })()}

@@ -465,6 +465,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const current = () => [...project!.tabs.values()].filter((t) => t.file).sort((a, b) => b.at - a.at)[0] ?? null;
 
     if (p === "/__cd/design-review" || p.startsWith("/__cd/design-review/")) {
+      const origin = req.headers.get("origin");
+      if (origin && (origin === "null" || new URL(origin).host !== hostHeader)) return new Response("forbidden", { status: 403 });
       const review = reviewOf(project);
       const route = /^\/__cd\/design-review(?:\/([a-z0-9-]+)(?:\/([a-z-]+))?)?$/.exec(p);
       if (!route) return json({ error: "Not found" }, 404);

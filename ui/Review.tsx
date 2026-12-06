@@ -105,13 +105,15 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [match, setMatch] = useState<{ matchId: string; matches: Compatible[]; correction: string } | null>(null);
   const [selectedMatches, setSelectedMatches] = useState<number[]>([]);
   const sequence = useRef(0);
-  const finding = session?.findings[index];
+  const safeIndex = session ? Math.min(index, Math.max(0, session.findings.length - 1)) : 0;
+  const finding = session?.findings[safeIndex];
   const frame = session?.frames.find((f) => f.id === finding?.frameId);
   const inStepper = !!(match || (session && started && session.status === "complete" && finding));
   const live = visible && inStepper && !!finding && session?.status === "complete";
+  const runningNow = session?.status === "capturing" || session?.status === "reviewing";
 
   useEffect(() => {
-    if (!id || !visible) return;
+    if (!id || (!visible && !runningNow)) return;
     let current = true;
     let request = false;
     const read = async () => {
@@ -128,7 +130,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     void read();
     const timer = setInterval(read, 750);
     return () => { current = false; clearInterval(timer); };
-  }, [id, storage, visible]);
+  }, [id, runningNow, storage, visible]);
 
   const activeOptions = !!(visible && flowId && picks.length && !session && !match);
   const pickKey = JSON.stringify(picks);
@@ -319,18 +321,22 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     }
   };
 
+  const keyRef = useRef({ canPreview: false, decide: (_d: "accepted" | "dismissed") => {}, exitStepping: () => {}, go: (_i: number) => {}, safeIndex: 0, total: 0 });
+  keyRef.current = { canPreview, decide, exitStepping, go, safeIndex, total: session?.findings.length ?? 0 };
   useEffect(() => {
-    if (!live || !session) return;
+    if (!live) return;
     const down = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]")) return;
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open],.sv-overlay")) return;
       const target = e.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("textarea,input,select,[contenteditable]"))) return;
+      const cur = keyRef.current;
       const key = e.key.toLowerCase();
-      if (key === "o" && canPreview) setOriginal(true);
-      else if (key === "enter" && !(target instanceof Element && target.closest("button,a,[role=button]")) && !e.repeat) decide("accepted");
-      else if (key === "d" && !e.repeat) decide("dismissed");
-      else if (e.key === "ArrowLeft" && index > 0 && !e.repeat) go(index - 1);
-      else if (e.key === "ArrowRight" && index + 1 < session.findings.length && !e.repeat) go(index + 1);
+      if (key === "o" && cur.canPreview) setOriginal(true);
+      else if (key === "escape" && !e.repeat) cur.exitStepping();
+      else if (key === "enter" && !(target instanceof Element && target.closest("button,a,[role=button]")) && !e.repeat) cur.decide("accepted");
+      else if (key === "d" && !e.repeat) cur.decide("dismissed");
+      else if (e.key === "ArrowLeft" && cur.safeIndex > 0 && !e.repeat) cur.go(cur.safeIndex - 1);
+      else if (e.key === "ArrowRight" && cur.safeIndex + 1 < cur.total && !e.repeat) cur.go(cur.safeIndex + 1);
       else return;
       e.preventDefault();
     };
@@ -340,19 +346,20 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     addEventListener("keyup", up);
     addEventListener("blur", release);
     return () => { removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", release); };
-  });
+  }, [live]);
 
   if (!visible) return null;
   const running = session?.status === "capturing" || session?.status === "reviewing";
   const accepted = session?.findings.filter((f) => !f.refining && (f.decision === "accepted" || f.decision === "applied")) ?? [];
   const dismissed = session?.findings.filter((f) => !f.refining && f.decision === "dismissed") ?? [];
   const pendingCount = session?.findings.filter((f) => !f.refining && !f.decision).length ?? 0;
-  const allDecided = !!(session && session.status === "complete" && session.findings.length > 0 && pendingCount === 0);
+  const anyRefining = session?.findings.some((f) => f.refining) ?? false;
+  const allDecided = !!(session && session.status === "complete" && session.findings.length > 0 && pendingCount === 0 && !anyRefining);
   const applicable = accepted.filter((f) => f.decision === "accepted" && f.operation && !f.refining);
   const applyVersion = applicable.map((f) => [f.id, f.revision]);
   const shared = [...new Set(applicable.flatMap((f) => f.sharedFrames ?? []))];
   const failed = session?.frames.filter((f) => f.error) ?? [];
-  const more = actions.filter((a) => !ranked.some((r) => r.actionId === a.actionId));
+  const more = actions.filter((a) => !ranked.some((r) => r.actionId === a.actionId && r.targetId === a.targetId));
   const copy = async () => {
     setClipboardFallback("");
     const text = reviewAPI(`/${id}/handoff`).then((j) => j.text as string);
@@ -378,6 +385,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       const { text } = await reviewAPI(`/${id}/handoff`);
       if (typeof text === "string" && text.trim()) {
         dispatchEvent(new CustomEvent("cd-send-prompt", { detail: { text } }));
+        dismissReview();
       }
     } catch (e) { setError((e as Error).message); }
     finally { setSending(false); }

@@ -8,11 +8,13 @@ export function StackViewer({
   frame,
   onClose,
   onAddToBoard,
+  onUnstack,
   onFrameLoad,
 }: {
   frame: FlowFrame;
   onClose: () => void;
   onAddToBoard: (item: StackItem) => void;
+  onUnstack?: () => void;
   onFrameLoad?: (iframe: HTMLIFrameElement) => void;
 }) {
   const items = frame.stack && frame.stack.length > 0 ? frame.stack : [{ page: frame.page, title: frame.title }];
@@ -20,7 +22,19 @@ export function StackViewer({
   const [view, setView] = useState<"single" | "grid">("single");
   const [holdingOriginal, setHoldingOriginal] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const [stageSize, setStageSize] = useState({ w: 1200, h: 720 });
+
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    backRef.current?.focus({ preventScroll: true });
+    return () => { prev?.focus?.({ preventScroll: true }); };
+  }, []);
+
+  const handleMainFrameLoad = (iframe: HTMLIFrameElement) => {
+    onFrameLoad?.(iframe);
+    try { iframe.contentDocument?.documentElement.classList.add("__cd-live"); } catch {}
+  };
 
   const safeIdx = Math.min(index, items.length - 1);
   const active = items[safeIdx];
@@ -85,7 +99,7 @@ export function StackViewer({
     <div className="sv-overlay" role="dialog" aria-modal="true" aria-label={stackTitle}>
       <header className="sv-bar">
         <div className="sv-bar-left">
-          <button type="button" className="sv-back" onClick={onClose}>
+          <button ref={backRef} type="button" className="sv-back" onClick={onClose}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
               <path d="M10 3.5 5.5 8 10 12.5" />
             </svg>
@@ -99,13 +113,18 @@ export function StackViewer({
         </div>
 
         <div className="sv-bar-right">
+          {onUnstack && (
+            <button type="button" className="sv-unstack" title="Split this stack back into individual frames on the board" onClick={onUnstack}>
+              Unstack
+            </button>
+          )}
           <div className="sv-mode" role="group" aria-label="Layout">
-            <button type="button" className={view === "single" ? "on" : undefined} aria-pressed={view === "single"} title="Single view" onClick={() => setView("single")}>
+            <button type="button" className={view === "single" ? "on" : undefined} aria-pressed={view === "single"} aria-label="Single view" title="Single view" onClick={() => setView("single")}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
                 <rect x="3" y="3" width="10" height="10" rx="2" />
               </svg>
             </button>
-            <button type="button" className={view === "grid" ? "on" : undefined} aria-pressed={view === "grid"} title="Grid view" onClick={() => setView("grid")}>
+            <button type="button" className={view === "grid" ? "on" : undefined} aria-pressed={view === "grid"} aria-label="Grid view" title="Grid view" onClick={() => setView("grid")}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
                 <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
                 <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
@@ -145,7 +164,7 @@ export function StackViewer({
               title={activeLabel}
               className="sv-iframe"
               style={{ width: frame.w, height: frame.h, transform: `scale(${fitZoom})`, display: holdingOriginal && canCompareOriginal ? "none" : "block" }}
-              onLoad={(e) => onFrameLoad?.(e.currentTarget)}
+              onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
             />
             {canCompareOriginal && (
               <iframe
@@ -153,14 +172,14 @@ export function StackViewer({
                 title="Original"
                 className="sv-iframe"
                 style={{ width: frame.w, height: frame.h, transform: `scale(${fitZoom})`, display: holdingOriginal ? "block" : "none" }}
-                onLoad={(e) => onFrameLoad?.(e.currentTarget)}
+                onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
               />
             )}
           </div>
         ) : (
           <div className="sv-grid">
             {items.map((item, i) => {
-              const gw = 300;
+              const gw = Math.min(300, Math.max(180, stageSize.w - 64));
               const gh = Math.min(360, Math.round(gw * (frame.h / frame.w)));
               const gs = Math.min(gw / frame.w, gh / frame.h);
               const label = itemTitle(item, i);
@@ -219,6 +238,24 @@ export function StackViewer({
               );
             })}
           </div>
+          {canCompareOriginal && (
+            <button
+              type="button"
+              className={`sv-orig-btn${holdingOriginal ? " on" : ""}`}
+              aria-pressed={holdingOriginal}
+              title="Hold to compare with the original screen (O)"
+              onPointerDown={(e) => { e.preventDefault(); setHoldingOriginal(true); }}
+              onPointerUp={() => setHoldingOriginal(false)}
+              onPointerLeave={() => setHoldingOriginal(false)}
+              onPointerCancel={() => setHoldingOriginal(false)}
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8Z" />
+                <circle cx="8" cy="8" r="1.8" />
+              </svg>
+              <span>Original</span>
+            </button>
+          )}
           <button type="button" className="sv-add-btn" onClick={() => onAddToBoard(active)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <path d="M8 3.5v9M3.5 8h9" />

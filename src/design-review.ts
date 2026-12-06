@@ -491,7 +491,7 @@ export class DesignReview {
         if (!revised || revised.elementId !== f.elementId || (revised.operation && f.operation && revised.operation.scope !== f.operation.scope))
           throw bad("The agent did not preserve the finding's ID or target.");
         if (!unchanged(this.root, s.sources)) throw stale("The source changed while refining this finding.");
-        Object.assign(f, { operation: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
+        Object.assign(f, { operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
         finish();
       }).catch(finish);
     } catch (e) { finish(e); }
@@ -730,7 +730,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
 Redesign every take in its direction so each one looks clearly different from the original and from the other takes. Keep the same content, data and product purpose; change layout, hierarchy, spacing, typography, color and component treatment.
 Edit only files inside each take's folder (never the original screen, shared files outside the folders, or _variant.json), and keep each entry rendering without errors.${intent ? `\nUser request: ${intent}` : ""}
 ${list.join("\n")}`;
-      const { conversationId } = await this.chat.task(body?.agent, text);
+      const { conversationId } = await this.chat.task(body?.agent, text, "page:" + baseFile(deck.page));
       return { added: [{ frameId: deck.id, label: deck.title ?? deck.id }], conversationId };
     } catch (error) {
       if (published) updateFlow(this.root, flowId, { frames: layout, placementVersion: placementVersion([...layout, deck]) });

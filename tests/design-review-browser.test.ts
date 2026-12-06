@@ -196,7 +196,9 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     await ev(`${unloaded}.removeAttribute("src")`);
     await until(() => ev(`${unloaded}.contentWindow.location.href === "about:blank"`), "The saved-state frame did not unload");
     await click("Review this flow");
-    await ready("Next");
+    await ready("Start review");
+    await click("Start review");
+    await until(() => ev(`!!document.querySelector('.review-shell .review-card')`), "Review stepper did not open");
     const id = await reviewId();
     const s: ReviewSession = await api("/" + id);
     expect(s.status).toBe("complete");
@@ -225,32 +227,35 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     await until(async () => (await pageColor())[0] === "rgb(119, 119, 119)", "Hold O did not show original");
     await cmd("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyO", key: "o" });
     await until(async () => (await pageColor())[0] === "rgb(185, 28, 28)", "Releasing O did not restore proposal");
-    await click("Give feedback");
-    await ev(`document.querySelector(".review-feedback textarea").value="Use a richer red"; document.querySelector(".review-feedback").requestSubmit()`);
-    await click("Next");
+    await ev(`(() => { const ta = document.querySelector(".review-ask textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(ta, "Use a richer red"); ta.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await until(() => ev(`!document.querySelector(".review-ask-send").disabled`), "Feedback send stayed disabled");
+    await ev(`document.querySelector(".review-ask-send").click()`);
+    await ev(`document.querySelector('button[aria-label="Next"]').click()`);
     await until(() => ev(`(() => {
       const f=document.querySelector('[data-frame="tsx"] iframe'), box=document.querySelector('[data-frame="tsx"] .cv-review-target');
       if (!box || !f.contentDocument?.querySelector('button') || f.contentWindow.scrollY < 900) return false;
       const a=box.getBoundingClientRect(), v=document.querySelector('.cv-viewport').getBoundingClientRect(), p=document.querySelector('.review-corner').getBoundingClientRect();
-      return a.width > 0 && Math.abs(a.left+a.width/2-(v.left+p.left-4)/2) < 24
-        && Math.abs(a.top+a.height/2-(v.top+v.bottom)/2) < 35 && f.contentWindow.location.hash==="#actions-menu-open";
+      return a.width > 0 && Math.abs(a.left+a.width/2-(v.left+v.right)/2) < 40
+        && a.bottom < p.top + 12 && f.contentWindow.location.hash==="#actions-menu-open";
     })()`), "Next did not center the scrolled TSX target");
     await cmd("Input.dispatchKeyEvent", { type: "keyDown", code: "KeyD", key: "d" });
     await cmd("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyD", key: "d" });
-    await ready("Dismissed");
+    await until(async () => (await api("/" + id)).findings[1].decision === "dismissed", "Key D did not dismiss finding");
     await ev(`document.querySelector('[data-frame="tsx"] .frame-acts button').click()`);
     await until(() => ev(`document.querySelector("#map").hidden && document.querySelector("#fr").contentWindow.location.hash === "#actions-menu-open"`), "Opening the page lost its frame state");
     await ev("setTimeout(() => history.back(), 50)");
-    await ready("Dismissed");
+    await until(() => ev(`!document.querySelector("#map").hidden && !!document.querySelector(".review-card")`), "Returning from page did not restore the review stepper");
     expect(await reviewId()).toBe(id);
     if (process.env.CDESIGN_REVIEW_PROOF) {
       const shot = await cmd("Page.captureScreenshot", { format: "png" });
       writeFileSync(process.env.CDESIGN_REVIEW_PROOF, Buffer.from(shot.data, "base64"));
     }
-    await click("Previous");
-    await until(() => ev(`document.querySelector(".review-detail h2")?.textContent==="Use a stronger First action color"`), "Revision did not preserve the finding and return it for decision");
+    await ev(`const prev = document.querySelector('button[aria-label="Previous"]'); if (prev && !prev.disabled) prev.click();`);
+    await until(() => ev(`document.querySelector(".review-card h2")?.textContent==="Use a stronger First action color"`), "Revision did not preserve the finding and return it for decision");
     expect((await api("/" + id)).findings[0].id).toBe(s.findings[0].id);
-    await click("Accept");
+    await ev(`document.querySelector(".review-decisions .review-primary").click()`);
+    await until(() => ev(`!!document.querySelector(".review-complete")`), "Review complete card did not appear");
+    await click("Details");
     await ready("Apply to prototype");
     await api("/" + id + "/apply", {}, 409); // same entry's other viewports require confirmation
     const handoff = (await api("/" + id + "/handoff")).text;
@@ -300,12 +305,12 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     put(labelFile, "First");
     await click("Apply to prototype");
     await click("Confirm shared edits");
-    await until(() => ev(`document.querySelector(".review-decisions").textContent.includes("Applied to prototype")`), "Accepted change was not applied");
+    await until(async () => (await api("/" + id)).findings[0].decision === "applied", "Accepted change was not applied");
     expect(readFileSync(join(root, first), "utf8")).toContain('<c-button label="First" style="color: #991b1b;"');
     expect(readFileSync(join(root, first), "utf8")).toContain('<c-button label="Second" />');
     expect(readFileSync(join(root, component), "utf8")).toBe(initialComponent);
     expect((await api("/" + id + "/handoff")).text).toContain("already applied");
-    await click("Close review");
+    await click("Dismiss");
     const selection = [{ frameId: "html", label: "First" }];
     const options = await api("/main/options", { picks: selection });
     expect(options.actions.map((o: any) => o.actionId)).toContain("cross-frame");
@@ -339,7 +344,7 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
       { frameId: "tsx", configuredPage: second + "#actions-menu-open", hash: "#details" },
     ];
     const alternateOptions = await api("/main/options", { picks: statePicks, liveStates: alternate });
-    const alternateRanked = await api("/main/rank", { picks: statePicks, liveStates: alternate });
+    const alternateRanked = await api("/main/rank", { picks: statePicks, liveStates: alternate, intent: "show state" });
     const details = { actionId: "state", targetId: "tsx", label: "Show details" };
     expect(alternateOptions.actions).toContainEqual(details);
     expect(alternateRanked.actions).toContainEqual(details);
@@ -359,6 +364,8 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
       };
       document.querySelector('[data-frame="closed"] .frame-name').dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
     })()`);
+    await ready("More…");
+    await click("More…");
     await ready("Show actions menu open");
     await until(() => ev(`window.stateRequests.some(({route, body}) => route === "rank" && body.liveStates?.some(f => f.frameId === "closed" && f.hash === ""))`),
       "Ranking did not receive the live frame snapshot");
@@ -414,22 +421,22 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     expect(readFileSync(join(root, second), "utf8")).toBe(modified);
 
     const takes = await api("/main/action", { actionId: "takes", targetId: "html", picks: selection });
-    expect(takes.added).toHaveLength(5);
+    expect(takes.added).toHaveLength(1);
     expect(takes.conversationId).toBeTruthy();
-    const takeFrames: { id: string; page: string; title?: string }[] = JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.filter((f: { id: string }) => takes.added.some((a: { frameId: string }) => a.frameId === f.id));
-    const folders = takeFrames.map((f) => f.page.split("/").slice(0, 4).join("/"));
+    const deck: { id: string; page: string; title?: string; originalPage?: string; stack?: { page: string; title?: string }[] } = JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.find((f: { id: string }) => f.id === takes.added[0].frameId);
+    expect(deck.originalPage).toBe(first);
+    expect(deck.stack).toHaveLength(5);
+    const folders = deck.stack!.map((s) => s.page.split("/").slice(0, 4).join("/"));
     expect(new Set(folders).size).toBe(5);
-    expect(new Set(takeFrames.map((f) => f.title)).size).toBe(5);
+    expect(new Set(deck.stack!.map((s) => s.title)).size).toBe(5);
     await until(async () => !(await (await fetch(base + "/__cd/chat")).json()).busy, "Takes turn did not finish");
     const takesPrompt = readFileSync(log, "utf8");
     for (const folder of folders) expect(takesPrompt).toContain(folder);
     await api("/main/discard", { frameId: "html" }, 400);
-    const rejected = takeFrames[0];
-    await api("/main/discard", { frameId: rejected.id });
-    expect(existsSync(join(root, folders[0]))).toBe(false);
-    expect(existsSync(join(root, folders[1]))).toBe(true);
-    expect(JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.some((f: { id: string }) => f.id === rejected.id)).toBe(false);
-    await api("/main/discard", { frameId: rejected.id }, 409);
+    await api("/main/discard", { frameId: deck.id });
+    for (const folder of folders) expect(existsSync(join(root, folder))).toBe(false);
+    expect(JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.some((f: { id: string }) => f.id === deck.id)).toBe(false);
+    await api("/main/discard", { frameId: deck.id }, 409);
     expect(readFileSync(join(root, component), "utf8")).toBe(initialComponent);
 
     put("design/flows/broken.json", JSON.stringify({ title: "Broken", frames: [{ ...frames[0], page: "design/missing.html" }] }));

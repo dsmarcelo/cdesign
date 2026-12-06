@@ -318,12 +318,13 @@ body:not(.review-board):has(.has-review) #lrs{display:none}
     left:8px;right:8px;bottom:calc(12px + env(safe-area-inset-bottom));width:auto;
     height:min(460px,calc(100dvh - 116px));
   }
-  body.review-board.hl #lside.review-corner.minimized{height:auto}
+  body.review-board.hl #lside.review-corner.minimized{display:none}
   body.review-board #lside.review-corner:has(.has-review),
   body:not(.review-board):has(.has-review) #lside{
     left:8px;right:8px;transform:none;width:auto;bottom:calc(12px + env(safe-area-inset-bottom));
     max-height:min(400px,52dvh);
   }
+  .review-card{max-height:calc(52dvh - 76px)}
   .review-corner :is(#chat,#files){padding-bottom:8px}
 }
 @media (pointer:coarse){

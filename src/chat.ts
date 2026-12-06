@@ -193,11 +193,11 @@ export class ProjectChat {
   }
 
   /** A viewer action that edits files: a new chat with the review agent's provider and settings, so progress and approvals show in Chat. */
-  task(agent: unknown, text: string) {
+  task(agent: unknown, text: string, scope?: string | null) {
     const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
     const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
     const provider = selected?.provider ?? (typeof config.id === "string" && Object.hasOwn(PROVIDERS, config.id) ? config.id : "codex");
-    return this.send({ text, provider, model: selected?.model ?? config.model ?? null, effort: selected?.effort ?? config.effort ?? null });
+    return this.send({ text, provider, model: selected?.model ?? config.model ?? null, effort: selected?.effort ?? config.effort ?? null, scope: scope ?? null });
   }
 
   private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number) {
@@ -481,6 +481,7 @@ export class ProjectChat {
         session = Object.assign(s, { provider: provider.id, cid, settings: want });
         this.sessions.set(cid, session);
         this.noteSession(cid);
+        this.evictIdleSessions(cid);
       }
       gen = this.genOf(cid);
       session.settings = want;
@@ -498,6 +499,19 @@ export class ProjectChat {
     const c = run.starting;
     run.starting = null;
     c?.close();
+  }
+
+  /** Keeps live idle provider subprocesses bounded; evicted conversations resume transparently via conv.sessionId. */
+  private evictIdleSessions(keepCid: string) {
+    const MAX_LIVE_SESSIONS = 4;
+    if (this.sessions.size <= MAX_LIVE_SESSIONS) return;
+    for (const [id, s] of this.sessions) {
+      if (this.sessions.size <= MAX_LIVE_SESSIONS) break;
+      if (id === keepCid || this.runs.has(id)) continue;
+      this.noteSession(id);
+      this.sessions.delete(id);
+      s.close();
+    }
   }
 
   /** Remembers the provider session id on the conversation so it can be resumed after the process or daemon is gone. */

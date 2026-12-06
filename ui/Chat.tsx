@@ -383,11 +383,14 @@ export function ChatPane({
     } catch {}
   };
 
+  const loadSeqRef = useRef(0);
   const load = async (cid?: string) => {
+    const seq = ++loadSeqRef.current;
     const st = stateRef.current;
     const scopeKey = st.scopeKey;
     const q = st.draft ? "" : cid || st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "";
     let s = await snapshot(q);
+    if (seq !== loadSeqRef.current) return;
     st.seq = s.seq;
     st.epoch = s.epoch;
     st.loaded = true;
@@ -401,6 +404,7 @@ export function ChatPane({
         st.draft = true;
       } else if (nextConv?.id !== target.id) {
         s = await snapshot(target.id);
+        if (seq !== loadSeqRef.current) return;
         st.seq = s.seq;
         st.epoch = s.epoch;
         nextConv = s.conversation;
