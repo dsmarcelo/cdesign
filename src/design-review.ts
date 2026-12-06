@@ -591,6 +591,8 @@ export class DesignReview {
     const compatible = this.lastChange && this.sessions.get(this.lastChange.sessionId)?.evidence
       .some((f) => frames.some((x) => x.id === f.id && baseFile(x.page) === baseFile(f.page)) &&
         f.nodes.some((n) => this.compatibility(n, f, this.lastChange!) !== null));
+    options.push({ actionId: "duplicate", targetId: target.id, label: `Duplicate and improve ${name}` });
+    if (selected.length === 1) options.push({ actionId: "takes", targetId: target.id, label: `5 takes on ${name}` });
     if (compatible) options.push({ actionId: "cross-frame", targetId: target.id, label: "Make this change in other frames" });
     if (selected.length > 1 || picks.length > 1) options.push({ actionId: "compare", targetId: target.id, label: `Compare ${name}` });
     if (states.length && selected.length === 1) {
@@ -598,8 +600,6 @@ export class DesignReview {
       options.push({ actionId: "state", targetId: states[0].id, label: `Show ${state}` });
       options.push({ actionId: "compare", targetId: states[0].id, label: `Compare ${name} states` });
     }
-    options.push({ actionId: "duplicate", targetId: target.id, label: `Duplicate and improve ${name}` });
-    if (selected.length === 1) options.push({ actionId: "takes", targetId: target.id, label: `5 takes on ${name}` });
     const intent = short(rawIntent, 500)?.toLowerCase() ?? "";
     const preferred = /compar/.test(intent) ? "compare" : /\b(takes|alternatives|directions)\b/.test(intent) ? "takes"
       : /\b(duplicate|copy|improve)\b/.test(intent) ? "duplicate" : /\b(menu|state|open)\b/.test(intent) ? "state" : null;

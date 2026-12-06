@@ -53,6 +53,14 @@ type ReviewProps = {
 
 const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.(html|tsx)/, "") || f.id;
 
+const PINNED_ACTIONS = new Set(["duplicate", "takes"]);
+const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
+  const pinned = all.filter((a) => PINNED_ACTIONS.has(a.actionId));
+  const extra = rankedList.filter((a) => !PINNED_ACTIONS.has(a.actionId));
+  const rest = all.filter((a) => !PINNED_ACTIONS.has(a.actionId) && !extra.some((e) => e.actionId === a.actionId && e.targetId === a.targetId));
+  return [...pinned, ...[...extra, ...rest].slice(0, Math.max(0, 3 - pinned.length))];
+};
+
 export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
@@ -68,8 +76,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [clipboardFallback, setClipboardFallback] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [focusTurn, setFocusTurn] = useState(0);
-  const [suggestions, setSuggestions] = useState<{ key: string; actions: ReviewAction[]; ranked: ReviewAction[] } | null>(null);
-  const [frameStateKey, setFrameStateKey] = useState("");
+  const [suggestions, setSuggestions] = useState<{ key: string; pickKey: string; actions: ReviewAction[]; ranked: ReviewAction[] } | null>(null);
+  const [frameStateKey, setFrameStateKey] = useState(() => JSON.stringify(getFrameStates?.() ?? []));
   const [changeVersion, setChangeVersion] = useState("");
   const [match, setMatch] = useState<{ matchId: string; matches: Compatible[]; correction: string } | null>(null);
   const [selectedMatches, setSelectedMatches] = useState<number[]>([]);
@@ -102,8 +110,20 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const pickKey = JSON.stringify(picks);
   const suggestionKey = JSON.stringify([pickKey, frameStateKey, agent, changeVersion]);
   const currentSuggestions = activeOptions && suggestions?.key === suggestionKey ? suggestions : null;
-  const actions = currentSuggestions?.actions ?? [];
-  const ranked = currentSuggestions?.ranked ?? [];
+  // Instant baseline suggestions in flow mode so "Duplicate and improve" and "5 takes" appear with zero delay while /options loads.
+  const optimisticActions: ReviewAction[] = (() => {
+    if (!activeOptions) return [];
+    const frameIds = [...new Set(picks.map((p) => p.frameId))];
+    if (!frameIds.length) return [];
+    const targetId = frameIds[0];
+    const name = picks.length === 1 && !picks[0].elementId ? picks[0].label : frameIds.length === 1 ? picks[0].label : `${frameIds.length} frames`;
+    const out: ReviewAction[] = [{ actionId: "duplicate", targetId, label: `Duplicate and improve ${name}` }];
+    if (frameIds.length === 1) out.push({ actionId: "takes", targetId, label: `5 takes on ${name}` });
+    return out;
+  })();
+  const displayedSuggestions = currentSuggestions ?? (activeOptions && suggestions?.pickKey === pickKey ? suggestions : null);
+  const actions = displayedSuggestions?.actions ?? optimisticActions;
+  const ranked = displayedSuggestions ? primaryActions(displayedSuggestions.actions, displayedSuggestions.ranked) : optimisticActions;
   useEffect(() => {
     if (!activeOptions) return;
     // Sample only while suggestions are visible. Prototypes can use History API changes without emitting hashchange.
@@ -127,23 +147,21 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     let current = true;
     const currentSnapshot = () => current && JSON.stringify(getFrameStates?.() ?? []) === frameStateKey;
     const query = { picks: JSON.parse(pickKey), agent, intent: getIntent?.(), liveStates: JSON.parse(frameStateKey) };
-    const timer = setTimeout(() => {
-      void reviewAPI(`/${flowId}/options`, query).then(({ actions: choices }: { actions: ReviewAction[] }) => {
-        if (!currentSnapshot()) return;
-        setSuggestions({ key: suggestionKey, actions: choices, ranked: choices.slice(0, 2) });
-        if (choices.length > 3) void reviewAPI(`/${flowId}/rank`, query).then(({ actions }) => {
-          if (currentSnapshot()) setSuggestions((prev) =>
-            prev?.key === suggestionKey ? { ...prev, ranked: actions.slice(0, 2) } : prev);
-        }).catch(() => {});
+    void reviewAPI(`/${flowId}/options`, query).then(({ actions: choices }: { actions: ReviewAction[] }) => {
+      if (!currentSnapshot()) return;
+      setSuggestions({ key: suggestionKey, pickKey, actions: choices, ranked: primaryActions(choices, choices) });
+      if (choices.length > 3) void reviewAPI(`/${flowId}/rank`, query).then(({ actions }) => {
+        if (currentSnapshot()) setSuggestions((prev) =>
+          prev?.key === suggestionKey ? { ...prev, ranked: primaryActions(prev.actions, actions) } : prev);
       }).catch(() => {});
-    }, 180);
-    return () => { current = false; clearTimeout(timer); };
+    }).catch(() => {});
+    return () => { current = false; };
   }, [activeOptions, pickKey, agent, flowId, getIntent, frameStateKey, getFrameStates, suggestionKey]);
 
   async function runAction(action: ReviewAction) {
     const liveStates = getFrameStates?.() ?? [];
     const current = JSON.stringify(liveStates);
-    if (!currentSuggestions || current !== frameStateKey) {
+    if ((!currentSuggestions && !PINNED_ACTIONS.has(action.actionId)) || current !== frameStateKey) {
       setFrameStateKey(current);
       return;
     }
