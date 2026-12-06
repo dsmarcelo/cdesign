@@ -506,17 +506,33 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     expect(multi.data.length).toBeGreaterThan(inlineShot.data.length);
     // Page history belongs to the viewer, including its initial page and both split frames.
     await navigate("/#design/components/ui/Button.tsx", "#fr");
-    await until(() => ev("!!document.querySelector('#fr').contentDocument?.querySelector('button')"));
     const initial = await ev("location.hash.slice(1)");
     expect(initial).toBe("design/components/ui/Button.tsx");
     const homePage = "design/pages/Home.tsx";
+    let viewerCheck = 0;
     const viewerState = async (file: string, split = false) => {
-      await until(() => ev(`location.hash.slice(1)===${JSON.stringify(file)} &&
-        document.querySelector('#files .sel')?.title===${JSON.stringify(file)} &&
-        ${JSON.stringify(split ? ['#fr', '#fr2'] : ['#fr'])}.every(id => {
-          const f = document.querySelector(id);
-          return f.contentWindow.location.pathname==='/p/'+${JSON.stringify(file)} && !!f.contentDocument?.querySelector('button');
-        })`));
+      const check = ++viewerCheck;
+      const frames = split ? ["#fr", "#fr2"] : ["#fr"];
+      try {
+        await until(() => ev(`location.hash.slice(1)===${JSON.stringify(file)} &&
+          document.querySelector('#files .sel')?.title===${JSON.stringify(file)} &&
+          ${JSON.stringify(frames)}.every(id => {
+            const doc = document.querySelector(id)?.contentDocument;
+            return doc?.location.pathname==='/p/'+${JSON.stringify(file)} &&
+              doc.readyState==='complete' && !!doc.querySelector('button');
+          })`));
+      } catch (error) {
+        const state = await ev(`({
+          hash: location.hash,
+          selected: document.querySelector('#files .sel')?.title,
+          frames: ${JSON.stringify(frames)}.map(id => {
+            const doc = document.querySelector(id)?.contentDocument;
+            return { id, url: doc?.URL, ready: doc?.readyState, button: !!doc?.querySelector('button'), error: doc?.querySelector('#__cd-error')?.textContent };
+          })
+        })`).catch(String);
+        const history = await cmd("Page.getNavigationHistory").catch(String);
+        throw new Error(`Viewer history check ${check} expected ${file}. ${JSON.stringify({ state, history })}`, { cause: error });
+      }
       await until(async () => ((await (await fetch(`${base}/__cd/page`)).json()) as any).file === file);
     };
     const selectPage = (file: string) => ev(`document.querySelector('#files button[title="${file}"]').click()`);
@@ -524,6 +540,9 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       const h = await cmd("Page.getNavigationHistory");
       await cmd("Page.navigateToHistoryEntry", {entryId: h.entries[h.currentIndex + offset].id});
     };
+    // A rendered button can appear before its frame finishes loading. Start each
+    // history operation after the preceding preview navigation has completed.
+    await viewerState(initial);
     await selectPage(homePage); await viewerState(homePage);
     await selectPage(initial); await viewerState(initial);
     await browserHistory(-1); await viewerState(homePage);
