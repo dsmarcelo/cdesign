@@ -1,4 +1,4 @@
-import { watch, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
+import { watch, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
@@ -67,6 +67,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   const instance = crypto.randomUUID();
   const startedAt = Date.now();
   const fingerprint = runtimeFingerprint();
+  const runtimeRoot = realpathSync(join(import.meta.dir, ".."));
   let updating = false;
   let shuttingDown = false;
   let pendingChatStarts = 0;
@@ -364,7 +365,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     // ----- daemon-level API -----
     if (!via && p === "/__cd/health" && req.method === "GET") {
-      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, tunnel: tunnel?.url ?? null, projects: projects.size, busy: isBusy() });
+      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, runtimeRoot, tunnel: tunnel?.url ?? null, projects: projects.size, busy: isBusy() });
     }
     if (p === "/__cd/update") {
       if (remote) return json({ error: "Updates are available only in the local viewer." }, 403);

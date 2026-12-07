@@ -66,7 +66,7 @@ mv "$tmp/next" "$SHARE"
 
 mkdir -p "$BIN"
 {
-  printf '#!/usr/bin/env bash\n'
+  printf '#!/usr/bin/env bash\n# cdesign-script-launcher\n'
   printf 'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"\n'
   if [ -n "${CDESIGN_SRC:-}" ]; then printf 'export CDESIGN_INSTALL_LINK=%q\n' "$SHARE"; fi
   printf 'exec %q %q "$@"\n' "$BUN_PATH" "$SHARE/src/cli.ts"

@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/dsmarcelo/cdesign/main/install.ps1 | iex
 
 This creates `%USERPROFILE%\.localin\cdesign.cmd` and adds that folder to your user PATH (open a new terminal afterwards). Dev mode: `$env:CDESIGN_SRC = $PWD; .\install.ps1`.
 
-Register or remove the MCP server later with `cdesign install-mcp [claude|codex|agy|all]` / `cdesign uninstall-mcp`. Dev mode: `CDESIGN_SRC=$PWD ./install.sh` links the install to the checkout.
+Register or remove the MCP server later with `cdesign install-mcp [claude|codex|agy|all]` / `cdesign uninstall-mcp`. Dev mode: `CDESIGN_SRC=$PWD ./install.sh` links the install to the checkout. To remove a script installation, inspect `cdesign uninstall --dry-run`, then run `cdesign uninstall` to confirm. Use `--yes` for a noninteractive uninstall. Removing a linked install leaves its checkout in place.
 
 ### Update a Bash install
 
@@ -61,6 +61,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `page` | Print the page open in the viewer (most recently active tab) and the element selected with the pointer button (`S`) |
 | `review` | Print the batch the user sent from the viewer (run when asked to apply comments) |
 | `wait [--timeout s]` | Run in the background: exits with the next batch of queued comments, which wakes the agent (the viewer no longer queues comments; its Send delivers them through the chat) |
+| `uninstall [--dry-run] [--yes]` | Remove the script installation and its verified MCP registrations. Project data, Bun, and desktop installations are kept. |
 | `install-mcp` / `uninstall-mcp` | Register / remove the MCP server in Claude Code, Codex and agy |
 | `update` | Check for and apply a cdesign update |
 | `mcp` | MCP server (stdio) that teaches agents how to use cdesign |

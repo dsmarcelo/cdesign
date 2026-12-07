@@ -15,6 +15,7 @@ import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
 import { listFlows, readFlow, newFlow, flowText, addFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
+import { uninstallScript } from "./uninstall";
 import { focusDesktop, planOpen, readDesktopInfo } from "./desktop";
 import { beat, skillsDir, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
 
@@ -93,7 +94,7 @@ function printContext(root: string) {
 }
 
 // ---------- daemon lifecycle (one viewer process for every project) ----------
-type DaemonInfo = { port: number; pid: number; startedAt?: number; instance?: string; fingerprint?: string; tunnel?: string | null; busy?: boolean };
+type DaemonInfo = { port: number; pid: number; startedAt?: number; instance?: string; fingerprint?: string; tunnel?: string | null; busy?: boolean; runtimeRoot?: string };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const readDaemon = (): DaemonInfo | null => {
   try {
@@ -433,6 +434,43 @@ Needs ngrok installed and authenticated (\`ngrok config add-authtoken <token>\`)
     const stop = rest[0] === "stop";
     const root = stop ? findRoot(rest[1]) : findRoot(rest[0]);
     await tunnel(await register(root), stop).catch((e) => (console.error(e.message), process.exit(1)));
+    break;
+  }
+  case "uninstall": {
+    try {
+      process.exitCode = await uninstallScript(rest, async (roots) => {
+        const recorded = readDaemon();
+        if (!recorded) return;
+        const running = await probeDaemon(recorded.port);
+        if (readDesktopInfo()?.daemonPort === recorded.port) {
+          console.log("Kept the desktop daemon.");
+          return;
+        }
+        const sameRuntime = (path: string) => roots.some((root) => process.platform === "win32"
+          ? root.toLowerCase() === path.toLowerCase() : root === path);
+        let owned = running?.pid === recorded.pid && !!running.runtimeRoot && sameRuntime(running.runtimeRoot);
+        if (!owned && process.platform === "linux" && running?.pid === recorded.pid) {
+          try {
+            const [, file, command] = readFileSync(`/proc/${recorded.pid}/cmdline`, "utf8").split("\0");
+            owned = (command === "daemon" || command === "serve") && file.endsWith("/src/cli.ts") && sameRuntime(dirname(dirname(file)));
+          } catch { /* no verifiable process command */ }
+        }
+        if (!owned) {
+          if (running?.pid === recorded.pid && running.runtimeRoot) {
+            console.log("Kept the daemon from another installation.");
+            return;
+          }
+          throw new Error("Kept the running daemon because its script installation could not be verified.");
+        }
+        await stopDaemon(recorded);
+        if (alive(recorded.pid) || (await probeDaemon(recorded.port))?.pid === recorded.pid)
+          throw new Error("Could not confirm that the script daemon stopped.");
+        console.log("Stopped the script daemon.");
+      });
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exitCode = 1;
+    }
     break;
   }
   case "close": {
@@ -810,6 +848,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   mcp                                   MCP server (stdio): tells agents how to use cdesign
   install-mcp [claude|codex|agy|all]    register the MCP server with agents found on this machine
   uninstall-mcp [claude|codex|agy|all]  remove it again
+  uninstall [--dry-run] [--yes]       remove a script installation and preserve project data
   update                                check for and install a cdesign update
   skills [get <name>]                    list bundled skills, or read one
   context [list|find <words>|get <id>|for <path>] [--offset n]
