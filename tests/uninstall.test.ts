@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -161,4 +161,46 @@ test.skipIf(!linux)("state collisions, an unknown directory, and symlinked paren
   expect(existsSync(join(unrelated, "data"))).toBe(true);
   expect(existsSync(f.launch)).toBe(true);
   expect(existsSync(f.mcpLog)).toBe(false);
+});
+
+test.skipIf(!linux)("both project registries protect a project nested in the archive", async () => {
+  const f = fixture();
+  f.archive(); f.launcher();
+  const nested = join(f.install, "customer-project");
+  const override = join(f.tmp, "override-state");
+  f.put(join(nested, "design", "page.html"), "<p>preserve project</p>");
+  f.put(join(f.state, "projects.json"), JSON.stringify([nested]));
+  f.put(join(override, "projects.json"), "[]");
+  const dry = await f.run(["--dry-run"], { CDESIGN_HOME: override });
+  expect(dry.code).toBe(1);
+  expect(dry.err).toContain(nested);
+  f.put(join(f.state, "projects.json"), "[]");
+  f.put(join(override, "projects.json"), JSON.stringify([nested]));
+  const apply = await f.run(["--yes"], { CDESIGN_HOME: override });
+  expect(apply.code).toBe(1);
+  expect(apply.err).toContain(nested);
+  expect(existsSync(join(nested, "design", "page.html"))).toBe(true);
+  expect(existsSync(f.mcpLog)).toBe(false);
+});
+
+test.skipIf(!linux || process.getuid?.() === 0)("a failed custom archive removal retains its launcher and can resume after losing internal provenance", async () => {
+  const f = fixture();
+  const custom = join(f.tmp, "custom-install");
+  const lockedDir = join(custom, "locked");
+  f.archive(custom); f.launcher(custom); f.entry(custom); f.registration(custom);
+  f.put(join(lockedDir, "locked.txt"), "locked");
+  chmodSync(lockedDir, 0o500);
+  try {
+    const failed = await f.run(["--yes"]);
+    expect(failed.code, failed.out).toBe(1);
+    expect(failed.err).toContain("Could not remove");
+    for (const path of [f.launch, f.desktop, f.codex, custom + ".uninstall.json"]) expect(existsSync(path)).toBe(true);
+    expect(existsSync(f.mcpLog)).toBe(false);
+  } finally { chmodSync(lockedDir, 0o700); }
+  // Exercise a retry with the same remaining root after the recursive pass removed provenance.
+  rmSync(join(custom, ".install.json"), { force: true });
+  rmSync(join(custom, "src"), { force: true, recursive: true });
+  const resumed = await f.run(["--yes"]);
+  expect(resumed.code, resumed.err).toBe(0);
+  for (const path of [custom, custom + ".uninstall.json", f.launch, f.desktop, f.codex]) expect(existsSync(path)).toBe(false);
 });

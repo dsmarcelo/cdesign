@@ -40,6 +40,17 @@ jobs:
             console.log(`version=${major}.${minor}.${releasePatch}`);
           ' >> "$GITHUB_OUTPUT"
 
+  verify-windows-safety:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun test tests/windows-safety.test.ts
+
   build-linux:
     needs: verify
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
