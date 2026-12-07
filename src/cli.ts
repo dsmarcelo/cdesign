@@ -93,7 +93,7 @@ function printContext(root: string) {
 }
 
 // ---------- daemon lifecycle (one viewer process for every project) ----------
-type DaemonInfo = { port: number; pid: number; startedAt?: number; instance?: string; fingerprint?: string; tunnel?: string | null };
+type DaemonInfo = { port: number; pid: number; startedAt?: number; instance?: string; fingerprint?: string; tunnel?: string | null; busy?: boolean };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const readDaemon = (): DaemonInfo | null => {
   try {
@@ -207,7 +207,8 @@ async function ensureDaemon(port?: string) {
   const checkPort = port ? +port : DEFAULT_PORT;
   const s = await liveDaemon(checkPort);
   if (s) {
-    if (!stale(s)) return s;
+    // Desktop owns its runtime and its update lifecycle. MCP may run from a different checkout.
+    if (readDesktopInfo()?.daemonPort === s.port || s.busy || !stale(s)) return s;
     await stopDaemon(s, { preserveTunnel: true });
     return spawnDaemon(port ?? String(s.port), s.pid);
   }

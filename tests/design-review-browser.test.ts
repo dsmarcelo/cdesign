@@ -98,7 +98,7 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${process.execPath} ${claudeFixture} "$@"\n`, { mode: 0o755 });
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: {
-    ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log, FAKE_CLAUDE_LOG: join(dir, "claude.log"),
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", CDESIGN_CHAT_STOP_GRACE_MS: "200", FAKE_CODEX_LOG: log, FAKE_CLAUDE_LOG: join(dir, "claude.log"),
   }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {
@@ -420,12 +420,119 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     await api("/" + staleRun.id + "/apply", {}, 409);
     expect(readFileSync(join(root, second), "utf8")).toBe(modified);
 
-    const takes = await api("/main/action", { actionId: "takes", targetId: "html", picks: selection });
-    expect(takes.added).toHaveLength(1);
+    const readFrames = () => JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames;
+    const snapshot = async (cid: string) => (await fetch(base + "/__cd/chat?c=" + cid)).json();
+    const chatClick = (label: string) => ev(`[...document.querySelectorAll("#chat button")].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+    put("takes-test-mode", "fail");
+    const takes = await api("/main/action", { actionId: "takes", targetId: "html", picks: selection, intent: "Use the original content" });
     expect(takes.conversationId).toBeTruthy();
-    const deck: { id: string; page: string; title?: string; originalPage?: string; stack?: { page: string; title?: string }[] } = JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames.find((f: { id: string }) => f.id === takes.added[0].frameId);
+    const cid = takes.conversationId;
+    const failed = await until(async () => {
+      const { conversation } = await snapshot(cid);
+      return conversation.last === "failed" && conversation;
+    }, "Fixture provider failure was not recorded");
+    const stagedFolders = (run: typeof failed) => run.takes.deck.stack.map((s: { page: string }) => s.page.split("/").slice(0, 4).join("/")) as string[];
+    for (const folder of stagedFolders(failed)) expect(existsSync(join(root, folder))).toBe(false);
+    expect(readFrames().some((f: { id: string }) => f.id === failed.takes.deck.id)).toBe(false);
+
+    // Open an older chat first, then fail just the chooser request for the staged generation.
+    const older = await fetch(base + "/__cd/chat/send", { method: "POST", body: JSON.stringify({ text: "Existing board chat", scope: "flow:other" }) }).then(r => r.json());
+    await until(async () => (await snapshot(older.conversationId)).conversation.last === "completed", "Older chat did not finish");
+    await ev(`dispatchEvent(new CustomEvent("cd-open-chat", {detail:${JSON.stringify(older.conversationId)}}))`);
+    const chatTitle = () => ev("document.querySelector('.cc-title-text')?.textContent");
+    await until(async () => (await chatTitle()) === "Existing board chat", "Older chat was not selected");
+    await ev(`{
+      const original = window.fetch;
+      window.fetch = (url, ...args) => url === ${JSON.stringify("/__cd/chat?c=" + cid)}
+        ? Promise.reject(new TypeError("fixture connection loss")) : original(url, ...args);
+      window.restoreFixtureFetch = () => { window.fetch = original; };
+      document.querySelector(".cc-title").click();
+      document.querySelector(${JSON.stringify(`[data-id="${cid}"] .cc-open`)}).click();
+    }`);
+    await until(() => ev("document.querySelector('#chat')?.textContent.includes('Could not open that chat')"), "Chooser failure was not visible");
+    expect(await chatTitle()).toBe("Existing board chat");
+    await ev("window.restoreFixtureFetch()");
+    await chatClick("Retry opening");
+    await until(() => ev("document.querySelector('#chat')?.textContent.includes('The run failed.')"), "Run failure was not visible after reopening");
+    expect((await snapshot(cid)).conversation.items.filter((item: { kind: string }) => item.kind === "user")).toHaveLength(1);
+
+    put("takes-test-mode", "stop");
+    await chatClick("Retry run");
+    const running = await until(async () => {
+      const { conversation } = await snapshot(cid);
+      return conversation.status === "running" && conversation.turnId && conversation;
+    }, "Retry did not start");
+    for (const entry of running.takes.deck.stack) {
+      expect(readFileSync(join(root, entry.page), "utf8")).toContain("fixture staged work");
+    }
+    await until(() => existsSync(join(root, "takes-child-ready")), "The fixture tool process did not start");
+    const pids: { provider: number; child: number } = JSON.parse(readFileSync(join(root, "takes-processes.json"), "utf8"));
+    const canRun = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return process.platform !== "linux" || !readFileSync("/proc/" + pid + "/stat", "utf8").split(") ").at(-1)?.startsWith("Z");
+      } catch { return false; }
+    };
+    expect(canRun(pids.provider)).toBe(true);
+    expect(canRun(pids.child)).toBe(true);
+    const changed = readFrames().map((f: { id: string; title?: string }) => f.id === "html" ? { ...f, title: "Concurrent board edit" } : f);
+    put(flowFile, JSON.stringify({ title: "Checkout", frames: changed }));
+    await until(() => ev("!!document.querySelector('#chat .cc-form .stop')?.offsetParent"), "Stop was not available");
+    await ev("document.querySelector('#chat .cc-form .stop').click()");
+    const interrupted = await until(async () => {
+      const { conversation } = await snapshot(cid);
+      return conversation.last === "interrupted" && conversation;
+    }, "Stop was not recorded");
+    expect(canRun(pids.provider)).toBe(false);
+    await until(() => !canRun(pids.child), "The fixture tool process survived cancellation");
+    await Bun.sleep(3100);
+    expect(existsSync(join(root, "takes-child-late"))).toBe(false);
+    expect(existsSync(join(root, "takes-provider-late"))).toBe(false);
+    expect(JSON.stringify((await snapshot(cid)).conversation.items)).not.toContain("Late output");
+    expect(readFrames()).toEqual(changed);
+    for (const folder of stagedFolders(interrupted)) expect(existsSync(join(root, folder))).toBe(false);
+
+    // Reload the board, retry explicitly, and reject another request for the same old attempt.
+    await ev("window.beforeTakesReload = true");
+    await cmd("Page.reload");
+    const savedChoice = JSON.stringify(`[data-id="${cid}"] .cc-open`);
+    await until(() => ev(`!window.beforeTakesReload && !!document.querySelector(${savedChoice})`), "Chat history did not load after reload");
+    await ev(`document.querySelector(".cc-title").click(); document.querySelector(${savedChoice}).click();`);
+    await until(() => ev("[...document.querySelectorAll('#chat button')].some(b => b.textContent === 'Retry run')"), "Interrupted run was not restored");
+    put("takes-test-mode", "complete");
+    await ev(`{
+      const original = window.fetch;
+      window.retryClicks = 0;
+      window.fetch = async (url, ...args) => {
+        if (url !== "/__cd/chat/retry") return original(url, ...args);
+        window.retryClicks++;
+        const replies = await Promise.all([original(url, ...args), original(url, ...args)]);
+        window.retryStatuses = replies.map(r => r.status).sort();
+        return replies.find(r => r.ok) ?? replies[0];
+      };
+      const retry = [...document.querySelectorAll("#chat button")].find(b => b.textContent === "Retry run");
+      retry.click();
+      retry.click();
+    }`);
+    const completed = await until(async () => {
+      const { conversation } = await snapshot(cid);
+      return conversation.last === "completed" && conversation;
+    }, "Generation retry did not finish");
+    expect(await ev("window.retryClicks")).toBe(1);
+    expect(await ev("window.retryStatuses")).toEqual([202, 409]);
+    expect(completed.items.filter((item: { kind: string }) => item.kind === "user")).toHaveLength(3);
+    const staleRetry = await fetch(base + "/__cd/chat/retry", { method: "POST", body: JSON.stringify({
+      conversationId: cid, itemId: interrupted.items.filter((item: { kind: string }) => item.kind === "user").at(-1).id,
+    }) });
+    expect(staleRetry.status).toBe(409);
+    expect(readFrames()).toHaveLength(changed.length + 1);
+    expect(readFrames().find((f: { id: string }) => f.id === "html").title).toBe("Concurrent board edit");
+    const deck: { id: string; page: string; title?: string; originalPage?: string; stack?: { page: string; title?: string }[] } =
+      readFrames().find((f: { id: string }) => f.id === completed.takes.deck.id);
     expect(deck.originalPage).toBe(first);
     expect(deck.stack).toHaveLength(5);
+    for (const [i, entry] of deck.stack!.entries())
+      expect(readFileSync(join(root, entry.page), "utf8")).toContain(`fixture staged work ${i + 1}`);
     const folders = deck.stack!.map((s) => s.page.split("/").slice(0, 4).join("/"));
     expect(new Set(folders).size).toBe(5);
     expect(new Set(deck.stack!.map((s) => s.title)).size).toBe(5);

@@ -7,6 +7,8 @@ import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
 import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
+import { discardTakes, publishTakes, type TakesAttempt } from "./review-variants";
+import { readFlow } from "./flows";
 export type { Conversation };
 
 /** Per-project chat state: saved conversations (./chat-store) plus concurrent per-scope running turns. Events never touch the preview broadcast (`push` in server.ts). */
@@ -23,13 +25,16 @@ export type ChatEvent =
   | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
   | ProviderEvent
   | { type: "reset" }
+  | { type: "stop.requested" }
+  | { type: "stop.failed"; error: string }
   | { type: "list" } // conversations were created, renamed or deleted: refetch the list
   | { type: "settings"; fullAccess: boolean; conversationId?: string; model?: string | null; effort?: string | null };
 /** `cid` is the conversation an event belongs to. */
 type Logged = ChatEvent & { seq: number; cid?: string };
 
+type SendOptions = { takes?: TakesAttempt; replay?: Conversation["items"][number] };
 type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
-type ActiveRun = { cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; starting: { close(): void } | null };
+type ActiveRun = { cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
 const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
@@ -46,6 +51,7 @@ export function apply(conv: Conversation, ev: ChatEvent) {
   const find = (id: string) => conv.items.find((i) => i.id === id);
   switch (ev.type) {
     case "turn.begin":
+      conv.retrySettings = { model: ev.conversation.model, effort: ev.conversation.effort, fullAccess: ev.conversation.fullAccess };
       conv.status = "running"; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
       conv.items.push({ id: ev.itemId, kind: "user", text: ev.text, ...(ev.context?.length ? { context: ev.context } : {}), ...(ev.images?.length ? { images: ev.images } : {}) });
       break;
@@ -64,8 +70,10 @@ export function apply(conv: Conversation, ev: ChatEvent) {
     }
     case "approval.requested": if (!conv.approvals.some((a) => a.id === ev.approval.id)) conv.approvals.push({ ...ev.approval }); break;
     case "approval.resolved": conv.approvals = conv.approvals.filter((a) => a.id !== ev.id); break;
+    case "stop.requested": conv.stopping = true; conv.error = null; break;
+    case "stop.failed": conv.stopping = false; conv.error = ev.error; break;
     case "turn.completed":
-      conv.status = "idle"; conv.turnId = null; conv.approvals = []; conv.last = ev.status;
+      conv.status = "idle"; conv.stopping = false; conv.turnId = null; conv.approvals = []; conv.last = ev.status;
       conv.error = ev.status === "failed" ? ev.error ?? "The turn failed" : null;
       for (const it of conv.items) if (it.status === "inProgress") it.status = ev.status === "completed" ? "completed" : ev.status; // partial output stays, but nothing looks live
       break;
@@ -134,6 +142,7 @@ export class ProjectChat {
   /** Changes with every daemon run: a client holding a sequence number from an earlier run must reload the snapshot. */
   private epoch = rid();
   private clients = new Set<ReadableStreamDefaultController>();
+  private closing = false;
   private closed = false;
   private fullAccess: boolean;
   constructor(public root: string) {
@@ -144,6 +153,15 @@ export class ProjectChat {
         c.status = "idle";
         c.last = "interrupted";
         c.error = INTERRUPTED;
+        if (c.takes) {
+          if (readFlow(root, c.takes.recipe.flowId).frames.some((f) => f.id === c.takes!.deck.id && f.page === c.takes!.deck.page)) {
+            c.last = "completed";
+            c.error = null;
+          } else {
+            c.stopUnconfirmed = true;
+            c.error = "Interrupted before cdesign could confirm that the provider stopped. The unfinished takes are still staged.";
+          }
+        }
         for (const it of c.items) if (it.status === "inProgress") it.status = "interrupted";
         saveConversation(root, c);
       }
@@ -178,7 +196,7 @@ export class ProjectChat {
     const result = this.reviewQueue.then(async () => {
       if (!selected && (settings.model || settings.effort)) await checkSettings(provider.id, settings.model ?? null, settings.effort ?? null);
       while (this.reviewActive && !this.closed) await Bun.sleep(100);
-      if (this.closed) throw new ChatError(409, "The project was closed");
+      if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
       this.reviewActive = true;
       this.emit({ type: "list" }, null);
       try {
@@ -193,15 +211,20 @@ export class ProjectChat {
   }
 
   /** A viewer action that edits files: a new chat with the review agent's provider and settings, so progress and approvals show in Chat. */
-  task(agent: unknown, text: string, scope?: string | null) {
+  task(agent: unknown, text: string, scope?: string | null, options?: SendOptions & { conversationId?: string }) {
     const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
     const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
     const provider = selected?.provider ?? (typeof config.id === "string" && Object.hasOwn(PROVIDERS, config.id) ? config.id : "codex");
-    return this.send({ text, provider, model: selected?.model ?? config.model ?? null, effort: selected?.effort ?? config.effort ?? null, scope: scope ?? null });
+    return this.send({
+      text, provider, conversationId: options?.conversationId, scope: scope ?? null,
+      model: selected?.model ?? config.model ?? null,
+      effort: selected?.effort ?? config.effort ?? null,
+      ...(options?.replay ? selected?.retrySettings : {}),
+    }, options);
   }
 
   private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number) {
-    if (this.closed) throw new ChatError(409, "The project was closed");
+    if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
     let child: { close(): void } | undefined;
     let done = false;
     const task = new Promise<string>((resolve, reject) => {
@@ -285,7 +308,7 @@ export class ProjectChat {
   /** Sends an SSE keepalive comment so tunnel proxies and mobile carriers don't drop idle chat streams. */
   ping() {
     if (!this.clients.size) return;
-    const chunk = new TextEncoder().encode(": ping\n\n");
+    const chunk = new TextEncoder().encode(": ping\nevent: heartbeat\ndata: {}\n\n");
     for (const c of this.clients) {
       try { c.enqueue(chunk); } catch { this.clients.delete(c); }
     }
@@ -303,12 +326,32 @@ export class ProjectChat {
     return c;
   }
 
-  async send(body: unknown): Promise<{ conversationId: string }> {
+  retryInput(body: unknown) {
+    const b = body as { conversationId?: string; itemId?: string } | null;
+    const conv = this.conversation(b?.conversationId);
+    const item = conv.items.filter((i) => i.kind === "user").at(-1);
+    if (conv.stopUnconfirmed) throw new ChatError(409, conv.error ?? "The previous provider may still be running.");
+    if (this.runs.has(conv.id) || !item?.text || item.id !== b?.itemId ||
+        (conv.last !== "failed" && conv.last !== "interrupted"))
+      throw new ChatError(409, "That run can no longer be retried.");
+    return { conv, item };
+  }
+
+  retry(body: unknown) {
+    const { conv, item } = this.retryInput(body);
+    if (item.text!.startsWith("Design 5 distinct takes on ") && item.text!.includes("Folder: design/prototype/variants/") && !conv.takes)
+      throw new ChatError(409, "This older generation has existing output folders. Start a new generation from the board if needed.");
+    return this.send({ conversationId: conv.id, text: item.text, images: item.images, ...conv.retrySettings }, { replay: item });
+  }
+
+  async send(body: unknown, options?: SendOptions): Promise<{ conversationId: string }> {
+    if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
     const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text) throw new ChatError(400, "Write a message first");
     if (text.length > MAX_PROMPT) throw new ChatError(400, `Message is too long (max ${MAX_PROMPT} characters)`);
     let conv = b.conversationId === undefined ? null : this.conversation(b.conversationId);
+    if (conv?.stopUnconfirmed) throw new ChatError(409, conv.error ?? "The previous provider may still be running.");
     const provider = PROVIDERS[typeof b.provider === "string" ? b.provider : conv?.provider ?? "codex"];
     if (!provider) throw new ChatError(400, "Unknown agent");
     if (conv && conv.provider !== provider.id) throw new ChatError(400, "A conversation keeps its agent; start a new chat to use another one");
@@ -318,8 +361,9 @@ export class ProjectChat {
     const effort = settingOf(b.effort, "effort") ?? (b.effort === undefined ? conv?.effort ?? null : null);
     // a command the agent runs itself (`/compact`) is sent exactly as typed: no design context, and the comments stay undelivered
     const local = !!provider.isLocal?.(text);
-    const context = local ? [] : resolveContext(this.root, b.context);
+    const context = local ? [] : options?.replay ? (options.replay.context ?? []) as ContextRef[] : resolveContext(this.root, b.context);
     const images = resolveImages(this.root, b.images);
+    const prompt = withContext(text, context);
     if (local && images.length) throw new ChatError(400, "Images cannot be sent with a command the agent runs itself");
     const scope = scopeOf(b.scope);
     const conflict = this.conflictFor(conv, scope);
@@ -332,7 +376,10 @@ export class ProjectChat {
       await checkSettings(provider.id, model, effort);
     }
     // validation may have awaited: look everything up again, then admit synchronously into `this.runs`
+    if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
     conv = b.conversationId === undefined ? null : this.conversation(b.conversationId);
+    if (options?.replay && conv?.items.filter((i) => i.kind === "user").at(-1)?.id !== options.replay.id)
+      throw new ChatError(409, "That run can no longer be retried.");
     const again = this.conflictFor(conv, scope);
     if (again) {
       const at = this.convs.get(again);
@@ -346,6 +393,7 @@ export class ProjectChat {
     }
     const scopeKey = conv.scope ?? scope ?? "__global__";
     this.runs.set(conv.id, { cid: conv.id, scopeKey, stopping: false, starting: null });
+    conv.takes = options?.takes;
     conv.updatedAt = Date.now();
     conv.model = model; conv.effort = effort;
     if (!created && typeof b.fullAccess === "boolean") conv.fullAccess = b.fullAccess;
@@ -354,7 +402,6 @@ export class ProjectChat {
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
     this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
-    const prompt = withContext(text, context);
     const pageHint = !local && conv.scope?.startsWith("page:") ? ` Focus your edits on ${conv.scope.slice(5)} unless the user explicitly asks to change another file.` : "";
     void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
     return { conversationId: conv.id };
@@ -363,10 +410,38 @@ export class ProjectChat {
   private finish(cid: string, status: TurnStatus, error?: string) {
     const run = this.runs.get(cid);
     if (!run) return;
+    return run.finishing ??= this.finishRun(run, status, error).finally(() => { run.finishing = undefined; });
+  }
+
+  private async finishRun(run: ActiveRun, status: TurnStatus, error?: string) {
+    const { cid } = run;
     clearTimeout(run.stopTimer);
     const conv = this.convs.get(cid);
-    if (conv) conv.updatedAt = Date.now();
     this.noteSession(cid);
+    if (status !== "completed" || run.stopping || conv?.takes) {
+      this.bumpGen(cid);
+      try { await (this.sessions.get(cid) ?? run.starting)?.terminate(); }
+      catch (e) {
+        run.stopping = false;
+        this.emit({ type: "stop.failed", error: "Could not confirm that the provider stopped: " + (e as Error).message }, cid);
+        this.flush();
+        return;
+      }
+      run.starting = null;
+      this.sessions.delete(cid);
+    }
+    if (run.stopping) status = "interrupted";
+    if (conv) conv.updatedAt = Date.now();
+    if (conv?.takes) {
+      if (status === "completed") {
+        try { publishTakes(this.root, conv.takes); }
+        catch (e) { status = "failed"; error = (e as Error).message; }
+      }
+      if (status !== "completed") {
+        try { discardTakes(this.root, conv.takes); }
+        catch (e) { status = "failed"; error = "Could not clean up the unfinished takes: " + (e as Error).message; }
+      }
+    }
     this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
     this.flush();
@@ -473,19 +548,18 @@ export class ProjectChat {
           onSpawn: (child) => {
             const run = this.runs.get(cid);
             if (mine === this.genOf(cid) && !this.closed && run) run.starting = child;
-            else child.close();
+            else void child.terminate().catch(() => {});
           },
           onEvent: (e) => { if (mine === this.genOf(cid)) this.onProvider(cid, e); },
           onExit: (msg) => {
             if (mine !== this.genOf(cid)) return;
             this.noteSession(cid);
-            this.sessions.delete(cid);
             this.finish(cid, "failed", why(msg));
           },
         });
         const run = this.runs.get(cid);
-        if (run) run.starting = null;
-        if (this.closed || gen !== this.genOf(cid) || !run) return s.close(); // Stop or a newer start overtook this slow startup: never run the canceled prompt
+        if (this.closed || gen !== this.genOf(cid) || !run) return void s.terminate().catch(() => {}); // Stop or a newer start overtook this slow startup: never run the canceled prompt
+        run.starting = null;
         session = Object.assign(s, { provider: provider.id, cid, settings: want });
         this.sessions.set(cid, session);
         this.noteSession(cid);
@@ -494,19 +568,11 @@ export class ProjectChat {
       gen = this.genOf(cid);
       session.settings = want;
       await session.send(text, fullAccess, want, images);
-      if (this.runs.get(cid)?.stopping) await session.interrupt().catch(() => {});
+      if (gen === this.genOf(cid) && this.runs.get(cid)?.stopping) await session.interrupt().catch(() => {});
     } catch (e) {
       if (gen >= 0 && gen !== this.genOf(cid)) return; // canceled or replaced meanwhile: must not fail a newer turn
-      const run = this.runs.get(cid);
-      if (run) run.starting = null;
       this.finish(cid, "failed", why((e as Error).message));
     }
-  }
-
-  private killStarting(run: ActiveRun) {
-    const c = run.starting;
-    run.starting = null;
-    c?.close();
   }
 
   /** Keeps live idle provider subprocesses bounded; evicted conversations resume transparently via conv.sessionId. */
@@ -532,7 +598,8 @@ export class ProjectChat {
 
   private onProvider(cid: string, e: ProviderEvent) {
     if (e.type === "turn.completed") return this.finish(cid, e.status, e.error);
-    if (this.runs.has(cid)) { this.emit(e, cid); if (e.type === "turn.started") this.noteSession(cid); }
+    const run = this.runs.get(cid);
+    if (run && (!run.stopping || e.type === "item.completed" || e.type === "approval.resolved")) { this.emit(e, cid); if (e.type === "turn.started") this.noteSession(cid); }
   }
 
   stop(body: unknown) {
@@ -544,35 +611,25 @@ export class ProjectChat {
       if (b.conversationId !== undefined && this.runs.size > 0) throw new ChatError(409, "That conversation is not the running one", { activeConversationId: this.primaryActiveId() });
       throw new ChatError(409, "No turn is running");
     }
-    if (b.turnId !== undefined && b.turnId !== conv.turnId) throw new ChatError(409, "That turn is not the running one");
+    if ((b.turnId !== undefined && b.turnId !== conv.turnId) ||
+        (b.itemId !== undefined && b.itemId !== conv.items.filter((i) => i.kind === "user").at(-1)?.id))
+      throw new ChatError(409, "That turn is not the running one");
     if (run.stopping) return;
     run.stopping = true;
+    this.emit({ type: "stop.requested" }, conv.id);
     const s = this.sessions.get(cid);
     if (s && conv.turnId) s.interrupt().catch(() => {});
     // an agent that ignores the interrupt must not keep editing: kill it and keep what it said so far
     run.stopTimer = setTimeout(() => {
-      if (!this.runs.has(cid)) return;
-      this.bumpGen(cid);
-      this.noteSession(cid);
-      this.killStarting(run);
-      this.sessions.get(cid)?.close();
-      this.sessions.delete(cid);
-      this.finish(cid, "interrupted");
+      if (this.runs.get(cid) === run) this.finish(cid, "interrupted");
     }, stopGrace());
   }
 
   /** Daemon shutdown or project removal: running turns end as interrupted (saved), agent processes are killed, pending requests close. */
-  close() {
+  async close() {
+    this.closing = true;
     this.reviewAbort?.(new ChatError(409, "The project was closed"));
-    for (const [cid, run] of [...this.runs.entries()]) {
-      clearTimeout(run.stopTimer);
-      this.bumpGen(cid);
-      this.noteSession(cid);
-      this.killStarting(run);
-      this.sessions.get(cid)?.close();
-      this.sessions.delete(cid);
-      this.finish(cid, "interrupted");
-    }
+    await Promise.all([...this.runs.keys()].map((cid) => this.finish(cid, "interrupted")));
     this.flush();
     this.closed = true;
     for (const [cid, session] of [...this.sessions.entries()]) {

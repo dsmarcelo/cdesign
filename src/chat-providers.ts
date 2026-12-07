@@ -61,7 +61,7 @@ export type StartOptions = {
   onEvent: (e: ProviderEvent) => void;
   onExit: (message: string) => void;
   /** Called as soon as the child process exists (before initialization finishes) so the caller can kill it while it is still starting. */
-  onSpawn?: (child: { close(): void }) => void;
+  onSpawn?: (child: Pick<ProviderSession, "close" | "terminate">) => void;
 };
 export interface ProviderSession {
   /** Provider-side session id once known, so a dead process can be resumed with the same context. */
@@ -73,6 +73,7 @@ export interface ProviderSession {
   /** Withdraws pending approvals, then interrupts the turn. */
   interrupt(): Promise<void>;
   close(): void;
+  terminate(): Promise<void>;
 }
 /** One thing the user can type after `/` in the composer. `local` commands run inside the agent CLI without a model turn, so cdesign sends them untouched (no design context, no comments). */
 export type SlashCommand = { name: string; description: string; hint: string; local: boolean };
@@ -110,6 +111,29 @@ export async function probe(cmd: string[], ms = 8000): Promise<{ code: number; o
   }
 }
 
+/** A POSIX session owns a process group so tools inheriting that group die with the provider. */
+export async function terminateProvider(proc: ReturnType<typeof Bun.spawn>) {
+  if (process.platform === "win32") {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      const tree = Bun.spawn(["taskkill.exe", "/PID", String(proc.pid), "/T", "/F"], {
+        stdout: "ignore", stderr: "ignore", signal: AbortSignal.timeout(5000),
+      });
+      if (await tree.exited !== 0)
+        throw new Error("Windows did not confirm termination of the provider process tree.");
+    }
+  } else {
+    try { process.kill(-proc.pid, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    await Promise.race([
+      proc.exited,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The provider has not exited.")), 5000); }),
+    ]);
+  } finally { clearTimeout(timer!); }
+}
+
 export const MAX_LINE = 8 * 1024 * 1024;
 export const rec = (v: unknown): Record<string, any> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : null);
 export const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -143,7 +167,7 @@ class CodexSession implements ProviderSession {
   private asked = new Map<string, { rpcId: unknown }>(); // pending approvals, keyed by String(request id)
   private titles = new Map<string, string>(); // itemId -> what the item is, to describe file-change approvals
   constructor(private o: StartOptions, bin: string) {
-    this.proc = Bun.spawn([bin, "app-server", ...(o.reviewOnly ? ["-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.code_mode=false"] : [])], { cwd: o.root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    this.proc = Bun.spawn([bin, "app-server", ...(o.reviewOnly ? ["-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.code_mode=false"] : [])], { cwd: o.root, detached: process.platform !== "win32", stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     this.read(this.proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     this.drainErr(this.proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
     this.proc.exited.then((code) => {
@@ -330,6 +354,10 @@ class CodexSession implements ProviderSession {
   close() {
     this.closed = true;
     try { this.proc.kill(); } catch { /* already gone */ }
+  }
+  terminate() {
+    this.closed = true;
+    return terminateProvider(this.proc);
   }
 }
 

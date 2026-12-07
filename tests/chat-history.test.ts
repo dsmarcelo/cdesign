@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectId } from "../src/store";
@@ -329,3 +329,51 @@ test("different page and board scopes run concurrently with isolated history, wh
   expect(sBoard.conversation.scope).toBe("flow:main");
   expect(sBoard.conversation.last).toBe("completed");
 }, 60000);
+
+test("open from a different checkout leaves the active desktop daemon and its running turn intact", async () => {
+  const w = world();
+  await w.start({ CDESIGN_CHAT_STOP_GRACE_MS: "100" });
+  const other = join(w.dir, "other-runtime");
+  mkdirSync(other);
+  cpSync(join(import.meta.dir, "../src"), join(other, "src"), { recursive: true });
+  symlinkSync(join(import.meta.dir, "../node_modules"), join(other, "node_modules"), "junction");
+  writeFileSync(join(w.home, "desktop.json"), JSON.stringify({
+    pid: process.pid, port: 1, daemonPort: w.port, token: "fixture-desktop-token",
+  }));
+  const run = await w.post("chat/send", { text: "slow work from desktop" }).then((r) => r.json()) as { conversationId: string };
+  await w.until(async () => (await w.snap(run.conversationId)).conversation?.turnId);
+  const open = () => Bun.spawnSync([process.execPath, join(other, "src/cli.ts"), "open", w.root, "--no-browser"], {
+    env: { ...process.env, CDESIGN_HOME: w.home, CDESIGN_IDLE_SECONDS: "1" }, timeout: 10000,
+  });
+  const pid = w.daemon.pid;
+  expect(open().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(w.home, "daemon.json"), "utf8")).pid).toBe(pid);
+  expect((await w.snap(run.conversationId)).conversation.status).toBe("running");
+  expect((await w.post("chat/stop", run)).status).toBe(202);
+  await w.idle(run.conversationId);
+  expect(open().exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(w.home, "daemon.json"), "utf8")).pid).toBe(pid);
+}, 30000);
+
+test("an interrupted staged generation with unknown provider state stays unpublished and cannot be retried", async () => {
+  const w = world();
+  const cid = "stage42";
+  const folder = "design/prototype/variants/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  const page = folder + "/Page.html";
+  const frame = { id: "original", page: "design/pages/Page.html", x: 0, y: 0, w: 400, h: 600 };
+  mkdirSync(join(w.root, folder), { recursive: true });
+  mkdirSync(join(w.root, ".cdesign", "chats"), { recursive: true });
+  writeFileSync(join(w.root, page), "<h1>Unconfirmed staged output</h1>");
+  writeFileSync(join(w.root, ".cdesign", "chats", cid + ".json"), JSON.stringify({
+    id: cid, title: "Interrupted takes", provider: "codex", status: "running",
+    items: [{ id: "u1", kind: "user", text: "Generate takes" }],
+    takes: { owner: "test-attempt", recipe: { flowId: "main", source: frame, intent: null },
+      deck: { ...frame, id: "pending", page, stack: [{ page }] } },
+  }));
+  await w.start();
+  expect((await w.snap(cid)).conversation).toMatchObject({ status: "idle", last: "interrupted", stopUnconfirmed: true });
+  expect((await w.post("chat/retry", { conversationId: cid, itemId: "u1" })).status).toBe(409);
+  expect(existsSync(join(w.root, page))).toBe(true);
+  expect(existsSync(join(w.root, "design/flows/main.json"))).toBe(false);
+  expect(jsonl(w.cx)).toHaveLength(0);
+});

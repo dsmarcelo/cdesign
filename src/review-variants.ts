@@ -2,17 +2,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-import { baseFile, nextSlot, type FlowFrame } from "./flows";
+import { baseFile, listFlows, nextSlot, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject } from "./modes";
 import { componentPreview, isReactComponent } from "./previews";
 import { componentIndex, htmlSourceTags } from "./render";
 
 const VARIANTS = "design/prototype/variants";
 const slash = (path: string) => path.split(sep).join("/");
-const stamp = (text: string) => createHash("sha256").update(text).digest("hex");
+const stamp = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 export const variantDir = (file: string) => file.match(/^design\/prototype\/variants\/[a-f0-9-]{36}\//)?.[0];
 type Copy = { from: string; fromRevision: string; revision: string; locations: Record<string, string> };
-type Variant = { entry: string; source: string; direction: string; files: Record<string, Copy> };
+type Variant = { staged?: boolean; owner?: string; entry: string; source: string; direction: string; files: Record<string, Copy> };
 type Location = { file: string; cdId: string };
 
 function copies(root: string, file: string): Variant["files"] | undefined {
@@ -97,7 +97,10 @@ export function isolatedVariantSource(entry: string, source: string) {
 export function visibleVariantEntry(root: string, file: string) {
   const folder = variantDir(file);
   if (!folder) return true;
-  try { return JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8")).entry === file; }
+  try {
+    const meta: Variant = JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8"));
+    return !meta.staged && meta.entry === file;
+  }
   catch { return false; }
 }
 
@@ -114,7 +117,10 @@ function cloneTsx(root: string, input: string, folder: string, files: Variant["f
     replaced.set(original, dest);
     mkdirSync(dirname(join(root, dest)), { recursive: true });
     if (!/\.[mc]?[jt]sx?$/.test(original)) {
-      writeFileSync(join(root, dest), readFileSync(join(root, original)), { flag: "wx" });
+      const bytes = readFileSync(join(root, original));
+      const revision = stamp(bytes);
+      files[dest] = { from: original, fromRevision: revision, revision, locations: {} };
+      writeFileSync(join(root, dest), bytes, { flag: "wx" });
       return dest;
     }
     const text = readFileSync(join(root, original), "utf8");
@@ -200,10 +206,11 @@ export function variantComponentIndex(root: string, entry: string) {
   return folder ? variantComponents(folder, root) : undefined;
 }
 
-export function createReviewVariants(root: string, layout: FlowFrame[], sources: FlowFrame[], directions: string[]) {
+export function createReviewVariants(root: string, layout: FlowFrame[], sources: FlowFrame[], directions: string[], owner?: string) {
   if (!sources.length) throw new Error("Select an existing frame.");
   const added: FlowFrame[] = [];
   const created: string[] = [];
+  const inputs = new Map<string, string>();
   const discard = () => {
     for (const folder of created) if (insideProject(root, folder)) rmSync(join(root, folder), { recursive: true, force: true });
   };
@@ -217,12 +224,13 @@ export function createReviewVariants(root: string, layout: FlowFrame[], sources:
       const original = baseFile(f.page);
       const files: Variant["files"] = Object.create(null);
       const entry = original.endsWith(".tsx") ? cloneTsx(root, original, folder, files) : cloneHtml(root, original, folder, files);
+      if (owner) for (const copy of Object.values(files)) inputs.set(copy.from, copy.fromRevision);
       const title = f.title ?? original.split("/").at(-1)!.replace(/\.(tsx|html)$/, "");
-      writeFileSync(join(root, folder, "_variant.json"), JSON.stringify({ entry, source: f.page, direction, files }, null, 2), { flag: "wx" });
+      writeFileSync(join(root, folder, "_variant.json"), JSON.stringify({ entry, source: f.page, direction, files, ...(owner ? { staged: true, owner } : {}) }, null, 2), { flag: "wx" });
       added.push({ ...f, ...nextSlot([...layout, ...added]), id: "take-" + variant,
         page: entry + f.page.slice(original.length), title: title + " · " + direction });
     }
-    return { added, discard };
+    return { added, discard, inputs: [...inputs] };
   } catch (e) {
     discard();
     throw e;
@@ -234,4 +242,55 @@ export function discardVariant(root: string, folder: string, frames: FlowFrame[]
   if (!variantDir(folder) || frames.some((f) => baseFile(f.page).startsWith(folder)) || !insideProject(root, folder)) return false;
   rmSync(join(root, folder), { recursive: true, force: true });
   return true;
+}
+
+export type TakesRecipe = { flowId: string; source: FlowFrame; intent: string | null; inputs?: [string, string][] };
+export type TakesAttempt = { recipe: TakesRecipe; deck: FlowFrame; owner: string };
+
+export function takesInputsCurrent(root: string, recipe: TakesRecipe) {
+  return (recipe.inputs ?? []).every(([file, revision]) => {
+    try { return insideProject(root, file) && stamp(readFileSync(join(root, file))) === revision; }
+    catch { return false; }
+  });
+}
+
+function ownedTake(root: string, page: string, owner: string) {
+  const folder = variantDir(page);
+  if (!folder || !owner) throw new Error("Could not identify the generated take.");
+  if (!existsSync(join(root, folder))) return null;
+  const file = join(folder, "_variant.json");
+  if (!insideProject(root, file)) throw new Error("A generated take is missing its metadata.");
+  const meta: Variant = JSON.parse(readFileSync(join(root, file), "utf8"));
+  if (meta.owner !== owner || meta.entry !== baseFile(page)) throw new Error("A generated take changed its ownership metadata.");
+  return { file, folder, meta };
+}
+
+export function publishTakes(root: string, { recipe, deck, owner }: TakesAttempt) {
+  const flow = readFlow(root, recipe.flowId);
+  if (!takesInputsCurrent(root, recipe) || flow.errors.length || !flow.frames.some((f) => f.id === recipe.source.id && baseFile(f.page) === baseFile(recipe.source.page)))
+    throw new Error("The source frame changed while the takes were running.");
+  const takes = (deck.stack ?? []).map((entry) => {
+    const take = ownedTake(root, entry.page, owner);
+    if (!take?.meta.staged) throw new Error("The staged takes are incomplete.");
+    return take;
+  });
+  if (takes.length !== 5) throw new Error("The staged takes are incomplete.");
+  for (const { file, meta } of takes) {
+    delete meta.staged;
+    writeFileSync(join(root, file), JSON.stringify(meta, null, 2));
+  }
+  updateFlow(root, flow.id, { frames: [...flow.frames, { ...deck, ...nextSlot(flow.frames) }] });
+}
+
+export function discardTakes(root: string, { deck, owner }: TakesAttempt) {
+  const references = listFlows(root).flatMap((flow) => flow.frames.flatMap((f) =>
+    [f, ...(f.stack ?? []).map((s) => ({ ...f, page: s.page })), ...(f.originalPage ? [{ ...f, page: f.originalPage }] : [])]));
+  const failures: string[] = [];
+  for (const entry of deck.stack ?? []) {
+    try {
+      const take = ownedTake(root, entry.page, owner);
+      if (take) discardVariant(root, take.folder, references);
+    } catch (error) { failures.push((error as Error).message); }
+  }
+  if (failures.length) throw new Error([...new Set(failures)].join(" "));
 }

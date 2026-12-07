@@ -23,8 +23,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let turn = 0, interrupted = false, ignore = false, decide: ((r: any) => void) | null = null;
 async function run(text: string, id: string) {
   const msg = { id: "m" + id, type: "agentMessage", text: "" };
+  const takesMode = text.startsWith("Design 5 distinct takes on ") && existsSync("takes-test-mode")
+    ? readFileSync("takes-test-mode", "utf8") : null;
+  if (takesMode) {
+    const entries = [...text.matchAll(/Entry: (design\/prototype\/variants\/[^\n]+\.html)$/gm)];
+    for (const [i, [, entry]] of entries.entries())
+      writeFileSync(entry, readFileSync(entry, "utf8") + `\n<!-- fixture staged work ${i + 1} -->`);
+  }
   note("turn/started", { threadId: thr, turn: { id, status: "inProgress", items: [] } });
-  if (text.includes("edit")) writeFileSync("fake-agent-edit.txt", "edited by fake codex " + Date.now());
+  if (text.split("\n\n", 1)[0].includes("edit")) writeFileSync("fake-agent-edit.txt", "edited by fake codex " + Date.now());
   // "design-edit" / "design-revert" swap a heading in design/pages/Page.html, so tests can watch the preview reload (a reversible design edit)
   if (/design-(edit|revert)/.test(text)) { const f = "design/pages/Page.html", html = readFileSync(f, "utf8"); writeFileSync(f, text.includes("design-edit") ? html.replace(">Hi<", ">Edited<") : html.replace(">Edited<", ">Hi<")); }
   const cmd = { id: "c" + id, type: "commandExecution", command: "ls -la", status: "inProgress", aggregatedOutput: "" };
@@ -36,6 +43,17 @@ async function run(text: string, id: string) {
   // "markdown": formatting, hostile markup and unsafe links, split so a fence and a link are cut mid-stream
   const parts = text.includes("markdown") ? ["Intro **bold** and `code`.\n\n- one\n- <b>two</b>\n\n```ts\nconst a = '<scr", "ipt>document.title=2</script>';\n```\n\n[bad](javascript:document.title=3) [data](data:text/html,x) [ok](https://example.com/p) <img src=x onerror=document.title=4> ", "<script>document.title=5</script>\n\n" + "W".repeat(400)] : text.includes("html") ? ["<img src=x onerror=document.title=1>"] : ["Hello", " from", " fake Codex"];
   for (const part of parts) { await sleep(30); note("item/agentMessage/delta", { threadId: thr, turnId: id, itemId: msg.id, delta: part }); }
+  if (takesMode === "fail") process.exit(3);
+  if (takesMode === "stop") {
+    ignore = true;
+    const child = Bun.spawn([process.execPath, "-e",
+      'await Bun.write("takes-child-ready", String(process.pid)); await Bun.sleep(3000); await Bun.write("takes-child-late", "late tool write");',
+    ], { stdout: "ignore", stderr: "ignore" });
+    writeFileSync("takes-processes.json", JSON.stringify({ provider: process.pid, child: child.pid }));
+    await sleep(3000);
+    writeFileSync("takes-provider-late", "late provider write");
+    note("item/agentMessage/delta", { threadId: thr, turnId: id, itemId: msg.id, delta: "Late output" });
+  }
   if (text.includes("crash")) process.exit(3);
   if (/\bask\b/.test(text) || text.includes("filechange") || text.includes("question")) {
     const file = text.includes("filechange"), q = text.includes("question");

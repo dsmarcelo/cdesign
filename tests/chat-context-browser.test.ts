@@ -67,7 +67,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await ev("{const t=document.querySelector('#chat textarea');t.value='Please do these';t.dispatchEvent(new Event('input'));document.querySelector('#mode').click()}");
     // One synchronous step per attempt: a live reload of the preview between steps would otherwise drop the popover.
     const addComment = async (text: string, button = ".go") => {
-      await until(() => ev("(() => {const d=document.querySelector('#fr').contentDocument;d.querySelector('h1').click();const p=d.querySelector('.__cd-pop');" +
+      await until(() => ev("(() => {const d=document.querySelector('#fr')?.contentDocument;const heading=d?.querySelector('h1[data-cd-id]');if(!heading)return false;heading.click();const p=d.querySelector('.__cd-pop');" +
         "if(!p||[...p.querySelectorAll('button')].map((b)=>b.textContent).join()!=='Cancel,Add,Apply')return false;" +
         "p.querySelector('textarea').value=" + JSON.stringify(text) + ";p.querySelector(" + JSON.stringify(button) + ").click();return true})()"));
     };
@@ -102,6 +102,8 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect(prompts()[1].params.input[0].text).toStartWith("Apply the attached comments.");
     expect(prompts()[1].params.input[0].text).toContain("Use the brand color");
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+
+    await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
 
     // Apply saves the comment and sends that one comment alone, leaving the composer draft untouched.
     await ev("{const t=document.querySelector('#chat textarea');t.value='keep me';t.dispatchEvent(new Event('input'))}");

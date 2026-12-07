@@ -110,6 +110,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
       await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
       await until(() => ev("!document.querySelector('.cc-form .go').disabled"));
       await ev("document.querySelector('.cc-form .go').click()");
+      await until(() => ev("document.querySelector('#chat textarea').value === ''"));
     };
 
     // send through fake Codex: streamed reply with tool activity hidden
@@ -256,6 +257,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     await until(async () => (await stopShown(C)) && !!(await C.ev("document.querySelector('.cc-msg.message')?.textContent")));
     await Bun.sleep(400);
     daemon!.kill("SIGKILL"); await daemon!.exited;
+    await until(() => C.ev("document.querySelector('#chat')?.textContent.includes('Connection to cdesign lost')"));
     port = await start();
     const D = await tab();
     await D.open();
