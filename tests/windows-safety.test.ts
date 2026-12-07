@@ -11,8 +11,9 @@ test.skipIf(!windows)("the Windows job drains a live descendant after the provid
   const marker = join(root, "late.txt");
   writeFileSync(join(root, "tool.ps1"), `
     [IO.File]::WriteAllText((Join-Path (Get-Location) "child-ready"), "ready")
-    Start-Sleep -Seconds 4
-    [IO.File]::WriteAllText((Join-Path (Get-Location) "late.txt"), "unexpected")
+    $deadline = (Get-Date).AddSeconds(15)
+    while (!(Test-Path release-child) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 25 }
+    if (Test-Path release-child) { [IO.File]::WriteAllText((Join-Path (Get-Location) "late.txt"), "unexpected") }
   `);
   const proc = spawnProvider(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `
     $child = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File tool.ps1' -WorkingDirectory (Get-Location) -RedirectStandardOutput tool.out -RedirectStandardError tool.err -WindowStyle Hidden -PassThru
@@ -23,21 +24,32 @@ test.skipIf(!windows)("the Windows job drains a live descendant after the provid
     [Console]::WriteLine($child.Id)
     exit 7
   `], root);
+  const stdout = proc.stdout.getReader();
   try {
-    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    expect(code, await new Response(proc.stderr).text()).toBe(7);
-    const childPid = Number(stdout.trim());
+    // A live descendant can inherit pipe handles, so EOF does not establish leader exit.
+    let line = "";
+    const decoder = new TextDecoder();
+    while (!line.includes("\n")) {
+      const chunk = await stdout.read();
+      if (chunk.done) break;
+      line += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(await proc.exited).toBe(7);
+    const childPid = Number(line.trim());
     expect(childPid).toBeGreaterThan(0);
     expect(existsSync(join(root, "child-ready"))).toBe(true);
     expect(process.kill(childPid, 0)).toBe(true);
     await terminateProvider(proc);
-    await Bun.sleep(4200);
+    expect(() => process.kill(childPid, 0)).toThrow();
+    writeFileSync(join(root, "release-child"), "try the late write");
+    await Bun.sleep(250);
     expect(existsSync(marker)).toBe(false);
   } finally {
     await terminateProvider(proc);
+    await stdout.cancel();
     rmSync(root, { recursive: true, force: true });
   }
-}, 20000);
+}, 25000);
 
 test.skipIf(!windows)("a locked Windows archive file leaves a custom target discoverable and retryable", async () => {
   const root = mkdtempSync(join(tmpdir(), "cdesign-win-uninstall-"));
