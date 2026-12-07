@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LAUNCHER_MARKER } from "../src/desktop";
+export { LAUNCHER_MARKER };
 
-/** Written into every launcher so a refresh only ever replaces files this app created. */
-export const LAUNCHER_MARKER = "cdesign-desktop-launcher";
 
 export interface LauncherTarget {
   platform: NodeJS.Platform;

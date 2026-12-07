@@ -89,6 +89,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [started, setStarted] = useState(() => ssGet(storage + ":started") === "1");
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [starting, setStarting] = useState(false);
+  const actionRunning = useRef(false);
   const [sending, setSending] = useState(false);
   const [feedbackText, setFeedbackText] = useState("");
   const [original, setOriginal] = useState(false);
@@ -185,23 +186,28 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }, [activeOptions, pickKey, agent, flowId, getIntent, frameStateKey, getFrameStates, suggestionKey]);
 
   async function runAction(action: ReviewAction) {
+    if (actionRunning.current) return;
     const liveStates = getFrameStates?.() ?? [];
     const current = JSON.stringify(liveStates);
     if ((!currentSuggestions && !PINNED_ACTIONS.has(action.actionId)) || current !== frameStateKey) {
       setFrameStateKey(current);
       return;
     }
+    actionRunning.current = true;
     setStarting(true);
     setError("");
     try {
-      const result = await reviewAPI(`/${flowId}/action`, { ...action, picks, agent, theme, liveStates });
+      const result = await reviewAPI(`/${flowId}/action`, { ...action, picks, agent, theme, liveStates, intent: getIntent?.() });
       if (result.added) onNewFrames(result.added);
       if (result.review) openReview(result.review);
-      if (result.conversationId) setNotice("The agent is redesigning each take. Follow it in Chat; discard a take with its trash button.");
+      if (result.conversationId) {
+        dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
+        setNotice("The takes will appear on the board when the agent finishes. Follow progress in Chat.");
+      }
       if (result.focus) onFocus({ frameId: result.focus, page: result.focusPage, original: true, turn: Date.now() });
       if (result.matches) { setMatch(result); setSelectedMatches(result.matches.map((_: Compatible, i: number) => i)); }
     } catch (e) { setError((e as Error).message); }
-    finally { setStarting(false); }
+    finally { actionRunning.current = false; setStarting(false); }
   }
 
   async function applyMatches() {

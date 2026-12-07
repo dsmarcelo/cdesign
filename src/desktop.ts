@@ -5,6 +5,8 @@ import { homeDir } from "./store";
 /** How the running desktop app (Electron) is reached by the CLI; written by the app, read by `cdesign open`. */
 export type DesktopInfo = { pid: number; port: number; token: string; daemonPort: number };
 
+export const LAUNCHER_MARKER = "cdesign-desktop-launcher";
+
 export const desktopPath = () => join(homeDir(), "desktop.json");
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };

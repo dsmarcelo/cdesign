@@ -6,6 +6,8 @@
  * `turn/interrupt`, notifications `turn/started`, `turn/completed`, `item/started`, `item/completed`, `item/agentMessage/delta`,
  * `item/commandExecution/outputDelta`, `serverRequest/resolved`, `localImage` turn input, and the server requests `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`.
  */
+import { createWindowsProviderJob } from "./windows-provider";
+import { join } from "node:path";
 import { skillsDir } from "./store";
 
 /** `notice` is a one-line system note in the log (a compaction, a cleared context), never agent speech. */
@@ -61,7 +63,7 @@ export type StartOptions = {
   onEvent: (e: ProviderEvent) => void;
   onExit: (message: string) => void;
   /** Called as soon as the child process exists (before initialization finishes) so the caller can kill it while it is still starting. */
-  onSpawn?: (child: { close(): void }) => void;
+  onSpawn?: (child: Pick<ProviderSession, "close" | "terminate">) => void;
 };
 export interface ProviderSession {
   /** Provider-side session id once known, so a dead process can be resumed with the same context. */
@@ -73,6 +75,7 @@ export interface ProviderSession {
   /** Withdraws pending approvals, then interrupts the turn. */
   interrupt(): Promise<void>;
   close(): void;
+  terminate(): Promise<void>;
 }
 /** One thing the user can type after `/` in the composer. `local` commands run inside the agent CLI without a model turn, so cdesign sends them untouched (no design context, no comments). */
 export type SlashCommand = { name: string; description: string; hint: string; local: boolean };
@@ -110,6 +113,62 @@ export async function probe(cmd: string[], ms = 8000): Promise<{ code: number; o
   }
 }
 
+type ProviderProcess = ReturnType<typeof Bun.spawn>;
+const windowsJobs = new WeakMap<ProviderProcess, ReturnType<typeof createWindowsProviderJob>>();
+const endingJobs = new WeakMap<ProviderProcess, Promise<void>>();
+
+export function spawnProvider(command: string[], cwd: string) {
+  const options = { cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe" } as const;
+  if (process.platform !== "win32") return Bun.spawn(command, { ...options, detached: true });
+  const name = "cdesign-provider-" + crypto.randomUUID();
+  const job = createWindowsProviderJob(name);
+  try {
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "windows-provider.ts"), name, ...command], options);
+    windowsJobs.set(proc, job);
+    return proc;
+  } catch (error) {
+    job.close();
+    throw error;
+  }
+}
+
+export function closeProvider(proc: ProviderProcess) {
+  if (windowsJobs.has(proc)) void terminateProvider(proc).catch(() => {});
+  else try { proc.kill(); } catch { /* already gone */ }
+}
+
+export async function terminateProvider(proc: ProviderProcess) {
+  const job = windowsJobs.get(proc);
+  if (job) {
+    const pending = endingJobs.get(proc);
+    if (pending) return pending;
+    const ending = (async () => {
+      // Fence the launcher first, including when Stop overtakes its initial job assignment.
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+      await waitForProviderExit(proc);
+      await job.terminate();
+    })();
+    endingJobs.set(proc, ending);
+    try { await ending; }
+    catch (error) { endingJobs.delete(proc); throw error; }
+    return;
+  }
+  if (process.platform === "win32") throw new Error("The provider has no Windows process job.");
+  try { process.kill(-proc.pid, "SIGKILL"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  await waitForProviderExit(proc);
+}
+
+async function waitForProviderExit(proc: ProviderProcess) {
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    await Promise.race([
+      proc.exited,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("The provider has not exited.")), 5000); }),
+    ]);
+  } finally { clearTimeout(timer!); }
+}
+
 export const MAX_LINE = 8 * 1024 * 1024;
 export const rec = (v: unknown): Record<string, any> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : null);
 export const str = (v: unknown) => (typeof v === "string" ? v : undefined);
@@ -143,7 +202,7 @@ class CodexSession implements ProviderSession {
   private asked = new Map<string, { rpcId: unknown }>(); // pending approvals, keyed by String(request id)
   private titles = new Map<string, string>(); // itemId -> what the item is, to describe file-change approvals
   constructor(private o: StartOptions, bin: string) {
-    this.proc = Bun.spawn([bin, "app-server", ...(o.reviewOnly ? ["-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.code_mode=false"] : [])], { cwd: o.root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    this.proc = spawnProvider([bin, "app-server", ...(o.reviewOnly ? ["-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.code_mode=false"] : [])], o.root);
     this.read(this.proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     this.drainErr(this.proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
     this.proc.exited.then((code) => {
@@ -329,7 +388,11 @@ class CodexSession implements ProviderSession {
   }
   close() {
     this.closed = true;
-    try { this.proc.kill(); } catch { /* already gone */ }
+    closeProvider(this.proc);
+  }
+  terminate() {
+    this.closed = true;
+    return terminateProvider(this.proc);
   }
 }
 

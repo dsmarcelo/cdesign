@@ -30,6 +30,7 @@ if ($env:CDESIGN_SRC) {
     Invoke-WebRequest "https://github.com/$Repo/archive/refs/heads/$Ref.zip" -OutFile $zip
     Expand-Archive $zip -DestinationPath $tmp
     Move-Item (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName $Share
+    @{kind='archive'; installer='powershell'; repo=$Repo; ref=$Ref} | ConvertTo-Json -Compress | Set-Content -Encoding ASCII (Join-Path $Share '.install.json')
   } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 }
 
@@ -38,7 +39,7 @@ try { bun install --production --silent } finally { Pop-Location }
 
 New-Item -ItemType Directory -Force $Bin | Out-Null
 $BunPath = (Get-Command bun).Source
-$launcher = "@echo off`r`n`"$BunPath`" `"$Share\src\cli.ts`" %*`r`n"
+$launcher = "@echo off`r`nrem cdesign-script-launcher`r`n`"$BunPath`" `"$Share\src\cli.ts`" %*`r`n"
 [IO.File]::WriteAllText((Join-Path $Bin 'cdesign.cmd'), $launcher)
 
 try { & (Join-Path $Bin 'cdesign.cmd') install-mcp } catch { }

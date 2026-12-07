@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { placementVersion } from "./board-layout";
 import { beginReviewCapture, inputVersion, type EvidenceInputs } from "./review-capture";
 import { readReviewedSource, sourceDigest } from "./review-sources";
-import { ChatError, ProjectChat } from "./chat";
+import { ChatError, ProjectChat, type Conversation } from "./chat";
 import { imageFile, saveImage } from "./chat-images";
 import { editInfo, planEdits, PROPS, type Change, type EditRequest } from "./edit";
 import { baseFile, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
@@ -13,7 +13,7 @@ import { projectFiles } from "./project";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
-import { createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget } from "./review-variants";
+import { createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget, discardTakes, takesInputsCurrent, type TakesRecipe } from "./review-variants";
 import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
@@ -670,7 +670,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (this.chat.busy && !this.ranking) throw stale("Wait for the current project turn before creating variants.");
     const sources = selected.map((id) => ({ ...flow.frames.find((f) => f.id === id)! }));
     for (const source of sources) source.page = live.get(source.id) ?? source.page;
-    if (choice.actionId === "takes") return this.takes(flowId, flow.frames, sources[0], body);
+    if (choice.actionId === "takes") return this.takes({ flowId, source: sources[0], intent: short(body?.intent, 500) }, flow.frames, body?.agent);
     const variants = createReviewVariants(this.root, flow.frames, sources, ["Improved"]);
     const { added } = variants;
     let published = false;
@@ -701,9 +701,26 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     }
   }
 
-  /** Copies the frame once per direction and has the project agent redesign each copy inside its own folder, grouped as one stack on the canvas. */
-  private async takes(flowId: string, layout: FlowFrame[], source: FlowFrame, body: any) {
-    const variants = createReviewVariants(this.root, layout, [source], TAKES.map(([name], i) => `Take ${i + 1} · ${name}`));
+  async retryChat(body: unknown) {
+    const { conv, item } = this.chat.retryInput(body);
+    if (!conv.takes) return this.chat.retry(body);
+    const { recipe } = conv.takes;
+    const flow = readFlow(this.root, recipe.flowId);
+    if (!takesInputsCurrent(this.root, recipe) || flow.errors.length || !flow.frames.some((f) => f.id === recipe.source.id && baseFile(f.page) === baseFile(recipe.source.page)))
+      throw stale("The original frame or its files changed. Start a new generation from the board.");
+    if (flow.frames.some((f) => f.id === conv.takes!.deck.id))
+      throw stale("The takes are already on the board.");
+    try { discardTakes(this.root, conv.takes); }
+    catch (e) { throw stale("Could not clean up the unfinished takes: " + (e as Error).message); }
+    try { return await this.takes(recipe, flow.frames, { id: conv.id }, conv.id, item); }
+    catch (e) { throw e instanceof ChatError ? e : stale((e as Error).message); }
+  }
+
+  /** Each attempt owns fresh variant folders. Only a completed run adds its deck to the board. */
+  private async takes(recipe: TakesRecipe, layout: FlowFrame[], agent: unknown, conversationId?: string, replay?: Conversation["items"][number]) {
+    const { flowId, source, intent } = recipe;
+    const owner = randomUUID();
+    const variants = createReviewVariants(this.root, layout, [source], TAKES.map(([name], i) => `Take ${i + 1} · ${name}`), owner);
     const { added } = variants;
     const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || source.id;
     const deck: FlowFrame = {
@@ -717,23 +734,19 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       originalPage: source.page,
       stack: added.map((f) => ({ page: f.page, title: f.title })),
     };
-    let published = false;
     try {
-      updateFlow(this.root, flowId, { frames: [...layout, deck], placementVersion: placementVersion(layout) });
-      published = true;
-      const intent = short(body?.intent, 500);
       const list = added.map((frame, i) => {
         const folder = variantDir(baseFile(frame.page))!;
         return `- ${frame.title}: ${TAKES[i][1]}.\n  Folder: ${folder}  Entry: ${baseFile(frame.page)}`;
       });
-      const text = `Design ${added.length} distinct takes on ${baseFile(source.page)}. Each take below is an untouched copy of that screen in its own folder, grouped together as a stacked deck on the cdesign canvas.
+      const text = `Design ${added.length} distinct takes on ${baseFile(source.page)}. Each take below is an untouched copy of that screen in its own folder, staged for a stacked deck on the cdesign canvas.
 Redesign every take in its direction so each one looks clearly different from the original and from the other takes. Keep the same content, data and product purpose; change layout, hierarchy, spacing, typography, color and component treatment.
 Edit only files inside each take's folder (never the original screen, shared files outside the folders, or _variant.json), and keep each entry rendering without errors.${intent ? `\nUser request: ${intent}` : ""}
 ${list.join("\n")}`;
-      const { conversationId } = await this.chat.task(body?.agent, text, "page:" + baseFile(deck.page));
-      return { added: [{ frameId: deck.id, label: deck.title ?? deck.id }], conversationId };
+      return await this.chat.task(agent, text, "flow:" + flowId, {
+        conversationId, takes: { recipe: { ...recipe, inputs: variants.inputs }, deck, owner }, replay,
+      });
     } catch (error) {
-      if (published) updateFlow(this.root, flowId, { frames: layout, placementVersion: placementVersion([...layout, deck]) });
       variants.discard();
       throw error;
     }

@@ -1,4 +1,4 @@
-import { watch, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
+import { watch, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
@@ -67,6 +67,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   const instance = crypto.randomUUID();
   const startedAt = Date.now();
   const fingerprint = runtimeFingerprint();
+  const runtimeRoot = realpathSync(join(import.meta.dir, ".."));
   let updating = false;
   let shuttingDown = false;
   let pendingChatStarts = 0;
@@ -124,10 +125,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     persist();
     return p;
   }
-  function removeProject(p: Project) {
+  async function removeProject(p: Project) {
     for (const w of p.watchers) w.close();
     for (const c of p.clients) try { c.close(); } catch { /* already closed */ }
-    chats.get(p.id)?.close();
+    await chats.get(p.id)?.close();
     chats.delete(p.id);
     invalidateReact(p.root);
     projects.delete(p.id);
@@ -269,12 +270,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     return tunnelStarting;
   }
 
-  const shutdown = (options?: { preserveTunnel?: boolean }) => {
+  const shutdown = async (options?: { preserveTunnel?: boolean }) => {
     if (shuttingDown) return;
     shuttingDown = true;
     try { server?.stop(true); } catch { /* already stopped */ }
     stopTunnel(Boolean(options?.preserveTunnel));
-    for (const c of chats.values()) c.close(); // no agent keeps running after the daemon
+    await Promise.all([...chats.values()].map((c) => c.close()));
     try {
       const current = JSON.parse(readFileSync(daemonPath(), "utf8")) as { pid?: number };
       if (current.pid === process.pid) rmSync(daemonPath(), { force: true });
@@ -364,7 +365,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     // ----- daemon-level API -----
     if (!via && p === "/__cd/health" && req.method === "GET") {
-      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, tunnel: tunnel?.url ?? null, projects: projects.size, busy: isBusy() });
+      return json({ ok: true, pid: process.pid, port: server.port, startedAt, instance, fingerprint, runtimeRoot, tunnel: tunnel?.url ?? null, projects: projects.size, busy: isBusy() });
     }
     if (p === "/__cd/update") {
       if (remote) return json({ error: "Updates are available only in the local viewer." }, 403);
@@ -438,7 +439,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (rm && req.method === "POST") {
       const a = projects.get(rm[1]);
       if (a) {
-        removeProject(a);
+        await removeProject(a);
         if (!projects.size) stopTunnel();
       }
       return json({ ok: true, remaining: projects.size });
@@ -540,16 +541,16 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
             cancel() { chat.unsubscribe(ctrl); },
           }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
         }
-        if ((p === "/__cd/chat/send" || p === "/__cd/chat/stop" || p === "/__cd/chat/approve" || p === "/__cd/chat/settings" || p === "/__cd/chat/rename" || p === "/__cd/chat/delete") && req.method === "POST") {
+        if ((p === "/__cd/chat/retry" || p === "/__cd/chat/send" || p === "/__cd/chat/stop" || p === "/__cd/chat/approve" || p === "/__cd/chat/settings" || p === "/__cd/chat/rename" || p === "/__cd/chat/delete") && req.method === "POST") {
           if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");
           const raw = await req.text();
           if (raw.length > MAX_BODY) throw new ChatError(413, "Request too large");
           let body: unknown;
           try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
-          if (p.endsWith("/send")) {
+          if (p.endsWith("/send") || p.endsWith("/retry")) {
             if (updating) return json({ error: "Wait for cdesign to finish updating." }, 409);
             pendingChatStarts++;
-            try { return json(await chat.send(body), 202); }
+            try { return json(await (p.endsWith("/retry") ? reviewOf(project).retryChat(body) : chat.send(body)), 202); }
             finally { pendingChatStarts--; }
           }
           if (p.endsWith("/settings")) return json(await chat.setSettings(body));

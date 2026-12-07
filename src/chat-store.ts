@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, ensureDataDir } from "./store";
+import type { TakesAttempt } from "./review-variants";
 import type { Approval, Item } from "./chat-providers";
 
 export type Conversation = {
@@ -20,10 +21,14 @@ export type Conversation = {
   createdAt: number;
   updatedAt: number;
   status: "idle" | "running";
+  stopping?: boolean;
+  stopUnconfirmed?: boolean;
   turnId: string | null;
   items: Item[];
   approvals: Approval[]; // pending permission requests of the running turn (never persisted as answerable)
   error: string | null;
+  takes?: TakesAttempt;
+  retrySettings?: { model: string | null; effort: string | null; fullAccess: boolean };
 };
 
 /** One file per conversation under the gitignored project state; ids come from the daemon, never from a request path. */
@@ -60,6 +65,12 @@ export function loadConversations(root: string): Conversation[] {
       if (!c || typeof c.id !== "string" || !ID.test(c.id) || f !== c.id + ".json" || typeof c.provider !== "string" || !Array.isArray(c.items)) continue;
       out.push({
         id: c.id,
+        ...(c.takes?.recipe?.source?.page && /^[a-z0-9][a-z0-9-]{0,62}$/.test(c.takes.recipe.flowId) && Array.isArray(c.takes?.deck?.stack) ? { takes: c.takes } : {}),
+        ...(typeof c.retrySettings?.fullAccess === "boolean" && { retrySettings: {
+          model: typeof c.retrySettings.model === "string" ? c.retrySettings.model : null,
+          effort: typeof c.retrySettings.effort === "string" ? c.retrySettings.effort : null,
+          fullAccess: c.retrySettings.fullAccess,
+        } }),
         title: typeof c.title === "string" && c.title ? c.title : "Chat",
         scope: typeof c.scope === "string" && c.scope ? c.scope : null,
         provider: c.provider,
@@ -70,6 +81,7 @@ export function loadConversations(root: string): Conversation[] {
         sessionId: typeof c.sessionId === "string" ? c.sessionId : null,
         createdAt: Number(c.createdAt) || 0,
         updatedAt: Number(c.updatedAt) || 0,
+        ...(c.stopUnconfirmed === true && { stopUnconfirmed: true }),
         status: c.status === "running" ? "running" : "idle",
         turnId: null,
         items: c.items,

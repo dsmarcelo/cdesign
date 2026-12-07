@@ -16,6 +16,8 @@ type Conv = {
   model: string | null;
   effort: string | null;
   turnId?: string | null;
+  stopping?: boolean;
+  stopUnconfirmed?: boolean;
   items: ChatItem[];
   error?: string | null;
   last?: string | null;
@@ -249,6 +251,9 @@ export function ChatPane({
     onAgent?.(conv?.id ? { id: conv.id } : { id: selectedProvider || "codex", model: fresh.model, effort: fresh.effort });
   }, [conv?.id, selectedProvider, fresh.model, fresh.effort, onAgent]);
   const [note, setNote] = useState<{ text: string; err: boolean; go?: string }>({ text: "", err: false });
+  const [openFailure, setOpenFailure] = useState<string | null>(null);
+  const [disconnected, setDisconnected] = useState(false);
+  const [quietRun, setQuietRun] = useState(false);
   const [menu, setMenu] = useState<null | "convs" | "picker">(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -305,6 +310,13 @@ export function ChatPane({
   const anyBusy = activeIds.length > 0;
 
   useEffect(() => {
+    setQuietRun(false);
+    if (!mine) return;
+    const timer = setTimeout(() => setQuietRun(true), 60000);
+    return () => clearTimeout(timer);
+  }, [mine, conv?.id, conv?.turnId, conv?.items]);
+
+  useEffect(() => {
     if (!onRunningScopes) return;
     const running = new Set<string>();
     for (const c of convs) if (activeIds.includes(c.id) && c.scope) running.add(c.scope);
@@ -332,15 +344,15 @@ export function ChatPane({
     nextProv = stateRef.current.selectedProvider,
     nextProviders = stateRef.current.providers
   ) => {
-    const convBusy = !!nextConv && nextActiveIds.includes(nextConv.id);
-    if (nextConv?.error && !convBusy) return showNote(nextConv.error, true);
+    if (nextConv?.stopping) return showNote("Stopping the agent…");
+    if (nextConv?.error) return showNote(nextConv.error, true);
     const p = nextProviders.find((x) => x.id === nextProv);
     showNote(!nextConv && p && p.state !== "ready" ? p.message || "" : "", true);
   };
 
   /** Without a project (bare localhost) the server answers 404 `{error}`; throw rather than store an undefined list, which would crash the render and blank the viewer. */
   const snapshot = async (q: string) => {
-    const r = await api("?c=" + encodeURIComponent(q));
+    const r = await api("?c=" + encodeURIComponent(q), { signal: AbortSignal.timeout(10000) });
     const s = await r.json();
     if (!r.ok || !Array.isArray(s.conversations)) throw new Error(s.error || "Could not load the chat");
     return s;
@@ -384,18 +396,21 @@ export function ChatPane({
   };
 
   const loadSeqRef = useRef(0);
-  const load = async (cid?: string) => {
+  const openingRef = useRef<Promise<void> | null>(null);
+  const load = async (cid?: string, rememberView = false): Promise<void> => {
+    if (!cid && openingRef.current) return openingRef.current;
     const seq = ++loadSeqRef.current;
     const st = stateRef.current;
     const scopeKey = st.scopeKey;
-    const q = st.draft ? "" : cid || st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "";
+    const q = cid || (st.draft ? "" : st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "");
     let s = await snapshot(q);
     if (seq !== loadSeqRef.current) return;
+    if (cid && s.conversation?.id !== cid) throw new Error("That chat is no longer available");
     st.seq = s.seq;
     st.epoch = s.epoch;
     st.loaded = true;
     const nextActive = idsOf(s);
-    let nextConv: Conv | null = st.draft ? null : s.conversation;
+    let nextConv: Conv | null = cid || !st.draft ? s.conversation : null;
     // On scoped views without an explicit cid, select the conversation belonging to this page/board (or start fresh).
     if (!st.draft && !cid && scopeKey) {
       const target = findForScope(s.conversations, scopeKey);
@@ -411,8 +426,10 @@ export function ChatPane({
       }
     }
     if (nextConv) {
+      st.draft = false;
       lsSet("cd-conv", nextConv.id);
       rememberScopeConv(nextConv.scope ?? scopeKey, nextConv.id);
+      if (rememberView) rememberScopeConv(st.scopeKey, nextConv.id);
     }
     setConvs(s.conversations);
     setActiveIds(nextActive);
@@ -421,12 +438,23 @@ export function ChatPane({
     refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
 
-  const openChat = (id: string) => {
-    stateRef.current.draft = false;
-    return load(id).catch(() => showNote("Could not open that chat", true));
+  const openChat = (id: string, explicit = true) => {
+    setOpenFailure(null);
+    const pending = load(id, explicit);
+    const seq = loadSeqRef.current;
+    const tracked = pending.catch(() => {
+      if (seq === loadSeqRef.current) setOpenFailure(id);
+    }).finally(() => {
+      if (openingRef.current === tracked) openingRef.current = null;
+    });
+    if (explicit) openingRef.current = tracked;
+    return tracked;
   };
 
   const newChat = () => {
+    ++loadSeqRef.current;
+    openingRef.current = null;
+    setOpenFailure(null);
     stateRef.current.draft = true;
     setConv(null);
     setFresh({ model: null, effort: null });
@@ -446,13 +474,13 @@ export function ChatPane({
     setDraftText(restored);
     setMenu(null);
     setSlashOpen(false);
-    if (!stateRef.current.loaded || !nextKey) return;
+    if (!stateRef.current.loaded || !nextKey || openingRef.current) return;
     const curConv = stateRef.current.conv;
     // On initial scope hydration (null -> first scope), keep an already-loaded unscoped chat visible.
     if (!prevKey && curConv && !curConv.scope) return;
     const match = findForScope(stateRef.current.convs, nextKey);
     if (match) {
-      if (curConv?.id !== match.id) void openChat(match.id);
+      if (curConv?.id !== match.id) void openChat(match.id, false);
     } else {
       stateRef.current.draft = true;
       setConv(null);
@@ -584,6 +612,14 @@ export function ChatPane({
             );
           }
           break;
+        case "stop.requested":
+          setConv((prev) => prev?.id === ev.cid ? { ...prev, stopping: true, error: null } : prev);
+          showNote("Stopping the agent…");
+          break;
+        case "stop.failed":
+          setConv((prev) => prev?.id === ev.cid ? { ...prev, stopping: false, error: ev.error } : prev);
+          showNote(ev.error, true);
+          break;
         case "turn.completed":
           setActiveIds((prev) => prev.filter((id) => id !== ev.cid));
           setConv((prev) => {
@@ -591,6 +627,7 @@ export function ChatPane({
             return {
               ...prev,
               turnId: null,
+              stopping: false,
               last: ev.status,
               error: ev.status === "failed" ? ev.error ?? "The turn failed" : null,
               items: prev.items.map((it) =>
@@ -606,11 +643,31 @@ export function ChatPane({
       }
     };
 
+    let disposed = false;
+    let heartbeat: ReturnType<typeof setTimeout>;
+    const connected = () => {
+      clearTimeout(heartbeat);
+      setDisconnected(false);
+      heartbeat = setTimeout(() => setDisconnected(true), 15000);
+    };
+    const openRequested = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (typeof id === "string") void openChat(id);
+    };
+
     const connect = () => {
+      if (disposed) return;
       st.es?.close();
       const es = new EventSource(`/__cd/chat/events?after=${st.seq}&epoch=${encodeURIComponent(st.epoch)}`);
       st.es = es;
+      clearTimeout(heartbeat);
+      heartbeat = setTimeout(() => setDisconnected(true), 15000);
+      es.onopen = connected;
+      es.addEventListener("heartbeat", connected);
+      es.onerror = () => setDisconnected(true);
       es.onmessage = async (m) => {
+        if (st.es !== es) return;
+        connected();
         const ev = JSON.parse(m.data);
         if (ev.type === "reset") {
           await load().catch(() => {});
@@ -649,14 +706,18 @@ export function ChatPane({
 
     (async () => {
       await load().catch(() => showNote("Could not load the chat", true));
-      await discover();
       connect();
+      if (!disposed) await discover();
     })();
 
+    window.addEventListener("cd-open-chat", openRequested);
     document.addEventListener("visibilitychange", resync);
     window.addEventListener("online", resync);
 
     return () => {
+      disposed = true;
+      clearTimeout(heartbeat);
+      window.removeEventListener("cd-open-chat", openRequested);
       document.removeEventListener("visibilitychange", resync);
       window.removeEventListener("online", resync);
       st.es?.close();
@@ -756,7 +817,7 @@ export function ChatPane({
     const text =
       raw.trim() ||
       (commentIds().length ? "Apply the attached comments." : imageIds.length ? (imageIds.length > 1 ? "See the attached images." : "See the attached image.") : "");
-    if (!text || scopeBusy || posting || !isReady) return;
+    if (!text || scopeBusy || stateRef.current.posting || !isReady) return;
     if (uploading) return showNote("Wait for the images to finish uploading.");
     if (attachments.some((a) => a.error)) return showNote("Remove the images that failed to upload, or attach them again.", true);
     setPosting(true);
@@ -792,7 +853,7 @@ export function ChatPane({
   const applyOne = async (id: string, given?: string, page?: string) => {
     const text = given ?? comments.find((x) => x.id === id)?.text;
     if (!isReady) return showNote("The comment was saved, but no agent is ready to apply it. Send it later from here.", true);
-    if (scopeBusy || posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
+    if (scopeBusy || stateRef.current.posting) return showNote("The comment was saved. The agent is busy; send it when this turn ends.");
     setPosting(true);
     stateRef.current.posting = true;
     const ctx: Record<string, unknown> = { comments: [id] };
@@ -813,7 +874,7 @@ export function ChatPane({
     const clean = text.trim();
     if (!clean) return;
     if (!isReady) return showNote("No agent is ready to implement the review. Copy the prompt instead.", true);
-    if (scopeBusy || posting) return showNote("The agent is busy; wait for this turn to finish.");
+    if (scopeBusy || stateRef.current.posting) return showNote("The agent is busy; wait for this turn to finish.");
     setPosting(true);
     stateRef.current.posting = true;
     try {
@@ -853,10 +914,28 @@ export function ChatPane({
     };
   }, []);
 
+  const retryItem = conv?.items.filter((item) => item.kind === "user").at(-1);
   const stop = () =>
-    post("/stop", { conversationId: conv?.id, turnId: conv?.turnId }).then(async (r) => {
+    post("/stop", { conversationId: conv?.id, itemId: retryItem?.id }).then(async (r) => {
       if (!r.ok) showNote((await r.json().catch(() => ({}))).error || "Could not stop", true);
-    });
+    }).catch(() => showNote("Could not confirm that the agent stopped. Reconnect and check the run.", true));
+
+  const showRunRetry = !mine && !conv?.stopUnconfirmed && retryItem && (conv?.last === "failed" || conv?.last === "interrupted");
+  const retryRun = async () => {
+    if (!conv || !retryItem || stateRef.current.posting || disconnected) return;
+    stateRef.current.posting = true;
+    setPosting(true);
+    try {
+      const r = await post("/retry", { conversationId: conv.id, itemId: retryItem.id });
+      if (r.ok) await openChat(conv.id);
+      else showNote((await r.json().catch(() => ({}))).error || "Could not retry the run", true);
+    } catch {
+      showNote("Could not confirm the retry. Reconnect and check the run before trying again.", true);
+    } finally {
+      stateRef.current.posting = false;
+      setPosting(false);
+    }
+  };
 
   const chooseSetting = async (patch: { model?: string | null; effort?: string | null }) => {
     const next = { model: curSettings.model, effort: curSettings.effort, ...patch };
@@ -1042,14 +1121,28 @@ export function ChatPane({
         </div>
       </div>
 
+      {disconnected && <div className="cc-note err" role="status">
+        Connection to cdesign lost. The agent's status is unknown.
+      </div>}
+      {mine && quietRun && !disconnected && <div className="cc-note" role="status">
+        The agent has sent no updates for a minute. You can wait or stop the run.
+      </div>}
+      {openFailure && <div className="cc-note err" role="status">
+        Could not open that chat.{" "}
+        <button type="button" onClick={() => void openChat(openFailure)}>Retry opening</button>
+      </div>}
       <div
         className={`cc-note${note.err ? " err" : ""}`}
-        hidden={!note.text}
+        hidden={!note.text && !showRunRetry}
         role="status"
         data-go={note.go}
         onClick={() => note.go && openChat(note.go)}
       >
-        {note.text}
+        {showRunRetry && conv?.last === "failed" && "The run failed. "}
+        {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
+        {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}
+          title="Retry with the original message. Existing edits outside generated take folders are kept."
+          onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}
       </div>
 
       <div className="cc-logwrap">
@@ -1311,7 +1404,7 @@ export function ChatPane({
             <span className="cc-pick-effort">{pickEffortText}</span>
             <Icon name="chevron" size={12} />
           </button>
-          <button type="button" className="cc-send stop" aria-label="Stop" title="Stop" hidden={!mine} onClick={stop}>
+          <button type="button" className="cc-send stop" aria-label={conv?.stopping ? "Stopping" : "Stop"} title={conv?.stopping ? "Stopping the agent" : "Stop"} hidden={!mine} disabled={conv?.stopping} onClick={stop}>
             <Icon name="stop" />
           </button>
           <button

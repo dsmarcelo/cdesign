@@ -16,7 +16,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resourcesDir } from "./store";
-import { MAX_LINE, atLeast, probe, rec, str, type Capabilities, type Item, type ItemKind, type Provider, type ProviderSession, type SlashCommand, type StartOptions, type TurnImage, type TurnSettings } from "./chat-providers";
+import { MAX_LINE, atLeast, probe, rec, str, closeProvider, spawnProvider, terminateProvider, type Capabilities, type Item, type ItemKind, type Provider, type ProviderSession, type SlashCommand, type StartOptions, type TurnImage, type TurnSettings } from "./chat-providers";
 
 const CLAUDE_MIN = "2.1.326";
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -69,7 +69,7 @@ class ClaudeSession implements ProviderSession {
     if (o.model) args.push("--model", o.model);
     if (o.effort) args.push("--effort", o.effort);
     if (o.resume) args.push("--resume", o.resume);
-    this.proc = Bun.spawn([bin, ...args], { cwd: o.root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    this.proc = spawnProvider([bin, ...args], o.root);
     this.read(this.proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     this.drainErr(this.proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
     this.proc.exited.then((code) => {
@@ -278,7 +278,11 @@ class ClaudeSession implements ProviderSession {
   }
   close() {
     this.closed = true;
-    try { this.proc.kill(); } catch { /* already gone */ }
+    closeProvider(this.proc);
+  }
+  terminate() {
+    this.closed = true;
+    return terminateProvider(this.proc);
   }
 }
 
