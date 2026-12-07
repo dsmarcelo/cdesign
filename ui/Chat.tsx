@@ -396,11 +396,13 @@ export function ChatPane({
   };
 
   const loadSeqRef = useRef(0);
-  const load = async (cid?: string) => {
+  const openingRef = useRef<Promise<void> | null>(null);
+  const load = async (cid?: string, rememberView = false): Promise<void> => {
+    if (!cid && openingRef.current) return openingRef.current;
     const seq = ++loadSeqRef.current;
     const st = stateRef.current;
     const scopeKey = st.scopeKey;
-    const q = st.draft ? "" : cid || st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "";
+    const q = cid || (st.draft ? "" : st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "");
     let s = await snapshot(q);
     if (seq !== loadSeqRef.current) return;
     if (cid && s.conversation?.id !== cid) throw new Error("That chat is no longer available");
@@ -408,7 +410,7 @@ export function ChatPane({
     st.epoch = s.epoch;
     st.loaded = true;
     const nextActive = idsOf(s);
-    let nextConv: Conv | null = st.draft ? null : s.conversation;
+    let nextConv: Conv | null = cid || !st.draft ? s.conversation : null;
     // On scoped views without an explicit cid, select the conversation belonging to this page/board (or start fresh).
     if (!st.draft && !cid && scopeKey) {
       const target = findForScope(s.conversations, scopeKey);
@@ -424,8 +426,10 @@ export function ChatPane({
       }
     }
     if (nextConv) {
+      st.draft = false;
       lsSet("cd-conv", nextConv.id);
       rememberScopeConv(nextConv.scope ?? scopeKey, nextConv.id);
+      if (rememberView) rememberScopeConv(st.scopeKey, nextConv.id);
     }
     setConvs(s.conversations);
     setActiveIds(nextActive);
@@ -434,22 +438,22 @@ export function ChatPane({
     refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
 
-  const openChat = (id: string) => {
-    const wasDraft = stateRef.current.draft;
-    stateRef.current.draft = false;
+  const openChat = (id: string, explicit = true) => {
     setOpenFailure(null);
-    const pending = load(id);
+    const pending = load(id, explicit);
     const seq = loadSeqRef.current;
-    return pending.catch(() => {
-      if (seq === loadSeqRef.current) {
-        stateRef.current.draft = wasDraft;
-        setOpenFailure(id);
-      }
+    const tracked = pending.catch(() => {
+      if (seq === loadSeqRef.current) setOpenFailure(id);
+    }).finally(() => {
+      if (openingRef.current === tracked) openingRef.current = null;
     });
+    if (explicit) openingRef.current = tracked;
+    return tracked;
   };
 
   const newChat = () => {
     ++loadSeqRef.current;
+    openingRef.current = null;
     setOpenFailure(null);
     stateRef.current.draft = true;
     setConv(null);
@@ -470,13 +474,13 @@ export function ChatPane({
     setDraftText(restored);
     setMenu(null);
     setSlashOpen(false);
-    if (!stateRef.current.loaded || !nextKey) return;
+    if (!stateRef.current.loaded || !nextKey || openingRef.current) return;
     const curConv = stateRef.current.conv;
     // On initial scope hydration (null -> first scope), keep an already-loaded unscoped chat visible.
     if (!prevKey && curConv && !curConv.scope) return;
     const match = findForScope(stateRef.current.convs, nextKey);
     if (match) {
-      if (curConv?.id !== match.id) void openChat(match.id);
+      if (curConv?.id !== match.id) void openChat(match.id, false);
     } else {
       stateRef.current.draft = true;
       setConv(null);

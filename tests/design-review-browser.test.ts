@@ -493,11 +493,16 @@ test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occur
     for (const folder of stagedFolders(interrupted)) expect(existsSync(join(root, folder))).toBe(false);
 
     // Reload the board, retry explicitly, and reject another request for the same old attempt.
-    await ev("window.beforeTakesReload = true");
-    await cmd("Page.reload");
+    await cmd("Page.navigate", { url: base + "/?fixtureReload=takes#flow:main" });
     const savedChoice = JSON.stringify(`[data-id="${cid}"] .cc-open`);
-    await until(() => ev(`!window.beforeTakesReload && !!document.querySelector(${savedChoice})`), "Chat history did not load after reload");
-    await ev(`document.querySelector(".cc-title").click(); document.querySelector(${savedChoice}).click();`);
+    await until(() => ev(`location.search === "?fixtureReload=takes" && !!document.querySelector('[data-frame="html"]') && !!document.querySelector(${savedChoice})`), "The board and chat history did not load after reload");
+    await until(() => ev(`(() => {
+      const choice = document.querySelector(${savedChoice});
+      if (choice?.getClientRects().length) { choice.click(); return true; }
+      const trigger = document.querySelector("#chat .cc-title");
+      if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
+      return false;
+    })()`), "The saved chat was not selectable");
     await until(() => ev("[...document.querySelectorAll('#chat button')].some(b => b.textContent === 'Retry run')"), "Interrupted run was not restored");
     put("takes-test-mode", "complete");
     await ev(`{
