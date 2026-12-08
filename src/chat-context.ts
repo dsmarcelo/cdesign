@@ -76,6 +76,6 @@ export function withContext(text: string, refs: ContextRef[]): string {
   }
   const comments = refs.filter((r) => r.kind === "comment");
   if (comments.length) lines.push(`Each comment above is a change the user asks for on that element. Apply all ${comments.length} of them, editing only what each needs, then run \`cdesign resolve ${comments.map((c) => c.id).join(" ")}\` to mark them done.`);
-  lines.push("Edit only what the request needs; run `cdesign context for <file>` if you need the design guidance for a file.");
+  lines.push("Always edit the shared component itself so the fix applies everywhere it is used — never override or patch a single instance at its call site unless specifically removing an item from that instance. Edit only what the request needs; run `cdesign context for <file>` if you need the design guidance for a file.");
   return text + "\n" + lines.join("\n");
 }

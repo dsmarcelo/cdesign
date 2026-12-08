@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, ensureDataDir, update } from "./store";
 import { type Capabilities, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnImage, type TurnSettings, type TurnStatus } from "./chat-providers";
-import { folderGuidance } from "./context";
+import { componentEditRule, folderGuidance } from "./context";
 import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
 import { readCachedCapabilities, writeCachedCapabilities } from "./chat-cache";
@@ -423,8 +423,8 @@ export class ProjectChat {
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
     this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
-    const pageHint = !local && conv.scope?.startsWith("page:") ? ` Focus your edits on ${conv.scope.slice(5)} unless the user explicitly asks to change another file.` : "";
-    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
+    const pageHint = !local && conv.scope?.startsWith("page:") ? ` Start from ${conv.scope.slice(5)}, but when an element comes from a shared component, edit the component itself so the fix applies everywhere (only edit a call site when removing an item from that specific instance).` : "";
+    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance} ${componentEditRule}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
     return { conversationId: conv.id };
   }
 

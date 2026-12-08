@@ -21,7 +21,7 @@ Evaluate against the project's own rules:
 - Loading, empty, error, disabled, long-content and success states relevant to the task.
 - Header contracts and previews matching supported behavior; comparisons and experiments clearly distinguished from preferred examples.
 
-Report concrete findings with file/element, impact and suggested correction. If asked to review only, do not edit. If authorized to fix, update the affected implementation, canonical guidance when rules change, and previews; rerun relevant checks. Preserve the product's identity and scope.
+Report concrete findings with file/element, impact and suggested correction. Apply review changes ONLY to the design prototype files inside `design/` — never edit the real app or website outside `design/`. Always propose and apply fixes in the shared component itself so they work everywhere the component is used; only target a single instance when specifically removing an item from that instance. Always use the design system and existing color/size tokens instead of hardcoded values; if a change genuinely needs something outside the design system, suggest adding it to the design system as well. If asked to review only, do not edit. If authorized to fix, update the affected component implementation in `design/`, canonical guidance when rules change, and previews; rerun relevant checks. Preserve the product's identity and scope.
 
 ## Tailwind source and component styling
 

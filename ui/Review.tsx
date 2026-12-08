@@ -3,13 +3,29 @@ import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
 import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewSession } from "../src/review-contract";
-import type { ReviewPick } from "../src/review-dom";
+import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { ssGet, ssSet } from "./lib";
 
-export type ReviewFocus = { frameId: string; page?: string; elementId?: string; elementIds?: string[]; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
+export type ReviewFocus = { frameId: string; page?: string; elementId?: string; elementIds?: string[]; componentSource?: { file: string; cdId: string }; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
 
 export const reviewTargetIds = (focus: ReviewFocus): string[] =>
   focus.elementIds?.length ? focus.elementIds : focus.elementId ? [focus.elementId] : [];
+
+/** Match all live DOM elements targeted by a review finding in a document (either every instance of a component tag or explicit node IDs). */
+export function matchReviewElements(doc: Document, focus: ReviewFocus, primaryFrame: boolean): HTMLElement[] {
+  if (focus.componentSource) {
+    const { file, cdId } = focus.componentSource;
+    const matched = Array.from(doc.querySelectorAll("[data-cd-file][data-cd-id]")).filter(
+      (el): el is HTMLElement => "style" in el && el.getAttribute("data-cd-file") === file && el.getAttribute("data-cd-id") === cdId,
+    );
+    if (matched.length || !primaryFrame) return matched;
+  }
+  if (!primaryFrame) return [];
+  const ids = reviewTargetIds(focus);
+  if (!ids.length) return [];
+  const byId = new Map(reviewNodes(doc).map(({ node, element }) => [node.id, element]));
+  return ids.map((id) => byId.get(id)).filter((el): el is HTMLElement => !!el && "style" in el);
+}
 
 export function showProposal(el: HTMLElement, focus: ReviewFocus, allowText = true) {
   if (focus.original) return;
@@ -247,9 +263,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     return () => onActive(false);
   }, [live, onActive]);
   useEffect(() => {
-    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, changes, preview, original, turn: focusTurn } : null);
+    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, componentSource: finding.componentSource, changes, preview, original, turn: focusTurn } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
+  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
 
   async function start() {
     setError("");

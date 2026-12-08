@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
 import { placementVersion } from "../src/board-layout";
-import { Review, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, Review, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
@@ -303,7 +303,6 @@ export function App() {
     if (inMap || !reviewFocus) { reviewFlashTurnRef.current = null; return; }
     const iframe = fr1Ref.current;
     if (!iframe) return;
-    const ids = reviewTargetIds(reviewFocus);
     let cleanup: (() => void) | undefined;
     let attempts = 0;
     let timer = 0;
@@ -311,8 +310,7 @@ export function App() {
       cleanup?.();
       cleanup = undefined;
       const doc = iframe.contentDocument;
-      const byId = doc && ids.length ? new Map(reviewNodes(doc).map(({ node, element }) => [node.id, element])) : null;
-      const matched = byId ? ids.map((id) => byId.get(id)).filter((el): el is HTMLElement => !!el && "style" in el) : [];
+      const matched = doc ? matchReviewElements(doc, reviewFocus, true) : [];
       if (matched.length) {
         const restore = showProposals(matched, reviewFocus);
         const flash = reviewFlashTurnRef.current !== reviewFocus.turn;

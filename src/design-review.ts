@@ -199,15 +199,29 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
   if (!evidence || !impact || !correction || !verification || !Number.isInteger(v.priority) || v.priority < 1 || v.priority > 5) return null;
   if (!Array.isArray(v.relatedFrameIds) || v.relatedFrameIds.length > frames.length || v.relatedFrameIds.some((id: unknown) => !frames.some((f) => !f.error && f.id === id))) return null;
   const preview = target ? normalizePreview(v.preview) : undefined;
+  const isInstanceOp = object(v.operation) && v.operation.scope === "instance";
+  // Unless this is an explicit single-instance override or a multi-element subset, expand a component tag
+  // to all its rendered instances so live preview and Apply reflect the shared component everywhere.
+  if (target && !isInstanceOp && targets.length === 1 && !picks.some((p) => p.elementId)) {
+    const peers = frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId);
+    for (const peer of peers) targetMap.set(peer.id, peer);
+  }
+  const expanded = [...targetMap.values()];
+  const allSameSource = !!target && expanded.length > 0 && expanded.every((t) => t.file === target.file && t.cdId === target.cdId);
+  const framePeersCount = target ? frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId).length : 0;
+  const componentSource = target && !isInstanceOp && !picks.some((p) => p.elementId) && allSameSource && expanded.length >= framePeersCount
+    ? { file: target.file, cdId: target.cdId }
+    : undefined;
   const finding: ReviewFinding = { id: randomUUID(), revision: 1, frameId: frame.id,
     ...(target ? { elementId: target.id, before: target.styles } : {}),
-    ...(targets.length > 1 ? { elementIds: targets.map((t) => t.id) } : {}),
+    ...(expanded.length > 1 ? { elementIds: expanded.map((t) => t.id) } : {}),
+    ...(componentSource ? { componentSource } : {}),
     ...(preview ? { preview } : {}),
     evidence, impact, correction, verification, priority: v.priority, relatedFrameIds: [...new Set<string>(v.relatedFrameIds)].filter((id) => id !== frame.id) };
   if (v.operation === undefined || v.operation === null) return finding;
   const { scope, changes } = v.operation;
   if (!target || !["element", "instance"].includes(scope) || !Array.isArray(changes) || !changes.length || changes.length > PROPS.length) {
-    finding.limitation = "Apply this recommendation in the app.";
+    finding.limitation = "Apply this recommendation in the design/ prototype files.";
     return finding;
   }
 
@@ -227,16 +241,6 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
     warnings.push(`A proposed operation in ${frame.title ?? frame.page} could not be validated.`);
     finding.limitation = "Use the recommendation to implement this correction.";
     return finding;
-  }
-
-  // When a component-level ("element") edit omits explicit elementIds on a frame/flow review,
-  // include all sibling occurrences of that same source tag so the preview matches what Apply will edit.
-  if (scope === "element" && !explicitElementIds && !picks.some((p) => p.elementId)) {
-    const peers = frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId);
-    if (peers.length > 1) {
-      for (const peer of peers) targetMap.set(peer.id, peer);
-      finding.elementIds = [...targetMap.keys()];
-    }
   }
 
   try {
@@ -544,7 +548,7 @@ export class DesignReview {
         if (!revised || revised.elementId !== f.elementId || (revised.operation && f.operation && revised.operation.scope !== f.operation.scope))
           throw bad("The agent did not preserve the finding's ID or target.");
         if (!unchanged(this.root, s.sources)) throw stale("The source changed while refining this finding.");
-        Object.assign(f, { elementIds: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
+        Object.assign(f, { elementIds: undefined, componentSource: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
         finish();
       }).catch(finish);
     } catch (e) { finish(e); }
@@ -653,6 +657,7 @@ export class DesignReview {
     for (const f of session.findings) {
       if (f.elementId) f.elementId = nodes.get(f.elementId) ?? f.elementId;
       if (f.elementIds) f.elementIds = f.elementIds.map((id) => nodes.get(id) ?? id);
+      if (f.componentSource) f.componentSource = { ...f.componentSource, cdId: update(f.componentSource.file, f.componentSource.cdId) };
     }
     for (const p of session.picks) if (p.elementId) p.elementId = nodes.get(p.elementId) ?? p.elementId;
   }

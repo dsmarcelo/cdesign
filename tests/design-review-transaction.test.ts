@@ -213,12 +213,14 @@ test("component and multi-element review findings report componentGroups, preser
     expect(evidence.componentGroups).toEqual([
       { frameId: "nav", source: `${comp}:1:1`, tag: "div", count: 3, elementIds: [idItem1, idItem2, idItem3] },
     ]);
-    // Explicit subset preserved (excludes idItem3).
+    // Explicit subset preserved (excludes idItem3, so componentSource is not forced onto the excluded instance).
     const subsetFinding = current.findings.find((f) => f.priority === 5)!;
     expect(subsetFinding.elementIds).toEqual([idItem1, idItem2]);
-    // Component-level element scope auto-expands to all 3 instances when elementIds omitted.
+    expect(subsetFinding.componentSource).toBeUndefined();
+    // Component-level element scope auto-expands to all 3 instances and attaches componentSource for cross-frame preview.
     const componentFinding = current.findings.find((f) => f.priority === 4)!;
     expect(componentFinding.elementIds).toEqual([idItem1, idItem2, idItem3]);
+    expect(componentFinding.componentSource).toEqual({ file: comp, cdId: "1:1" });
     // Repeated separate elements accepted and applied atomically.
     const repeatedFinding = current.findings.find((f) => f.priority === 3)!;
     expect(repeatedFinding.elementIds).toEqual([idBtn1, idBtn2]);

@@ -1,6 +1,6 @@
 import { legalPlacement } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
-import { reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -972,22 +972,37 @@ export function Canvas({
     let timer: ReturnType<typeof setTimeout>;
     const focus = () => {
       const doc = iframe.contentDocument;
-      const byId = doc && ids.length ? new Map(reviewNodes(doc).map(({ node, element }) => [node.id, element])) : null;
-      const matched = byId ? ids.map((id) => byId.get(id)).filter((el): el is HTMLElement => !!el && "style" in el) : [];
-      if (!matched.length && ids.length && ++attempts < 50) {
+      const matched = doc ? matchReviewElements(doc, reviewFocus, true) : [];
+      if (!matched.length && (ids.length || reviewFocus.componentSource) && ++attempts < 50) {
         timer = setTimeout(focus, 100);
         return;
       }
+      const restores: (() => void)[] = [];
+      const boxes: Box[] = [];
       if (matched.length) {
-        preview = showProposals(matched, reviewFocus);
+        const r = showProposals(matched, reviewFocus);
+        if (r) restores.push(r);
         if (center) matched[0].scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-        const boxes = matched.map((el) => boxOf(frame.id, el));
+        const primaryBoxes = matched.map((el) => boxOf(frame.id, el));
+        boxes.push(...primaryBoxes);
+        if (reviewFocus.componentSource) {
+          for (const other of framesRef.current) {
+            if (other.id === frame.id) continue;
+            const otherDoc = iframeFor(other.id)?.contentDocument;
+            if (!otherDoc) continue;
+            const otherMatched = matchReviewElements(otherDoc, reviewFocus, false);
+            if (!otherMatched.length) continue;
+            const or = showProposals(otherMatched, reviewFocus);
+            if (or) restores.push(or);
+            boxes.push(...otherMatched.map((el) => boxOf(other.id, el)));
+          }
+        }
         if (center) {
           setReviewBoxes(boxes);
-          const minX = Math.min(...boxes.map((b) => b.x));
-          const minY = Math.min(...boxes.map((b) => b.y));
-          const maxX = Math.max(...boxes.map((b) => b.x + b.w));
-          const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+          const minX = Math.min(...primaryBoxes.map((b) => b.x));
+          const minY = Math.min(...primaryBoxes.map((b) => b.y));
+          const maxX = Math.max(...primaryBoxes.map((b) => b.x + b.w));
+          const maxY = Math.max(...primaryBoxes.map((b) => b.y + b.h));
           fitRect(frame.x + minX, frame.y + minY, Math.max(1, maxX - minX), Math.max(1, maxY - minY), 1.7, false, true);
         }
       } else {
@@ -997,6 +1012,7 @@ export function Canvas({
         }
         if (ids.length) onToast?.("The reviewed element is no longer visible in this frame.");
       }
+      if (restores.length) preview = () => { for (const fn of restores) fn(); };
       reviewCamera.current = reviewFocus.turn;
     };
     timer = setTimeout(focus, 35);
