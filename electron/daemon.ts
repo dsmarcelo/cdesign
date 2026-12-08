@@ -91,15 +91,13 @@ export async function probeDaemon(port: number): Promise<DaemonHealth | null> {
   }
 }
 
-/**
- * Whether an agent chat turn or website export may be running. Only an explicit `busy: false` from a
- * reachable daemon means idle: no answer, or a daemon too old to report it, must block a restart.
- */
-export async function daemonBusy(probe: DaemonDeps["probe"], port: number): Promise<boolean> {
+/** Only an explicit `busy: false` makes it safe for the updater to restart. */
+export async function daemonBusy(probe: DaemonDeps["probe"], port: number): Promise<boolean | "unknown"> {
   try {
-    return (await probe(port))?.busy !== false;
+    const busy = (await probe(port))?.busy;
+    return typeof busy === "boolean" ? busy : "unknown";
   } catch {
-    return true;
+    return "unknown";
   }
 }
 

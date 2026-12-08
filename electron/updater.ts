@@ -13,7 +13,7 @@ export interface UpdaterHost {
   /** Overrides the GitHub feed (a generic URL), used to verify updates against a local feed. */
   feedUrl?: string;
   /** Whether an agent chat turn or website export is running; rejects when the daemon cannot be asked. */
-  isBusy: () => Promise<boolean>;
+  isBusy: () => Promise<boolean | "unknown">;
   broadcast: (state: UpdateState) => void;
 }
 
@@ -186,10 +186,10 @@ export class DesktopUpdater {
     if (busy !== false) {
       this.update({
         installFailed: true,
-        busy: true,
+        busy: busy === true,
         message:
           busy === "unknown"
-            ? "cdesign could not confirm that no agent chat turn or website export is running. Try again in a moment."
+            ? "cdesign could not confirm the viewer service is idle. Retry in a moment. If the viewer is offline, quit and reopen cdesign, then check for updates again."
             : "An agent chat turn or website export is still running. Restart to update once it finishes.",
       });
       return false;

@@ -8,11 +8,11 @@ const cli = join(import.meta.dir, "../src/cli.ts");
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
-test("an unreachable daemon or an answer without a busy flag counts as busy, never idle", async () => {
-  expect(await daemonBusy(async () => null, 1)).toBe(true);
-  expect(await daemonBusy(async () => ({ pid: 1, port: 1 }), 1)).toBe(true);
+test("an unreachable daemon or an answer without a busy flag has unknown activity", async () => {
+  expect(await daemonBusy(async () => null, 1)).toBe("unknown");
+  expect(await daemonBusy(async () => ({ pid: 1, port: 1 }), 1)).toBe("unknown");
   expect(await daemonBusy(async () => ({ pid: 1, port: 1, busy: true }), 1)).toBe(true);
-  expect(await daemonBusy(async () => { throw new Error("boom"); }, 1)).toBe(true);
+  expect(await daemonBusy(async () => { throw new Error("boom"); }, 1)).toBe("unknown");
   expect(await daemonBusy(async () => ({ pid: 1, port: 1, busy: false }), 1)).toBe(false);
 });
 
@@ -35,7 +35,7 @@ test("a real daemon reports busy during an agent chat turn and idle once it stop
   const id = (await (await fetch(`http://127.0.0.1:${port}/__cd/projects`)).json() as { projects: { id: string }[] }).projects[0]!.id;
   const q = `/__cd/chat/send?project=${id}`;
   expect((await fetch(`http://127.0.0.1:${port}${q}`, { method: "POST", body: JSON.stringify({ text: "slow one" }) })).status).toBe(202);
-  expect(await until(() => daemonBusy(probeDaemon, port))).toBe(true);
+  expect(await until(async () => (await daemonBusy(probeDaemon, port)) === true)).toBe(true);
   await fetch(`http://127.0.0.1:${port}/__cd/chat/stop?project=${id}`, { method: "POST", body: "{}" });
-  expect(await until(async () => !(await daemonBusy(probeDaemon, port)))).toBe(true);
+  expect(await until(async () => (await daemonBusy(probeDaemon, port)) === false)).toBe(true);
 }, 60_000);
