@@ -4,6 +4,7 @@ import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindQuitLifecycle } from "../electron/lifecycle";
+import { daemonBusy, type DaemonHealth } from "../electron/daemon";
 import { DesktopUpdater, detectPackageFormat } from "../electron/updater";
 import type { UpdateState } from "../src/desktop-bridge";
 
@@ -25,7 +26,7 @@ class FakeEngine extends EventEmitter {
   quitAndInstall(...a: unknown[]) { this.installs.push(a); this.quitAndInstallCalled = true; this.onInstall(); }
 }
 
-function setup(over: { busy?: () => Promise<boolean>; platform?: NodeJS.Platform; appImage?: boolean; feedUrl?: string } = {}) {
+function setup(over: { busy?: () => ReturnType<typeof daemonBusy>; platform?: NodeJS.Platform; appImage?: boolean; feedUrl?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-upd-"));
   dirs.push(dir);
   const appImage = join(dir, "cdesign.AppImage");
@@ -127,12 +128,15 @@ describe("busy-guard and install", () => {
     expect(engine.installs).toEqual([[false, true]]);
     expect(updater.getState()).toMatchObject({ installing: true, installFailed: false, busy: false });
   });
-  test("an unknown idle state refuses the restart with an explanation", async () => {
-    const { engine, updater, download } = setup({ busy: async () => { throw new Error("down"); } });
+  test("an unavailable daemon blocks installation and offers recovery", async () => {
+    let health: DaemonHealth | null = null;
+    const { engine, updater, download } = setup({ busy: () => daemonBusy(async () => health, 4747) });
     download();
     expect(await updater.quitAndInstall()).toBe(false);
     expect(engine.installs).toEqual([]);
-    expect(updater.getState()).toMatchObject({ phase: "downloaded", installFailed: true, busy: true, message: expect.stringContaining("could not confirm") });
+    expect(updater.getState()).toMatchObject({ phase: "downloaded", installFailed: true, busy: false, message: expect.stringContaining("quit and reopen cdesign") });
+    health = { pid: 1, port: 4747, busy: false };
+    expect(await updater.quitAndInstall()).toBe(true);
   });
   test("is refused before a download, while installing, and when the installer file vanished", async () => {
     const s = setup();
