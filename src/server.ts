@@ -514,7 +514,33 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const chat = chatOf(project);
       try {
         if (p === "/__cd/chat" && req.method === "GET") return json(chat.snapshot(url.searchParams.get("c")), 200);
-        if (p === "/__cd/chat/providers" && req.method === "GET") return json({ root, providers: await Promise.all(Object.values(PROVIDERS).map(async (x) => ({ ...(await x.discover()), capabilities: await capabilitiesOf(x.id) }))) });
+        if (p === "/__cd/chat/providers" && req.method === "GET") {
+          const fresh = url.searchParams.get("fresh") === "1";
+          const capWithBudget = (id: string) => {
+            const pending = capabilitiesOf(id, fresh);
+            if (fresh) return pending;
+            return Promise.race([
+              pending,
+              new Promise<Awaited<typeof pending>>((r) =>
+                setTimeout(() => r({ source: "fallback", note: "Loading models in the background…", models: [], efforts: [], defaultLabel: "Default" }), 400)
+              ),
+            ]);
+          };
+          return json({ root, providers: await Promise.all(Object.values(PROVIDERS).map(async (x) => ({ ...(await x.discover()), canLogin: Boolean(x.login), capabilities: await capWithBudget(x.id) }))) });
+        }
+        if (p === "/__cd/chat/login" && req.method === "POST") {
+          if (via || remote) return json({ error: "Sign-in is available only in the local viewer" }, 403);
+          const raw = await req.text();
+          let body: any;
+          try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
+          const id = typeof body?.provider === "string" ? body.provider : "";
+          const provider = Object.hasOwn(PROVIDERS, id) ? PROVIDERS[id] : undefined;
+          if (!provider) throw new ChatError(400, "Unknown agent");
+          if (!provider.login) throw new ChatError(400, `${provider.label} does not support in-app sign-in.`);
+          const result = await provider.login();
+          if (result.ok) void capabilitiesOf(id, true);
+          return json(result, result.ok ? 200 : 400);
+        }
         if (p === "/__cd/chat/commands" && req.method === "GET") { // what `/` offers in the composer: the agent's own commands and skills
           const id = url.searchParams.get("provider") ?? "";
           if (!PROVIDERS[id]) return json({ error: "Unknown agent" }, 400);

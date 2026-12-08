@@ -6,9 +6,12 @@ import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewS
 import type { ReviewPick } from "../src/review-dom";
 import { ssGet, ssSet } from "./lib";
 
-export type ReviewFocus = { frameId: string; page?: string; elementId?: string; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
+export type ReviewFocus = { frameId: string; page?: string; elementId?: string; elementIds?: string[]; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
 
-export function showProposal(el: HTMLElement, focus: ReviewFocus) {
+export const reviewTargetIds = (focus: ReviewFocus): string[] =>
+  focus.elementIds?.length ? focus.elementIds : focus.elementId ? [focus.elementId] : [];
+
+export function showProposal(el: HTMLElement, focus: ReviewFocus, allowText = true) {
   if (focus.original) return;
   const entries: [string, string][] = [];
   if (focus.preview?.styles) {
@@ -17,7 +20,7 @@ export function showProposal(el: HTMLElement, focus: ReviewFocus) {
   if (focus.changes?.length) {
     for (const { prop, value } of focus.changes) entries.push([prop, value]);
   }
-  const replaceText = focus.preview?.text !== undefined && el.childElementCount === 0;
+  const replaceText = allowText && focus.preview?.text !== undefined && el.childElementCount === 0;
   if (!entries.length && !replaceText) return;
   const seen = new Set<string>();
   const previous: { prop: string; value: string; priority: string }[] = [];
@@ -38,6 +41,13 @@ export function showProposal(el: HTMLElement, focus: ReviewFocus) {
     });
     if (replaceText && prevText !== null) el.textContent = prevText;
   };
+}
+
+export function showProposals(elements: HTMLElement[], focus: ReviewFocus) {
+  const allowText = elements.length === 1;
+  const restores = elements.map((el) => showProposal(el, focus, allowText)).filter((fn): fn is () => void => !!fn);
+  if (!restores.length) return;
+  return () => { for (const fn of restores) fn(); };
 }
 
 export async function reviewAPI(path = "", body?: unknown) {
@@ -237,9 +247,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     return () => onActive(false);
   }, [live, onActive]);
   useEffect(() => {
-    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, changes, preview, original, turn: focusTurn } : null);
+    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, changes, preview, original, turn: focusTurn } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
+  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
 
   async function start() {
     setError("");

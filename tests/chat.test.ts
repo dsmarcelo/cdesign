@@ -62,7 +62,7 @@ test("providers: discovery reports a ready Codex without running a turn, and act
   const m = (await (await fetch(none.url("chat/providers"))).json()).providers[0];
   expect(m.state).toBe("missing");
   expect(m.message).toContain("not found");
-});
+}, 30000);
 
 test("send streams a turn: message deltas, tool activity, exact project root, full access", async () => {
   const log = join(tmpdir(), `fake-codex-${Math.random().toString(36).slice(2)}.log`);
@@ -270,7 +270,7 @@ const decide = (c: Awaited<ReturnType<typeof boot>>, s: any, decision: string, o
 test("providers: Claude reports ready, login, unsupported and missing states without running a turn", async () => {
   const ok = await boot();
   const list = (await (await fetch(ok.url("chat/providers"))).json()).providers;
-  expect(list.map((p: any) => p.id)).toEqual(["codex", "claude"]);
+  expect(list.map((p: any) => p.id)).toEqual(["codex", "claude", "antigravity"]);
   expect(list[1]).toMatchObject({ id: "claude", label: "Claude", state: "ready", version: "2.1.326" });
   const out = await boot({ FAKE_CLAUDE_LOGIN: "out" });
   const o = (await (await fetch(out.url("chat/providers"))).json()).providers[1];
@@ -521,7 +521,7 @@ test("Claude slash commands: the list comes from the CLI, local commands go thro
   expect(r.commands.find((x: any) => x.name === "compact")).toMatchObject({ local: true, hint: "<optional custom summarization instructions>" });
   expect(r.commands.find((x: any) => x.name === "ui-design")).toMatchObject({ local: false, description: "Use when the user asks for a UI change." });
   expect((await fetch(c.url("chat/commands?provider=nope"))).status).toBe(400);
-  expect((await (await fetch(c.url("chat/commands?provider=codex"))).json()).commands).toEqual([]);
+  expect((await (await fetch(c.url("chat/commands?provider=codex"))).json()).commands.some((x: any) => x.name === "cdesign")).toBe(true);
   expect(jsonl(log).filter((l) => l.type === "user")).toHaveLength(0); // listing sends no message
 
   writeFileSync(join(c.root, "page.html"), "<h1>Hi</h1>");

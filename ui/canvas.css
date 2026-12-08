@@ -157,7 +157,9 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
 .cv-blocked{position:absolute;z-index:6;top:56px;left:50%;translate:-50% 0;color:#fed7aa;background:#431407;border:1px solid #fb923c;border-radius:7px;padding:6px 10px;pointer-events:none}
 .cv .frame.blocked{outline:3px solid #fb923c}
 .frame:focus-within .frame-acts{display:inline-flex}
-.cv .cv-review-target{outline:calc(2px / var(--z,1)) solid #818cf8;background:#818cf80d}
+@keyframes cd-review-fade{0%,74%{opacity:1}100%{opacity:0}}
+.cv .cv-review-target{outline:calc(2px / var(--z,1)) solid #818cf8;background:transparent;animation:cd-review-fade 1.35s ease-out forwards}
+@media (prefers-reduced-motion:reduce){.cv .cv-review-target{animation:cd-review-fade 1s step-end forwards}}
 
 /* Stacked frame deck on canvas (Image #1) */
 .cv .frame.stacked{cursor:pointer}

@@ -179,14 +179,29 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
   if (!object(v) || !allowed.has(v.frameId)) return null;
   const frame = frames.find((f) => f.id === v.frameId && !f.error);
   if (!frame) return null;
-  const target = v.elementId === undefined ? undefined : frame.nodes.find((n) => n.id === v.elementId);
-  if (v.elementId !== undefined && !target) return null;
+  const explicitElementIds = Array.isArray(v.elementIds) ? v.elementIds.filter((id: unknown): id is string => typeof id === "string").slice(0, 50) : null;
+  const primary = v.elementId === undefined ? undefined : frame.nodes.find((n) => n.id === v.elementId);
+  if (v.elementId !== undefined && !primary) return null;
+  const targetMap = new Map<string, ReviewEvidence["nodes"][number]>();
+  const pickAllowed = (id: string) => !picks.length || picks.some((p) => p.frameId === frame.id && (!p.elementId || p.elementId === id));
+  if (primary && pickAllowed(primary.id)) targetMap.set(primary.id, primary);
+  if (explicitElementIds) {
+    for (const id of explicitElementIds) {
+      const node = frame.nodes.find((n) => n.id === id);
+      if (node && pickAllowed(node.id)) targetMap.set(node.id, node);
+    }
+  }
+  const targets = [...targetMap.values()];
+  const target = primary ?? targets[0];
+  if (explicitElementIds && !target && v.elementId === undefined) return null;
   if (picks.length && !picks.some((p) => p.frameId === frame.id && (!p.elementId || p.elementId === target?.id))) return null;
   const evidence = short(v.evidence), impact = short(v.impact), correction = short(v.correction), verification = short(v.verification);
   if (!evidence || !impact || !correction || !verification || !Number.isInteger(v.priority) || v.priority < 1 || v.priority > 5) return null;
   if (!Array.isArray(v.relatedFrameIds) || v.relatedFrameIds.length > frames.length || v.relatedFrameIds.some((id: unknown) => !frames.some((f) => !f.error && f.id === id))) return null;
   const preview = target ? normalizePreview(v.preview) : undefined;
-  const finding: ReviewFinding = { id: randomUUID(), revision: 1, frameId: frame.id, ...(target ? { elementId: target.id, before: target.styles } : {}),
+  const finding: ReviewFinding = { id: randomUUID(), revision: 1, frameId: frame.id,
+    ...(target ? { elementId: target.id, before: target.styles } : {}),
+    ...(targets.length > 1 ? { elementIds: targets.map((t) => t.id) } : {}),
     ...(preview ? { preview } : {}),
     evidence, impact, correction, verification, priority: v.priority, relatedFrameIds: [...new Set<string>(v.relatedFrameIds)].filter((id) => id !== frame.id) };
   if (v.operation === undefined || v.operation === null) return finding;
@@ -214,24 +229,45 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
     return finding;
   }
 
-  try {
-    if (![target.file, ...target.uses.map((u) => u.replace(/:\d+:\d+$/, ""))].every((f) => insideProject(root, f)))
-      throw new Error("Source or call site is outside the project.");
-    const info = editInfo(root, target.file, target.cdId, target.uses);
-    if (scope === "instance") {
-      if (!info.instance?.ok) throw new Error(info.instance?.reason ?? "There is no editable call site for this element.");
-      if (frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId && n.uses[0] === target.uses[0]).length !== 1)
-        throw new Error("One call site renders several instances. A source edit cannot isolate this occurrence.");
-      const sharedFrames = frames.filter((f) => f.nodes.some((n) => n.uses[0] === target.uses[0])).map((f) => f.id);
-      if (sharedFrames.length > 1 || !target.uses[0]?.startsWith(baseFile(frame.page) + ":")) finding.sharedFrames = sharedFrames;
-    } else {
-      if (!info.element.ok) throw new Error(info.element.reason);
-      const sharedFrames = frames.filter((f) => f.nodes.some((n) => n.file === target.file && n.cdId === target.cdId)).map((f) => f.id);
-      if ((info.instance && !isolatedVariantSource(frame.page, target.file)) || sharedFrames.length > 1 || frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId).length > 1)
-        finding.sharedFrames = sharedFrames;
+  // When a component-level ("element") edit omits explicit elementIds on a frame/flow review,
+  // include all sibling occurrences of that same source tag so the preview matches what Apply will edit.
+  if (scope === "element" && !explicitElementIds && !picks.some((p) => p.elementId)) {
+    const peers = frame.nodes.filter((n) => n.file === target.file && n.cdId === target.cdId);
+    if (peers.length > 1) {
+      for (const peer of peers) targetMap.set(peer.id, peer);
+      finding.elementIds = [...targetMap.keys()];
     }
+  }
+
+  try {
+    const uniqueTargets = new Map<string, ReviewEvidence["nodes"][number]>();
+    for (const t of targetMap.values()) {
+      const k = scope === "instance" ? `${t.file}:${t.cdId}:${t.uses[0] ?? ""}` : `${t.file}:${t.cdId}`;
+      if (!uniqueTargets.has(k)) uniqueTargets.set(k, t);
+    }
+    const sharedSet = new Set<string>();
+    const editRequests: EditRequest[] = [];
     const operation = { scope, changes: normalized.sort((a, b) => PROPS.indexOf(a.prop) - PROPS.indexOf(b.prop)) };
-    planEdits(root, [{ file: target.file, cdId: target.cdId, uses: target.uses, ...operation }]);
+    for (const t of uniqueTargets.values()) {
+      if (![t.file, ...t.uses.map((u) => u.replace(/:\d+:\d+$/, ""))].every((f) => insideProject(root, f)))
+        throw new Error("Source or call site is outside the project.");
+      const info = editInfo(root, t.file, t.cdId, t.uses);
+      if (scope === "instance") {
+        if (!info.instance?.ok) throw new Error(info.instance?.reason ?? "There is no editable call site for this element.");
+        if (frame.nodes.filter((n) => n.file === t.file && n.cdId === t.cdId && n.uses[0] === t.uses[0]).length !== 1)
+          throw new Error("One call site renders several instances. A source edit cannot isolate this occurrence.");
+        const sharedFrames = frames.filter((f) => f.nodes.some((n) => n.uses[0] === t.uses[0])).map((f) => f.id);
+        if (sharedFrames.length > 1 || !t.uses[0]?.startsWith(baseFile(frame.page) + ":")) sharedFrames.forEach((id) => sharedSet.add(id));
+      } else {
+        if (!info.element.ok) throw new Error(info.element.reason);
+        const sharedFrames = frames.filter((f) => f.nodes.some((n) => n.file === t.file && n.cdId === t.cdId)).map((f) => f.id);
+        if ((info.instance && !isolatedVariantSource(frame.page, t.file)) || sharedFrames.length > 1 || frame.nodes.filter((n) => n.file === t.file && n.cdId === t.cdId).length > 1)
+          sharedFrames.forEach((id) => sharedSet.add(id));
+      }
+      editRequests.push({ file: t.file, cdId: t.cdId, uses: t.uses, ...operation });
+    }
+    if (sharedSet.size) finding.sharedFrames = [...sharedSet];
+    planEdits(root, editRequests);
     finding.operation = operation;
   } catch (e) {
     finding.limitation = errorText(e);
@@ -380,18 +416,29 @@ export class DesignReview {
 
   private evidenceText(s: Session, batch: ReviewEvidence[]) {
     const refs = new Map<string, string>();
+    const componentGroups: { frameId: string; source: string; tag: string; count: number; elementIds: string[] }[] = [];
     const manifest = batch.map(({ nodes, inputs: _, outputs: _outputs, ...frame }) => {
       const shown = nodes.filter((n) => s.picks.some((p) => p.frameId === frame.id && p.elementId === n.id));
       const others = nodes.filter((n) => !shown.includes(n));
-      const summarized = [...shown, ...others.slice(0, 100)].map((n, i) => {
+      const summarized = [...shown, ...others.slice(0, 140)].map((n, i) => {
         if (i < 22 && !refs.has(`${n.file}:${n.cdId}`) && s.sources.has(n.file)) {
           refs.set(`${n.file}:${n.cdId}`, sourceSnippet(this.root, n.file, n.cdId).slice(0, 360));
         }
         return { ...n, text: n.text.slice(0, 70) };
       });
+      const groups = new Map<string, { tag: string; elementIds: string[] }>();
+      for (const n of summarized) {
+        const key = `${n.file}:${n.cdId}`;
+        const g = groups.get(key);
+        if (g) g.elementIds.push(n.id);
+        else groups.set(key, { tag: n.tag, elementIds: [n.id] });
+      }
+      for (const [source, g] of groups) {
+        if (g.elementIds.length >= 2) componentGroups.push({ frameId: frame.id, source, tag: g.tag, count: g.elementIds.length, elementIds: g.elementIds });
+      }
       return { ...frame, image: undefined, nodes: summarized };
     });
-    return JSON.stringify({ manifest, selection: s.picks, sourceExcerpts: Object.fromEntries(refs),
+    return JSON.stringify({ manifest, componentGroups, selection: s.picks, sourceExcerpts: Object.fromEntries(refs),
       tokens: [...colorTokens(this.root), ...sizeTokens(this.root)].slice(0, 100).map(({ name, var: cssVar }) => ({ name, cssVar })) });
   }
 
@@ -448,7 +495,13 @@ export class DesignReview {
       const intent = f.correction.toLowerCase().replace(/[^a-z0-9]/g, "");
       const key = JSON.stringify([node?.file ?? baseFile(frame.page), node?.cdId, f.operation?.scope === "instance" ? node?.uses[0] : null, f.operation?.changes ?? intent]);
       const previous = seen.get(key);
-      if (previous) previous.relatedFrameIds = [...new Set([...previous.relatedFrameIds, f.frameId, ...f.relatedFrameIds])].filter((id) => id !== previous.frameId);
+      if (previous) {
+        previous.relatedFrameIds = [...new Set([...previous.relatedFrameIds, f.frameId, ...f.relatedFrameIds])].filter((id) => id !== previous.frameId);
+        if (f.frameId === previous.frameId) {
+          const merged = [...new Set([...(previous.elementIds ?? (previous.elementId ? [previous.elementId] : [])), ...(f.elementIds ?? (f.elementId ? [f.elementId] : []))])];
+          if (merged.length > 1) previous.elementIds = merged;
+        }
+      }
       else seen.set(key, f);
     }
     s.findings = [...seen.values()].slice(0, MAX_FINDINGS);
@@ -491,7 +544,7 @@ export class DesignReview {
         if (!revised || revised.elementId !== f.elementId || (revised.operation && f.operation && revised.operation.scope !== f.operation.scope))
           throw bad("The agent did not preserve the finding's ID or target.");
         if (!unchanged(this.root, s.sources)) throw stale("The source changed while refining this finding.");
-        Object.assign(f, { operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
+        Object.assign(f, { elementIds: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
         finish();
       }).catch(finish);
     } catch (e) { finish(e); }
@@ -520,9 +573,11 @@ export class DesignReview {
     s.applying = true;
     try {
       const originals = new Map<string, ReviewEvidence>();
+      const findingTargets = (f: ReviewFinding) => f.elementIds?.length ? f.elementIds : f.elementId ? [f.elementId] : [];
       for (const f of accepted) {
         const frame = s.evidence.find((x) => x.id === f.frameId && !x.error);
-        if (!frame || !frame.nodes.some((n) => n.id === f.elementId)) throw stale("A reviewed target is no longer available.");
+        const ids = findingTargets(f);
+        if (!frame || !ids.length || !ids.every((eid) => frame.nodes.some((n) => n.id === eid))) throw stale("A reviewed target is no longer available.");
         originals.set(frame.id, frame);
       }
       const fresh = new Map<string, ReviewEvidence>();
@@ -530,19 +585,27 @@ export class DesignReview {
         for (const frame of await Promise.all(batch.map((f) => this.capture(origin, f, true)))) fresh.set(frame.id, frame);
       }
       const inputs = evidenceInputs(s.evidence);
-      const requests: EditRequest[] = accepted.map((f) => {
+      const requests: EditRequest[] = accepted.flatMap((f) => {
         const original = originals.get(f.frameId)!;
         const current = fresh.get(f.frameId)!;
-        const reviewed = original.nodes.find((n) => n.id === f.elementId)!;
-        const occurrences = current.nodes.filter((n) => n.id === reviewed.id && n.tag === reviewed.tag);
         if (current.error) throw stale(`Could not verify rendered evidence: ${current.error}`);
-        if (occurrences.length !== 1)
-          throw stale("The reviewed rendered occurrence changed or is no longer available. Start a fresh review.");
+        const seenKeys = new Set<string>();
+        const out: EditRequest[] = [];
+        for (const eid of findingTargets(f)) {
+          const reviewed = original.nodes.find((n) => n.id === eid)!;
+          const occurrences = current.nodes.filter((n) => n.id === reviewed.id && n.tag === reviewed.tag);
+          if (occurrences.length !== 1)
+            throw stale("The reviewed rendered occurrence changed or is no longer available. Start a fresh review.");
+          const node = occurrences[0];
+          const k = f.operation!.scope === "instance" ? `${node.file}:${node.cdId}:${node.uses[0] ?? ""}` : `${node.file}:${node.cdId}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          out.push({ file: node.file, cdId: node.cdId, uses: node.uses, ...f.operation! });
+        }
         if (!sameInputs(original.inputs ?? new Map(), current.inputs ?? new Map()) ||
             !sameInputs(original.outputs ?? new Map(), current.outputs ?? new Map()))
           throw stale("Rendered evidence changed after the review. Start a fresh review.");
-        const node = occurrences[0];
-        return { file: node.file, cdId: node.cdId, uses: node.uses, ...f.operation! };
+        return out;
       });
       if (this.chat.busy || !unchanged(this.root, s.sources) || !inputsUnchanged(this.root, inputs))
         throw stale("Prototype source or rendered evidence changed during revalidation. Start a fresh review.");
@@ -587,7 +650,10 @@ export class DesignReview {
       nodes.set(node.id, id);
       node.id = id;
     }
-    for (const f of session.findings) if (f.elementId) f.elementId = nodes.get(f.elementId) ?? f.elementId;
+    for (const f of session.findings) {
+      if (f.elementId) f.elementId = nodes.get(f.elementId) ?? f.elementId;
+      if (f.elementIds) f.elementIds = f.elementIds.map((id) => nodes.get(id) ?? id);
+    }
     for (const p of session.picks) if (p.elementId) p.elementId = nodes.get(p.elementId) ?? p.elementId;
   }
 
@@ -879,12 +945,21 @@ ${list.join("\n")}`;
     const findings = s.findings.filter((f) => !f.refining && (f.decision === "accepted" || f.decision === "applied"));
     return [IMPLEMENT_PROMPT, ...findings.map((f) => {
       const frame = s.evidence.find((x) => x.id === f.frameId)!;
-      const node = frame.nodes.find((n) => n.id === f.elementId);
+      const targetIds = f.elementIds?.length ? f.elementIds : f.elementId ? [f.elementId] : [];
+      const matchedNodes = targetIds.map((eid) => frame.nodes.find((n) => n.id === eid)).filter((n): n is NonNullable<typeof n> => !!n);
+      const node = matchedNodes[0];
       const refs = [frame, ...s.evidence.filter((x) => f.relatedFrameIds.includes(x.id) || f.sharedFrames?.includes(x.id))];
+      const uniqueSources = [...new Set(matchedNodes.map((n) => `${n.file}:${n.cdId}`))];
+      const sourceLines = matchedNodes.length > 1
+        ? [
+            `Affected elements (${matchedNodes.length}${uniqueSources.length === 1 ? `, shared component ${uniqueSources[0]}` : `, ${uniqueSources.length} separate sources — consider unifying into a shared component`}):`,
+            ...matchedNodes.map((n) => `- ${n.file}:${n.cdId}, <${n.tag}> ${JSON.stringify(n.text)}; call sites: ${n.uses.join(", ") || "none"}`),
+          ]
+        : node ? [`Exact source: ${node.file}:${node.cdId}, <${node.tag}> ${JSON.stringify(node.text)}; call sites: ${node.uses.join(", ") || "none"}`] : [];
       return [
         `### ${f.correction}`, `Prototype status: ${f.decision === "applied" ? "already applied" : "accepted for implementation"}`,
         `References: ${refs.map((r) => `${r.page} (${r.w}×${r.h}, ${r.theme})`).join(", ")}`,
-        ...(node ? [`Exact source: ${node.file}:${node.cdId}, <${node.tag}> ${JSON.stringify(node.text)}; call sites: ${node.uses.join(", ") || "none"}`] : []),
+        ...sourceLines,
         ...(frame.image ? [`Captured frame: .cdesign/chat-images/${frame.image}`] : []),
         `Evidence: ${f.evidence}`, `Impact: ${f.impact}`,
         ...(f.operation ? [`Scope: ${f.operation.scope}`, `Before: ${JSON.stringify(f.before)}`, `Proposed: ${JSON.stringify(f.operation.changes)}`] : []),

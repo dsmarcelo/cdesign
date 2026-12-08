@@ -23,7 +23,13 @@ export function enrichProcessPath(): void {
 
   if (process.platform === "win32") {
     const appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
-    for (const candidate of [path.join(home, ".bun", "bin"), path.join(home, ".local", "bin"), path.join(appData, "npm")]) {
+    const localAppData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+    for (const candidate of [
+      path.join(home, ".bun", "bin"),
+      path.join(home, ".local", "bin"),
+      path.join(appData, "npm"),
+      path.join(localAppData, "agy", "bin"),
+    ]) {
       if (fs.existsSync(candidate)) pushDir(candidate);
     }
   } else {
@@ -36,7 +42,18 @@ export function enrichProcessPath(): void {
         /* non-fatal when the login shell probe fails (fish and others may reject -lc) */
       }
     }
-    for (const candidate of [path.join(home, ".local", "bin"), path.join(home, ".bun", "bin"), path.join(home, ".npm-global", "bin"), "/usr/local/bin", "/usr/bin"]) {
+    for (const candidate of [
+      path.join(home, ".local", "bin"),
+      path.join(home, ".bun", "bin"),
+      path.join(home, ".npm-global", "bin"),
+      path.join(home, ".volta", "bin"),
+      path.join(home, "n", "bin"),
+      path.join(home, ".local", "share", "mise", "shims"),
+      "/opt/homebrew/bin",
+      "/home/linuxbrew/.linuxbrew/bin",
+      "/usr/local/bin",
+      "/usr/bin",
+    ]) {
       if (fs.existsSync(candidate)) pushDir(candidate);
     }
   }

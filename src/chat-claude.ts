@@ -341,6 +341,15 @@ export const claude: Provider = {
   perTurn: false, // --model/--effort are process flags: a change resumes the saved session in a new process
   isLocal: (text) => LOCAL.has(slashName(text) ?? ""),
   commands: listCommands,
+  async login() {
+    const bin = Bun.which("claude");
+    if (!bin) return { ok: false, message: "Claude Code not found on PATH." };
+    const r = await probe([bin, "auth", "login"], 120_000);
+    const url = r.out.match(/https?:\/\/\S+/)?.[0];
+    return r.code === 0
+      ? { ok: true, message: "Claude login completed.", ...(url ? { url } : {}) }
+      : { ok: false, message: r.out.slice(0, 300) || `Claude login exited with code ${r.code}.`, ...(url ? { url } : {}) };
+  },
   async capabilities() {
     const none = (note: string): Capabilities => ({ source: "fallback", note, models: [], efforts: [], defaultLabel: "Default" });
     const bin = Bun.which("claude");

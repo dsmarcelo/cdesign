@@ -1,6 +1,6 @@
 import { legalPlacement } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
-import { reviewAPI, showProposal, type ReviewFocus } from "./Review";
+import { reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -35,8 +35,8 @@ const boxOf = (frame: string, el: Element): Box => {
 const sameBox = (a: Box | null, b: Box | null) =>
   a === b || (!!a && !!b && a.frame === b.frame && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 
-/** The stamped element under a viewport point inside a frame card, if its preview is loaded. */
-function elementAt(card: Element, clientX: number, clientY: number): Element | null {
+/** The stamped element under a viewport point inside a frame card, if its preview is loaded. `up` picks its parent (Ctrl/⌘ held). */
+function elementAt(card: Element, clientX: number, clientY: number, up = false): Element | null {
   const frame = card.querySelector("iframe");
   const doc = frame?.contentDocument;
   if (!frame || !doc) return null;
@@ -44,7 +44,8 @@ function elementAt(card: Element, clientX: number, clientY: number): Element | n
   if (!b.width || !b.height) return null;
   const x = (clientX - b.left) * frame.clientWidth / b.width;
   const y = (clientY - b.top) * frame.clientHeight / b.height;
-  return doc.elementFromPoint(x, y)?.closest("[data-cd-id]") ?? null;
+  const hit = doc.elementFromPoint(x, y)?.closest("[data-cd-id]") ?? null;
+  return (up && hit?.parentElement?.closest("[data-cd-id]")) || hit;
 }
 
 export const frameTitle = (f: FlowFrame) => {
@@ -230,7 +231,7 @@ export function Canvas({
   const selected = picks.find((p) => !p.elementId)?.frameId ?? null;
   const setSelected = (id: string | null) => onPicks(id ? [{ frameId: id, label: frameTitle(framesRef.current.find((f) => f.id === id)!) }] : []);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const [reviewBox, setReviewBox] = useState<Box | null>(null);
+  const [reviewBoxes, setReviewBoxes] = useState<Box[]>([]);
   const reviewCamera = useRef<number | null>(null);
   const [hover, setHover] = useState<Box | null>(null);
   const [pickedBoxes, setPickedBoxes] = useState<Box[]>([]);
@@ -493,11 +494,13 @@ export function Canvas({
   };
 
   /** Figma-style hover: outline the element under a mouse pointer in Design mode. */
-  const trackHover = (e: React.PointerEvent<HTMLDivElement>) => {
+  const lastHover = useRef<React.PointerEvent<HTMLDivElement> | null>(null);
+  const trackHover = (e: React.PointerEvent<HTMLDivElement>, up = e.ctrlKey || e.metaKey) => {
+    lastHover.current = e;
     const target = e.target as Element;
     const card = !interact && !hand && !space.current && e.pointerType === "mouse" && !e.buttons && !pointers.current.size
       ? target.closest(".frame-body")?.closest<HTMLElement>("[data-frame]") : null;
-    const el = card ? elementAt(card, e.clientX, e.clientY) : null;
+    const el = card ? elementAt(card, e.clientX, e.clientY, up) : null;
     const next = card && el ? boxOf(card.dataset.frame!, el) : null;
     setHover((h) => sameBox(h, next) ? h : next);
   };
@@ -788,7 +791,12 @@ export function Canvas({
       setZoomAt(zoomRef.current * scale / previousScale, clientX - r.left, clientY - r.top);
       previousScale = scale;
     };
+    /** Pressing or releasing Ctrl/⌘ moves the hover outline without a pointer move. */
+    const reHover = (e: KeyboardEvent) => {
+      if ((e.key === "Control" || e.key === "Meta") && lastHover.current) trackHover(lastHover.current, e.ctrlKey || e.metaKey);
+    };
     const keyDown = (e: KeyboardEvent) => {
+      reHover(e);
       const target = e.target;
       if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
@@ -835,7 +843,7 @@ export function Canvas({
       space.current = false;
       setSpaceHeld(false);
     };
-    const keyUp = (e: KeyboardEvent) => { if (e.code === "Space") releaseSpace(); };
+    const keyUp = (e: KeyboardEvent) => { reHover(e); if (e.code === "Space") releaseSpace(); };
     viewport.addEventListener("wheel", wheel, { passive: false });
     viewport.addEventListener("gesturestart", gestureStart);
     viewport.addEventListener("gesturechange", gestureChange);
@@ -875,13 +883,14 @@ export function Canvas({
     }
     if (interact || (mode === "comment" && comment)) return;
     // A click inside a frame picks the element under it; the frame itself is selected from its label.
-    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const up = event.ctrlKey || event.metaKey;
+    const additive = event.shiftKey;
     viewportRef.current?.focus({ preventScroll: true });
 
     const frame = card.querySelector("iframe");
     const preview = frame?.contentDocument;
     if (preview && frame && event.detail > 0) {
-      const element = elementAt(card, event.clientX, event.clientY)
+      const element = elementAt(card, event.clientX, event.clientY, up)
         ?? (mode === "comment" ? preview.querySelector("[data-cd-id]") : null);
       if (element) {
         let found = false;
@@ -914,7 +923,7 @@ export function Canvas({
     }
     clearPick();
     const frameEntry = framesRef.current.find((f) => f.id === card.dataset.frame);
-    if (frameEntry) onPicks(changeSelection(picks, { frameId: frameEntry.id, label: frameTitle(frameEntry) }, additive));
+    if (frameEntry) onPicks(changeSelection(picks, { frameId: frameEntry.id, label: frameTitle(frameEntry) }, additive || up));
   };
 
   const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
@@ -941,39 +950,52 @@ export function Canvas({
   }, [visible, picks]);
 
   useEffect(() => {
-    setReviewBox(null);
-    if (!visible || !reviewFocus) { reviewCamera.current = null; return; }
+    if (!visible || !reviewFocus) {
+      setReviewBoxes([]);
+      reviewCamera.current = null;
+      return;
+    }
     const frame = framesRef.current.find((f) => f.id === reviewFocus.frameId);
-    if (!frame) return;
+    if (!frame) { setReviewBoxes([]); return; }
     const iframe = iframeFor(frame.id);
-    if (!iframe) return;
+    if (!iframe) { setReviewBoxes([]); return; }
     const wanted = new URL(previewPath(reviewFocus.page ?? frame.page), location.href);
     try {
       if (!iframe.getAttribute("src")) iframe.src = wanted.href;
       else if (iframe.contentWindow?.location.href !== wanted.href) iframe.contentWindow?.location.replace(wanted.href);
     } catch { iframe.src = wanted.href; }
     const center = reviewCamera.current !== reviewFocus.turn;
+    if (center) setReviewBoxes([]);
+    const ids = reviewTargetIds(reviewFocus);
     let preview: (() => void) | undefined;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout>;
     const focus = () => {
       const doc = iframe.contentDocument;
-      const found = doc && reviewFocus.elementId && reviewNodes(doc).find(({ node }) => node.id === reviewFocus.elementId);
-      if (!found && reviewFocus.elementId && ++attempts < 50) {
+      const byId = doc && ids.length ? new Map(reviewNodes(doc).map(({ node, element }) => [node.id, element])) : null;
+      const matched = byId ? ids.map((id) => byId.get(id)).filter((el): el is HTMLElement => !!el && "style" in el) : [];
+      if (!matched.length && ids.length && ++attempts < 50) {
         timer = setTimeout(focus, 100);
         return;
       }
-      if (found && "style" in found.element) {
-        const el = found.element as HTMLElement;
-        preview = showProposal(el, reviewFocus);
-        if (center) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-        const b = boxOf(frame.id, el);
-        setReviewBox(b);
-        if (center) fitRect(frame.x + b.x, frame.y + b.y, b.w, b.h, 1.7, false, true);
+      if (matched.length) {
+        preview = showProposals(matched, reviewFocus);
+        if (center) matched[0].scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        const boxes = matched.map((el) => boxOf(frame.id, el));
+        if (center) {
+          setReviewBoxes(boxes);
+          const minX = Math.min(...boxes.map((b) => b.x));
+          const minY = Math.min(...boxes.map((b) => b.y));
+          const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+          const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+          fitRect(frame.x + minX, frame.y + minY, Math.max(1, maxX - minX), Math.max(1, maxY - minY), 1.7, false, true);
+        }
       } else {
-        setReviewBox({ frame: frame.id, x: 0, y: 0, w: frame.w, h: frame.h, tag: "" });
-        if (center) fitRect(frame.x, frame.y, frame.w, frame.h, 1.25, false, true);
-        if (reviewFocus.elementId) onToast?.("The reviewed element is no longer visible in this frame.");
+        if (center) {
+          setReviewBoxes([{ frame: frame.id, x: 0, y: 0, w: frame.w, h: frame.h, tag: "" }]);
+          fitRect(frame.x, frame.y, frame.w, frame.h, 1.25, false, true);
+        }
+        if (ids.length) onToast?.("The reviewed element is no longer visible in this frame.");
       }
       reviewCamera.current = reviewFocus.turn;
     };
@@ -1097,12 +1119,14 @@ export function Canvas({
                         />
                       </div>
                       {!interact && hover?.frame === f.id && !sameBox(hover, picked) && <i className="cv-hover" style={boxStyle(hover, f)} />}
-                      {!interact && pickedBoxes.filter((box) => box.frame === f.id).map((box, i) => (
+                      {!interact && !reviewFocus && pickedBoxes.filter((box) => box.frame === f.id).map((box, i) => (
                         <i key={i} className="cv-pick" style={boxStyle(box, f)}>
                           <span className="cv-pick-tag">{box.tag} · {Math.round(box.w)} × {Math.round(box.h)}</span>
                         </i>
                       ))}
-                      {reviewBox?.frame === f.id && <i className="cv-pick cv-review-target" style={boxStyle(reviewBox, f)} />}
+                      {reviewFocus && reviewBoxes.filter((box) => box.frame === f.id).map((box, i) => (
+                        <i key={`${reviewFocus.turn}-${i}`} className="cv-pick cv-review-target" style={boxStyle(box, f)} />
+                      ))}
                       {comment && (comment.box?.frame ?? comment.page) === (comment.box ? f.id : f.page) && (
                         <BoardComment
                           key={comment.file + comment.cdId}

@@ -332,3 +332,10 @@ body:not(.review-board):has(.has-review) #lrs{display:none}
   .cc-suggest button{height:36px;padding:0 14px;font-size:14px}
   .cc-chip{height:30px;font-size:13px}
 }
+.cc-thinking{margin:4px 0;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-size:12px;color:var(--mut)}
+.cc-thinking summary{cursor:pointer;user-select:none;font-weight:500}
+.cc-thinking-body{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;line-height:1.45}
+.cc-login-btn,.cc-refresh-btn{margin-top:6px;padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-size:11.5px;cursor:pointer}
+.cc-login-btn:hover:not(:disabled),.cc-refresh-btn:hover:not(:disabled){background:rgba(255,255,255,.12)}
+.cc-login-btn:disabled,.cc-refresh-btn:disabled{opacity:.5;cursor:default}
+.cc-pmenu-foot{border-top:1px solid var(--line);margin-top:6px;padding:6px 8px 2px;display:flex;justify-content:flex-end}

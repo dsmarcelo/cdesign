@@ -132,3 +132,103 @@ test("a fixture change during publication rolls back the accepted batch", () => 
     expect(fs.readFileSync(fixture, "utf8")).toBe("Replacement");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("component and multi-element review findings report componentGroups, preserve subsets, auto-expand element scope, and apply across repeated elements", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-multi-"));
+  const page = "design/pages/Nav.html";
+  const comp = "design/components/item.html";
+  fs.mkdirSync(join(root, "design/pages"), { recursive: true });
+  fs.mkdirSync(join(root, "design/components"), { recursive: true });
+  fs.mkdirSync(join(root, "design/flows"), { recursive: true });
+  fs.writeFileSync(join(root, page), "<main><button>One</button><button>Two</button></main>");
+  fs.writeFileSync(join(root, comp), "<div style=\"background-color:#f4f4f5\">{{label}}</div>");
+  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "nav", page, x: 0, y: 0, w: 430, h: 700 }] }));
+  const idItem1 = JSON.stringify([comp, "1:1", [`${page}:1:7`], 1, [null, null, null, "Painel"]]);
+  const idItem2 = JSON.stringify([comp, "1:1", [`${page}:1:20`], 1, [null, null, null, "Serviços"]]);
+  const idItem3 = JSON.stringify([comp, "1:1", [`${page}:1:35`], 1, [null, null, null, "Vendas"]]);
+  const idBtn1 = JSON.stringify([page, "1:7", [], 1, [null, null, null, "One"]]);
+  const idBtn2 = JSON.stringify([page, "1:27", [], 1, [null, null, null, "Two"]]);
+  const nodes = [
+    { id: idItem1, file: comp, cdId: "1:1", uses: [`${page}:1:7`], tag: "div", text: "Painel", styles: {} },
+    { id: idItem2, file: comp, cdId: "1:1", uses: [`${page}:1:20`], tag: "div", text: "Serviços", styles: {} },
+    { id: idItem3, file: comp, cdId: "1:1", uses: [`${page}:1:35`], tag: "div", text: "Vendas", styles: {} },
+    { id: idBtn1, file: page, cdId: "1:7", uses: [], tag: "button", text: "One", styles: {} },
+    { id: idBtn2, file: page, cdId: "1:27", uses: [], tag: "button", text: "Two", styles: {} },
+  ];
+  let capturedPrompt = "";
+  const review = new DesignReview(root, {
+    busy: false,
+    review: (_: unknown, job: (turn: (prompt: string) => Promise<string>) => Promise<void>) => job(async (prompt) => {
+      capturedPrompt = prompt;
+      return JSON.stringify([
+        {
+          frameId: "nav",
+          elementId: idItem1,
+          elementIds: [idItem1, idItem2],
+          evidence: "Collapsed items use gray fill",
+          impact: "Reduces hierarchy",
+          correction: "Use transparent background on collapsed sidebar sections",
+          verification: "Collapsed items are transparent while active remains tinted",
+          priority: 5,
+          relatedFrameIds: [],
+          preview: { styles: { "background-color": "transparent" } },
+        },
+        {
+          frameId: "nav",
+          elementId: idItem1,
+          evidence: "All sidebar items share low-contrast border",
+          impact: "Hard to separate",
+          correction: "Strengthen border color on sidebar item component",
+          verification: "All 3 component instances update",
+          priority: 4,
+          relatedFrameIds: [],
+          operation: { scope: "element", changes: [{ prop: "border-color", value: "#d4d4d8" }] },
+        },
+        {
+          frameId: "nav",
+          elementId: idBtn1,
+          elementIds: [idBtn1, idBtn2],
+          evidence: "Repeated buttons should share stronger text contrast",
+          impact: "Low legibility",
+          correction: "Use dark text across both repeated action buttons",
+          verification: "Both buttons render with #111827",
+          priority: 3,
+          relatedFrameIds: [],
+          operation: { scope: "element", changes: [{ prop: "color", value: "#111827" }] },
+        },
+      ]);
+    }),
+  } as any);
+  (review as any).capture = async (_: string, frame: any) => ({ ...frame, nodes });
+  try {
+    const started = review.start("http://unused", { flowId: "main" });
+    let current = review.view(started.id);
+    while (current.status === "reviewing" || current.status === "capturing") {
+      await Bun.sleep(5);
+      current = review.view(started.id);
+    }
+    expect(current.status).toBe("complete");
+    const evidence = JSON.parse(capturedPrompt.split("Captured evidence JSON:\n")[1]);
+    expect(evidence.componentGroups).toEqual([
+      { frameId: "nav", source: `${comp}:1:1`, tag: "div", count: 3, elementIds: [idItem1, idItem2, idItem3] },
+    ]);
+    // Explicit subset preserved (excludes idItem3).
+    const subsetFinding = current.findings.find((f) => f.priority === 5)!;
+    expect(subsetFinding.elementIds).toEqual([idItem1, idItem2]);
+    // Component-level element scope auto-expands to all 3 instances when elementIds omitted.
+    const componentFinding = current.findings.find((f) => f.priority === 4)!;
+    expect(componentFinding.elementIds).toEqual([idItem1, idItem2, idItem3]);
+    // Repeated separate elements accepted and applied atomically.
+    const repeatedFinding = current.findings.find((f) => f.priority === 3)!;
+    expect(repeatedFinding.elementIds).toEqual([idBtn1, idBtn2]);
+    review.decide(started.id, { findingId: repeatedFinding.id, revision: repeatedFinding.revision, decision: "accepted" });
+    const handoff = review.handoff(started.id);
+    expect(handoff).toContain("Affected elements (2, 2 separate sources");
+    await review.apply("http://unused", started.id, { findings: [[repeatedFinding.id, repeatedFinding.revision]] });
+    const updatedPage = fs.readFileSync(join(root, page), "utf8");
+    expect(updatedPage.match(/#111827/g)).toHaveLength(2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

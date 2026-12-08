@@ -5,6 +5,7 @@ import { type Capabilities, type SlashCommand, type ProviderEvent, type Provider
 import { folderGuidance } from "./context";
 import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
+import { readCachedCapabilities, writeCachedCapabilities } from "./chat-cache";
 import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
 import { discardTakes, publishTakes, type TakesAttempt } from "./review-variants";
@@ -59,13 +60,13 @@ export function apply(conv: Conversation, ev: ChatEvent) {
     case "item.started": if (!find(ev.item.id)) conv.items.push({ ...ev.item }); break;
     case "item.delta": {
       const it = find(ev.itemId);
-      if (it) it.kind === "message" ? (it.text = cap((it.text ?? "") + ev.text, MAX_TEXT)) : (it.output = cap((it.output ?? "") + ev.text, MAX_OUTPUT));
+      if (it) it.kind === "message" || it.kind === "thinking" ? (it.text = cap((it.text ?? "") + ev.text, MAX_TEXT)) : (it.output = cap((it.output ?? "") + ev.text, MAX_OUTPUT));
       break;
     }
     case "item.completed": {
       const it = find(ev.item.id);
       if (!it) conv.items.push({ ...ev.item });
-      else Object.assign(it, ev.item, it.kind !== "message" && !ev.item.output ? { output: it.output } : {}, it.kind === "message" && !ev.item.text ? { text: it.text } : {});
+      else Object.assign(it, ev.item, it.kind !== "message" && it.kind !== "thinking" && !ev.item.output ? { output: it.output } : {}, (it.kind === "message" || it.kind === "thinking") && !ev.item.text ? { text: it.text } : {});
       break;
     }
     case "approval.requested": if (!conv.approvals.some((a) => a.id === ev.approval.id)) conv.approvals.push({ ...ev.approval }); break;
@@ -82,14 +83,34 @@ export function apply(conv: Conversation, ev: ChatEvent) {
 }
 
 
-/** Capabilities are discovered from the installed agent (it may start a process), so they are cached briefly; a failed discovery is retried sooner. */
+/**
+ * Capabilities are discovered from the installed agent (which may spawn a process).
+ * Cached in memory for 60s and persisted on disk for 24h (stale-while-revalidate) so the picker opens immediately.
+ */
 const capCache = new Map<string, { at: number; value: Promise<Capabilities> }>();
+function fetchCapabilities(id: string): Promise<Capabilities> {
+  const value = PROVIDERS[id]
+    .capabilities()
+    .then((caps) => {
+      writeCachedCapabilities(id, caps);
+      return caps;
+    })
+    .catch((e): Capabilities => ({ source: "fallback", note: `Could not discover settings: ${(e as Error).message}`, models: [], efforts: [], defaultLabel: "Default" }));
+  capCache.set(id, { at: Date.now(), value });
+  return value;
+}
 export function capabilitiesOf(id: string, fresh = false): Promise<Capabilities> {
   const hit = capCache.get(id);
   if (hit && !fresh && Date.now() - hit.at < 60_000) return hit.value;
-  const value = PROVIDERS[id].capabilities().catch((e): Capabilities => ({ source: "fallback", note: `Could not discover settings: ${(e as Error).message}`, models: [], efforts: [], defaultLabel: "Default" }));
-  capCache.set(id, { at: Date.now(), value });
-  return value;
+  if (!fresh) {
+    const disk = readCachedCapabilities(id);
+    if (disk) {
+      if (!disk.fresh) void fetchCapabilities(id); // stale-while-revalidate in the background
+      else capCache.set(id, { at: Date.now(), value: Promise.resolve(disk.capabilities) });
+      return Promise.resolve(disk.capabilities);
+    }
+  }
+  return fetchCapabilities(id);
 }
 
 /** Slash commands change rarely (installing a skill is the usual cause) but listing them starts the agent once, so they are cached briefly. A failed listing is not kept. */

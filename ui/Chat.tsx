@@ -3,7 +3,7 @@ import { lsGet, lsSet, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
-type Provider = { id: string; label: string; state: string; message?: string; capabilities?: Capabilities };
+type Provider = { id: string; label: string; state: string; message?: string; canLogin?: boolean; capabilities?: Capabilities };
 type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
 /** An image in the composer: shown at once from the local file, sendable once the upload returned its id. */
 type Attachment = { key: string; url: string; name: string; id?: string; error?: string };
@@ -27,7 +27,7 @@ export type ChatScope = { key: string; label: string; page?: string };
 type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string; text?: string };
 type SlashCmd = { name: string; hint?: string; local?: boolean; description?: string };
 
-const RESUME: Record<string, string> = { claude: "claude --resume", codex: "codex resume" };
+const RESUME: Record<string, string> = { claude: "claude --resume", codex: "codex resume", antigravity: "agy --resume" };
 const ICONS: Record<string, string> = {
   plus: "M12 5v14M5 12h14",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
@@ -237,6 +237,8 @@ export function ChatPane({
   const smenuRef = useRef<HTMLDivElement>(null);
 
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [refreshingProviders, setRefreshingProviders] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState("");
   const [projectRoot, setProjectRoot] = useState("");
   const [conv, setConv] = useState<Conv | null>(null);
@@ -575,7 +577,7 @@ export function ChatPane({
             if (idx < 0) return prev;
             const items = [...prev.items];
             const it = { ...items[idx] };
-            if (it.kind === "message") it.text = (it.text || "") + ev.text;
+            if (it.kind === "message" || it.kind === "thinking") it.text = (it.text || "") + ev.text;
             else it.output = (it.output || "") + ev.text;
             items[idx] = it;
             return { ...prev, items };
@@ -592,7 +594,7 @@ export function ChatPane({
               items[idx] = {
                 ...curIt,
                 ...ev.item,
-                ...(curIt.kind === "message"
+                ...(curIt.kind === "message" || curIt.kind === "thinking"
                   ? ev.item.text ? {} : { text: curIt.text }
                   : ev.item.output ? {} : { output: curIt.output }),
               };
@@ -695,6 +697,9 @@ export function ChatPane({
       setSelectedProvider(nextProv);
       refreshNote(st.activeIds, st.conv, nextProv, list);
       if (nextProv) loadCommands(nextProv);
+      if (list.some((p) => p.state === "ready" && p.capabilities?.note?.includes("Loading models"))) {
+        setTimeout(() => { if (!disposed) void refreshProviders(false); }, 2500);
+      }
     };
 
     const resync = () => {
@@ -1002,7 +1007,47 @@ export function ChatPane({
   const pickEffortText = curSettings.effort ? cap(curSettings.effort) : "";
   const pickDisabled = scopeBusy || posting;
 
-  const visibleItems = (conv?.items ?? []).filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "notice");
+  const refreshProviders = async (fresh = false) => {
+    setRefreshingProviders(true);
+    try {
+      const found = await (await api("/providers" + (fresh ? "?fresh=1" : ""))).json();
+      if (!Array.isArray(found.providers)) throw new Error("Agent discovery unavailable");
+      const list: Provider[] = found.providers;
+      setProviders(list);
+      if (found.root) setProjectRoot(found.root);
+      const st = stateRef.current;
+      const curProv = st.conv ? st.conv.provider : st.selectedProvider;
+      const nextProv = curProv && list.some((p) => p.id === curProv) ? curProv : list.find((p) => p.state === "ready")?.id ?? list[0]?.id ?? "";
+      setSelectedProvider(nextProv);
+      refreshNote(st.activeIds, st.conv, nextProv, list);
+      if (nextProv) loadCommands(nextProv);
+    } catch {
+      showNote("Could not refresh installed agents", true);
+    } finally {
+      setRefreshingProviders(false);
+    }
+  };
+
+  const signInProvider = async (id: string, label: string) => {
+    setSigningIn(id);
+    showNote(`Signing in to ${label}… Complete sign-in in your browser if prompted.`);
+    try {
+      const r = await post("/login", { provider: id });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showNote(data.message || data.error || `Could not sign in to ${label}.`, true);
+      } else {
+        showNote(data.message || `${label} signed in.`);
+        await refreshProviders(true);
+      }
+    } catch {
+      showNote(`Could not sign in to ${label}.`, true);
+    } finally {
+      setSigningIn(null);
+    }
+  };
+
+  const visibleItems = (conv?.items ?? []).filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice");
   const lastUserItem = [...visibleItems].reverse().find((it) => it.kind === "user");
   const lastReplyItem = [...visibleItems].reverse().find((it) => it.kind === "message");
   const miniTitle = (lastUserItem?.text ? plainSnippet(lastUserItem.text) : "") || savedConv?.title || conv?.title || "";
@@ -1163,7 +1208,15 @@ export function ChatPane({
             </div>
           ) : (
             visibleItems.map((it) => {
-              const live = it.kind === "message" && mine && conv.items.at(-1)?.id === it.id;
+              const live = (it.kind === "message" || it.kind === "thinking") && mine && conv.items.at(-1)?.id === it.id;
+              if (it.kind === "thinking") {
+                return (
+                  <details key={it.id} className={`cc-thinking${live ? " live" : ""}`} open={live}>
+                    <summary>{live ? "Thinking…" : "Thought process"}</summary>
+                    <div className="cc-thinking-body">{it.text || ""}</div>
+                  </details>
+                );
+              }
               return (
                 <div
                   key={it.id}
@@ -1433,7 +1486,21 @@ export function ChatPane({
             return (
               <Fragment key={p.id}>
                 <div className="cc-grp">{p.label}</div>
-                {!ok && <div className="cc-hint">{p.message || PROV_STATE[p.state] || "unavailable"}</div>}
+                {!ok && (
+                  <div className="cc-hint">
+                    <span>{p.message || PROV_STATE[p.state] || "unavailable"}</span>
+                    {p.state === "login" && p.canLogin && (
+                      <button
+                        type="button"
+                        className="cc-login-btn"
+                        disabled={signingIn !== null}
+                        onClick={() => signInProvider(p.id, p.label)}
+                      >
+                        {signingIn === p.id ? "Signing in…" : "Sign in"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {rows.map(([id, label]) => {
                   const on = activeProvider === p.id && (curSettings.model ?? "") === id;
                   return (
@@ -1491,6 +1558,16 @@ export function ChatPane({
               </div>
             );
           })()}
+          <div className="cc-pmenu-foot">
+            <button
+              type="button"
+              className="cc-refresh-btn"
+              disabled={refreshingProviders}
+              onClick={() => refreshProviders(true)}
+            >
+              {refreshingProviders ? "Refreshing…" : "Refresh agents & models"}
+            </button>
+          </div>
         </div>
 
         <div

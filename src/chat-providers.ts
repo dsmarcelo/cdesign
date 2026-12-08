@@ -9,9 +9,10 @@
 import { createWindowsProviderJob } from "./windows-provider";
 import { join } from "node:path";
 import { skillsDir } from "./store";
+import { listWorkspaceSkills } from "./chat-skills";
 
 /** `notice` is a one-line system note in the log (a compaction, a cleared context), never agent speech. */
-export type ItemKind = "user" | "message" | "command" | "file" | "tool" | "notice";
+export type ItemKind = "user" | "message" | "thinking" | "command" | "file" | "tool" | "notice";
 export type Item = { id: string; kind: ItemKind; title?: string; text?: string; output?: string; status?: string; /** design context sent with a user message (see chat-context.ts) */ context?: unknown[]; /** ids of images attached to a user message (see chat-images.ts) */ images?: string[] };
 export type TurnStatus = "completed" | "interrupted" | "failed";
 /** A pending permission request. `id` is the provider's own request id, unique within one session. */
@@ -79,6 +80,7 @@ export interface ProviderSession {
 }
 /** One thing the user can type after `/` in the composer. `local` commands run inside the agent CLI without a model turn, so cdesign sends them untouched (no design context, no comments). */
 export type SlashCommand = { name: string; description: string; hint: string; local: boolean };
+export type LoginResult = { ok: boolean; message: string; url?: string };
 export interface Provider {
   id: string;
   label: string;
@@ -90,6 +92,8 @@ export interface Provider {
   perTurn: boolean;
   discover(): Promise<ProviderInfo>;
   capabilities(): Promise<Capabilities>;
+  /** Optional in-app sign-in flow (runs the CLI's auth command). */
+  login?(): Promise<LoginResult>;
   start(o: StartOptions): Promise<ProviderSession>;
 }
 
@@ -400,6 +404,16 @@ export const codex: Provider = {
   id: "codex",
   label: "Codex",
   perTurn: true,
+  commands: (root) => Promise.resolve(listWorkspaceSkills(root)),
+  async login() {
+    const bin = Bun.which("codex");
+    if (!bin) return { ok: false, message: "Codex CLI not found on PATH." };
+    const r = await probe([bin, "login"], 120_000);
+    const url = r.out.match(/https?:\/\/\S+/)?.[0];
+    return r.code === 0
+      ? { ok: true, message: "Codex login completed.", ...(url ? { url } : {}) }
+      : { ok: false, message: r.out.slice(0, 300) || `Codex login exited with code ${r.code}.`, ...(url ? { url } : {}) };
+  },
   /** Asks the installed app-server (`model/list`); a failure is reported honestly as "provider default only". */
   async capabilities() {
     const none = (note: string): Capabilities => ({ source: "fallback", note, models: [], efforts: [], defaultLabel: "Default" });

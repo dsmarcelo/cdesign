@@ -12,7 +12,9 @@
   @media (forced-colors:none){
     :is(.__cd-pop,.__cd-insp),:is(.__cd-pop,.__cd-insp) *{scrollbar-width:thin;scrollbar-color:#737373 transparent}
   }
-  .__cd-review{outline:3px solid #6366f1!important;outline-offset:3px}
+  @keyframes __cd-review-fade{0%,74%{outline-color:#6366f1}100%{outline-color:transparent}}
+  .__cd-review{outline-style:solid!important;outline-width:3px!important;outline-offset:3px!important;outline-color:transparent;animation:__cd-review-fade 1.35s ease-out forwards}
+  @media (prefers-reduced-motion:reduce){.__cd-review{animation:__cd-review-fade 1s step-end forwards}}
   .__cd-hl{outline:2px solid #fafafa!important;outline-offset:1px;cursor:crosshair!important}
   .__cd-sel{outline:2px dashed #fafafa!important;outline-offset:2px}
   .__cd-pin{position:absolute;z-index:2147483646;width:22px;height:22px;border-radius:50%;background:#fafafa;color:#000;pointer-events:none;
@@ -63,6 +65,8 @@
   document.head.appendChild(css);
 
   const target = (e) => e.target.closest?.("[data-cd-id]");
+  /** Ctrl/⌘ picks the parent of the element under the pointer. */
+  const climb = (el, up) => (up && el?.parentElement?.closest("[data-cd-id]")) || el;
   const selectorOf = (el) => {
     const parts = [];
     for (; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
@@ -125,15 +129,25 @@
     } catch {}
   }
 
+  let under = null;
+  const hoverOn = (el) => {
+    clearHl();
+    hover = el;
+    hover?.classList.add("__cd-hl");
+  };
   document.addEventListener("mouseover", (e) => {
     if (!mode || e.target.closest(".__cd-pop,.__cd-insp")) return;
-    clearHl();
-    hover = target(e);
-    hover?.classList.add("__cd-hl");
+    under = target(e);
+    hoverOn(climb(under, e.ctrlKey || e.metaKey));
   });
+  const reHover = (e) => {
+    if (mode && (e.key === "Control" || e.key === "Meta")) hoverOn(climb(under, e.ctrlKey || e.metaKey));
+  };
+  addEventListener("keydown", reHover);
+  addEventListener("keyup", reHover);
   document.addEventListener("click", (e) => {
     if (!mode || e.target.closest(".__cd-pop,.__cd-insp")) return;
-    const el = target(e);
+    const el = climb(target(e), e.ctrlKey || e.metaKey);
     if (!el) return;
     e.preventDefault();
     e.stopPropagation();
