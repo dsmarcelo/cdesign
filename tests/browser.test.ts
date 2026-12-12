@@ -388,6 +388,13 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await cmd("Input.dispatchMouseEvent", {type: "mouseMoved", ...title});
       await until(() => ev(`!!document.querySelector('[data-frame="home"] .cv-hover')`));
 
+      // Ctrl-click picks the parent of the element under the pointer.
+      const parentTag = await ev(`document.querySelector('[data-frame="home"] iframe').contentDocument.querySelector("button").parentElement.closest("[data-cd-id]").tagName.toLowerCase()`);
+      expect(parentTag).not.toBe("button");
+      await cmd("Input.dispatchMouseEvent", {type: "mousePressed", ...point, button: "left", buttons: 1, clickCount: 1, modifiers: 2});
+      await cmd("Input.dispatchMouseEvent", {type: "mouseReleased", ...point, button: "left", clickCount: 1, modifiers: 2});
+      await until(() => ev(`document.querySelector('[data-frame="home"] .cv-pick-tag')?.textContent.startsWith(${JSON.stringify(parentTag + " ·")})`));
+
       await ev(`document.querySelector('.cv-toolbar button[aria-label="Comment"]').click()`);
       await clickElement();
       await until(() => ev(`!!document.querySelector(".board-comment textarea")`));
