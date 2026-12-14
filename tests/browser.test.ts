@@ -331,7 +331,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await key("p", "KeyP");
       await until(() => ev(`getComputedStyle(document.querySelector('#map iframe')).pointerEvents === "auto"`));
       expect(await ev(`document.querySelector('[data-frame="home"] iframe').contentDocument.documentElement.classList.contains("__cd-live")`)).toBe(true);
-      await ev(`[...document.querySelectorAll(".cv-modes button")].find(b => b.textContent.includes("Design")).click()`);
+      await ev(`document.querySelector('.cv-modes button[aria-label="Design"]').click()`);
       await until(() => ev(`getComputedStyle(document.querySelector('#map iframe')).pointerEvents === "none"`));
 
       // Focus one frame so the element remains hit-testable at the canvas's scaled coordinates.

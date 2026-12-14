@@ -93,6 +93,9 @@ export function Components({
   const [focus, setFocus] = useState<string | null>(null);
   const [sizes, setSizes] = useState<Record<string, Size>>({});
   const [resizing, setResizing] = useState<string | null>(null);
+  /** Sheet filters, per browser tab: a folder ("" = all; a folder includes its subfolders) and "unused only". */
+  const [folder, setFolder] = useState(() => ssGet("cd-cmp-folder") ?? "");
+  const [unusedOnly, setUnusedOnly] = useState(() => ssGet("cd-cmp-unused") === "1");
   const sheetRef = useRef<HTMLDivElement>(null);
   const picksRef = useRef(picks);
   picksRef.current = picks;
@@ -129,6 +132,17 @@ export function Components({
   }, [reloadSeq, fetchCatalog]);
 
   const all = catalog?.groups.flatMap((g) => g.components) ?? [];
+  /** Every folder that holds components, plus its parents (components/ui also lists components), sorted so children follow parents. */
+  const folders = [...new Set((catalog?.groups ?? []).flatMap((g) => g.folder.split("/").map((_, i, a) => a.slice(0, i + 1).join("/"))))].sort();
+  const activeFolder = folders.includes(folder) ? folder : "";
+  const inFolder = (f: string) => !activeFolder || f === activeFolder || f.startsWith(activeFolder + "/");
+  const unusedCount = all.filter((c) => inFolder(c.folder) && !c.usedIn.length).length;
+  const groups = (catalog?.groups ?? [])
+    .filter((g) => inFolder(g.folder))
+    .map((g) => ({ ...g, components: unusedOnly ? g.components.filter((c) => !c.usedIn.length) : g.components }))
+    .filter((g) => g.components.length);
+  useEffect(() => { ssSet("cd-cmp-folder", folder); }, [folder]);
+  useEffect(() => { ssSet("cd-cmp-unused", unusedOnly ? "1" : ""); }, [unusedOnly]);
   const allRef = useRef(all);
   allRef.current = all;
 
@@ -318,29 +332,41 @@ export function Components({
     <section id="cmp" hidden={!visible} aria-label="Components">
       <div className="cmp-main">
         <div className="cmp-head">
-          <div className="cv-modes" role="group" aria-label="Tool">
-            <button type="button" aria-pressed={tool === "select"} title="Select components and elements (Shift adds, Ctrl/⌘ picks the parent)" onClick={() => setTool("select")}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="M3.5 2.5l9 4.2-3.9 1.3-1.3 3.9z" /></svg>
-              Select
-            </button>
-            <button type="button" aria-pressed={tool === "preview"} title="Use the previews live" onClick={() => setTool("preview")}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 3.5v9l7-4.5z" /></svg>
-              Preview
-            </button>
-          </div>
+          {all.length > 0 && (
+            <div className="cmp-filter" role="group" aria-label="Filter components">
+              <select aria-label="Folder" value={activeFolder} onChange={(e) => setFolder(e.target.value)}>
+                <option value="">All folders</option>
+                {folders.map((f) => <option key={f} value={f}>{"\u00a0\u00a0".repeat(f.split("/").length - 1) + f}</option>)}
+              </select>
+              <button type="button" aria-pressed={unusedOnly} title="Show only components that no page uses" onClick={() => setUnusedOnly((v) => !v)}>
+                Unused <small>{unusedCount}</small>
+              </button>
+            </div>
+          )}
           {picks.length > 0 && (
             <span className="cmp-count" role="status">
               {picks.length} selected
               <button type="button" onClick={() => void setPicks([])}>Clear</button>
             </span>
           )}
+          <div className="cv-modes" role="group" aria-label="Tool">
+            <button type="button" aria-pressed={tool === "select"} aria-label="Select" title="Select components and elements (Shift adds, Ctrl/⌘ picks the parent)" onClick={() => setTool("select")}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"><path d="M3.5 2.5l9 4.2-3.9 1.3-1.3 3.9z" /></svg>
+            </button>
+            <button type="button" aria-pressed={tool === "preview"} aria-label="Preview" title="Use the previews live" onClick={() => setTool("preview")}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 3.5v9l7-4.5z" /></svg>
+            </button>
+          </div>
         </div>
         <div className={`cmp-sheet ${tool}`} ref={sheetRef}
           onPointerLeave={clearHover}
           onClick={(e) => { if (e.target === e.currentTarget && tool === "select" && picks.length) void setPicks([]); }}>
           {error && <p className="cmp-note">{error}</p>}
           {catalog && !all.length && <p className="cmp-note">No components yet. Add one under design/components/ or design/features/.</p>}
-          {catalog?.groups.map((g) => (
+          {catalog && all.length > 0 && !groups.length && (
+            <p className="cmp-note">{unusedOnly ? "Every component here is used by a page." : "No components in this folder."}</p>
+          )}
+          {groups.map((g) => (
             <section key={g.folder} className="cmp-group" aria-label={g.folder}>
               <h2>{g.folder}</h2>
               <div className="cmp-grid">

@@ -1183,13 +1183,11 @@ export function Canvas({
 
           <div className="cv-head">
             <div className="cv-modes" role="group" aria-label="Canvas mode">
-              <button type="button" aria-pressed={!interact} title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
+              <button type="button" aria-pressed={!interact} aria-label="Design" title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
                 <Icon d="M2.5 13.5 4 9l7-7 3 3-7 7zM9.5 3.5l3 3" />
-                Design
               </button>
-              <button type="button" aria-pressed={interact} title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
+              <button type="button" aria-pressed={interact} aria-label="Preview" title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
                 <Icon d="M5 3.5v9l7.5-4.5z" />
-                Preview
               </button>
             </div>
             {selectedFrameIds.length >= 2 && (

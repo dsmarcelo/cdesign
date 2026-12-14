@@ -2,13 +2,23 @@
 #cmp{grid-area:2/2;display:flex;min-width:0;min-height:0;background:#000}
 #cmp[hidden]{display:none}
 body.sheet main,body.sheet #map{display:none}
-.cmp-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
-.cmp-head{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid #1a1a1a}
-.cmp-count{display:inline-flex;align-items:center;gap:8px;color:#a3a3a3;font-size:12px}
+.cmp-main{position:relative;flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
+/* Floating tool group over the sheet (top right), like the canvas mode switch; no fixed bar. */
+.cmp-head{position:absolute;top:12px;right:16px;z-index:5;display:flex;align-items:center;gap:8px;pointer-events:none}
+.cmp-count{pointer-events:auto;display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 4px 0 12px;border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 4px 16px rgba(0,0,0,.4);color:#a3a3a3;font-size:12px;font-variant-numeric:tabular-nums}
+.cmp-count button{border-radius:999px}
+.cmp-filter{pointer-events:auto;display:inline-flex;align-items:center;gap:2px;height:36px;padding:3px;border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.cmp-filter select,.cmp-filter button{height:28px;border:0;border-radius:999px;background:none;color:#a3a3a3;font-size:12px;font-weight:500}
+.cmp-filter select{max-width:200px;padding:0 8px 0 12px;cursor:pointer}
+.cmp-filter select option{background:#111;color:#e5e5e5}
+.cmp-filter button{display:inline-flex;align-items:center;gap:6px;padding:0 12px}
+.cmp-filter button small{color:#737373;font-variant-numeric:tabular-nums}
+.cmp-filter button[aria-pressed=true]{color:#fafafa;background:#272727}
+@media (hover:hover){.cmp-filter :is(select,button):hover{color:#fafafa}}
 .cmp-count button,.cmp-insp button,.cmp-empty button{height:26px;padding:0 10px;border:1px solid #262626;border-radius:7px;background:#000;color:#e5e5e5;font-size:12px}
 @media (hover:hover){:is(.cmp-count,.cmp-insp,.cmp-empty) button:not(:disabled):hover{background:#171717}}
 .cmp-insp button:disabled{opacity:.45;cursor:default}
-.cmp-sheet{flex:1 1 auto;min-height:0;overflow:auto;padding:8px 16px 48px}
+.cmp-sheet{flex:1 1 auto;min-height:0;overflow:auto;padding:40px 16px 48px}
 .cmp-group h2{margin:18px 0 10px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#737373}
 .cmp-grid{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px 24px}
 .cmp-card{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -46,5 +56,6 @@ html[data-theme=dark] .cmp-frame{background:#000}
 @media (max-width:700px){
   #cmp{grid-area:2/1}
   .cmp-insp{position:fixed;inset:auto 0 0 0;max-height:45vh;border-left:0;border-top:1px solid #262626;z-index:20}
-  .cmp-sheet{padding:8px 16px 48px}
+  .cmp-head{left:8px;right:8px;justify-content:flex-end;flex-wrap:wrap}
+  .cmp-sheet{padding:56px 16px 48px}
 }

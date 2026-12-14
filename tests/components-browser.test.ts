@@ -194,6 +194,26 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
     expect(await ev("document.querySelector('#back span').textContent")).toBe("Components");
     await ev("document.querySelector('#back').click()");
     await until(() => ev("location.hash === '#components' && document.body.classList.contains('sheet')"));
+
+    // Filters: a folder (with its subfolders) and "Unused" (no page uses it); both survive a reload of the tab.
+    const headings = "[...document.querySelectorAll('#cmp .cmp-group h2')].map((h) => h.textContent)";
+    const setFolder = (v: string) => ev(`{const s=document.querySelector('.cmp-filter select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,${JSON.stringify(v)});s.dispatchEvent(new Event('change',{bubbles:true}))}`);
+    expect(await ev("[...document.querySelectorAll('.cmp-filter option')].map((o) => o.value)")).toEqual(["", "components", "components/ui", "features"]);
+    await setFolder("components");
+    await until(async () => JSON.stringify(await ev(headings)) === '["components/ui"]');
+    await setFolder("features");
+    await until(async () => JSON.stringify(await ev(headings)) === '["features"]');
+    await setFolder("");
+    expect(await ev("document.querySelector('.cmp-filter button small').textContent")).toBe("2");
+    await ev("document.querySelector('.cmp-filter button').click()");
+    await until(() => ev("!document.querySelector('#cmp article[data-file$=\"Card.tsx\"]')"));
+    expect(await ev("[...document.querySelectorAll('#cmp article')].map((a) => a.dataset.file)")).toEqual([BUTTON, EMPTY]);
+    await setFolder("components/ui");
+    await until(async () => JSON.stringify(await ev(headings)) === '["components/ui"]');
+    await ev("window.__beforeReload = 1");
+    await cmd("Page.reload");
+    await until(() => ev("!window.__beforeReload && document.querySelectorAll('#cmp article').length === 1 && !!document.querySelector('.cmp-filter select')"));
+    expect(await ev("document.querySelector('.cmp-filter select').value + ' ' + document.querySelector('.cmp-filter button').getAttribute('aria-pressed')")).toBe("components/ui true");
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);

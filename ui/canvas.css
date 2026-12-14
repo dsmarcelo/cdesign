@@ -27,7 +27,7 @@
 /* Floating over the canvas (no bar behind it): frames pass underneath. */
 .cv-head{position:absolute;top:12px;left:0;right:0;z-index:4;display:flex;justify-content:center;pointer-events:none}
 .cv-modes{pointer-events:auto;display:inline-flex;gap:2px;padding:3px;border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 4px 16px rgba(0,0,0,.4)}
-.cv-modes button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:#8a8a8a;font-size:12px;font-weight:500;transition:background .12s,color .12s}
+.cv-modes button{display:inline-flex;align-items:center;justify-content:center;width:30px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:#8a8a8a;font-size:12px;font-weight:500;transition:background .12s,color .12s}
 .cv-modes button svg{width:14px;height:14px}
 .cv-modes button[aria-pressed=true]{color:#fafafa;background:#272727;box-shadow:0 1px 2px rgba(0,0,0,.35)}
 @media (hover:hover){.cv-modes button:hover{color:#fafafa}}
@@ -142,7 +142,7 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   .cv-toolbar button{width:36px;height:36px}
   .cv-toolbar .sep{margin:2px 0}
   .cv-head{top:10px}
-  .cv-modes button{height:36px;font-size:14px}
+  .cv-modes button{width:38px;height:36px}
   .cv-menu-wrap{top:10px;right:10px}
   .cv-menu-btn{width:46px;height:46px}
   .cv-menu{top:54px;width:min(260px,calc(100vw - 20px))}
