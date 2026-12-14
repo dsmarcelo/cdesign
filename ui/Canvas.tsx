@@ -36,7 +36,7 @@ const sameBox = (a: Box | null, b: Box | null) =>
   a === b || (!!a && !!b && a.frame === b.frame && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 
 /** The stamped element under a viewport point inside a frame card, if its preview is loaded. `up` picks its parent (Ctrl/⌘ held). */
-function elementAt(card: Element, clientX: number, clientY: number, up = false): Element | null {
+export function elementAt(card: Element, clientX: number, clientY: number, up = false): Element | null {
   const frame = card.querySelector("iframe");
   const doc = frame?.contentDocument;
   if (!frame || !doc) return null;

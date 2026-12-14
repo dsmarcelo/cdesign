@@ -94,6 +94,7 @@ body.hl #lside{display:none}
 .cc-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .cc-chip.sel{background:#0d99ff26;color:#0d99ff}
 .cc-chip.cm{background:#a78bfa26;color:#a78bfa}
+.cc-chip.clear{border:1px solid #262626;background:none;color:#a3a3a3;cursor:pointer}
 .cc-chip.missing,.cc-chip.stale{background:#dc262626;color:#fca5a5}
 .cc-chip button{display:inline-grid;place-items:center;width:16px;height:16px;margin-right:-4px;padding:0;border:0;border-radius:4px;background:none;color:inherit;cursor:pointer}
 .cc-chip.sel button:hover{background:#0d99ff33}

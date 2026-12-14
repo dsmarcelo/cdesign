@@ -96,7 +96,7 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
   .viewer-bar .tab{flex:0 0 auto;min-width:0;max-width:62vw;font-size:14px;padding-left:14px}
   .viewer-bar .tabs .tab .x{opacity:1;width:32px;height:32px}
   .viewer-bar .tabs .tab-add{width:40px;height:36px;margin:0}
-  #tl,.bar-right>:not(#agent,#project-tools-toggle,#theme){display:none!important}
+  #tl,.bar-right>:not(#agent,#project-tools-toggle,#theme,#insp-toggle){display:none!important}
   .viewer-bar .bar-right>button,.viewer-bar #pl,.viewer-bar #files-toggle{width:44px;height:44px;min-width:44px}
   .viewer-bar #agent{width:32px}
   #pl{display:inline-flex!important}

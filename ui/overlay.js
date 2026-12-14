@@ -105,7 +105,7 @@
     inspect(el);
   };
   // In Design the parent owns pointer gestures on the canvas, including over this iframe; in Preview (html.__cd-live) the page scrolls itself.
-  const onBoard = !!window.frameElement?.closest("#map");
+  const onBoard = !!window.frameElement?.closest("#map, #cmp"); // flow frames and the Components sheet
   if (onBoard) {
     const boardCss = document.createElement("style");
     boardCss.textContent = "html:not(.__cd-live),html:not(.__cd-live) body{overflow:hidden!important}*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}.__cd-sel,.__cd-hl{outline:none!important}";

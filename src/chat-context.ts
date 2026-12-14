@@ -1,4 +1,5 @@
 import { sourceSnippet, insideProject } from "./modes";
+import { isReactComponent } from "./previews";
 import { readComments } from "./store";
 import { ChatError } from "./chat";
 
@@ -6,26 +7,75 @@ import { ChatError } from "./chat";
 export type ContextRef =
   | { kind: "page"; file: string }
   | { kind: "element"; file: string; cdId: string; selector: string; tag: string; snippet: string }
+  | { kind: "component"; file: string; name: string }
   | { kind: "comment"; id: string; file: string; cdId: string; selector?: string; text: string; snippet: string };
 
-export type TabState = { file: string | null; selection: { file: string; cdId: string; selector: string; tag: string; text?: string } | null };
+export type ElementPick = { kind: "element"; file: string; cdId: string; selector: string; tag: string; text?: string };
+export type ComponentPick = { kind: "component"; file: string; name: string };
+/** What a viewer tab has selected: one element on a page, or (in the Components space) up to MAX_PICKS components and elements. */
+export type SheetPick = ElementPick | ComponentPick;
+export type TabState = { file: string | null; selection: Omit<ElementPick, "kind"> | null; selections?: SheetPick[] };
 export type ChipState = "ok" | "missing" | "stale";
 
 const ID = /^\d+:\d+$/;
+export const MAX_PICKS = 20;
 const MAX_COMMENTS = 20, MAX_FILE = 300;
 const str = (v: unknown, max = MAX_FILE) => (typeof v === "string" && v.length <= max ? v : "");
+const nameOf = (file: string) => file.split("/").pop()!.replace(/\.tsx$/, "");
+export const pickKey = (p: SheetPick) => p.kind === "component" ? "component:" + p.file : `element:${p.file}:${p.cdId}`;
 
-/** What the composer shows as chips for one viewer tab: the page it has open and its selected element, each with a visible recoverable state. */
+/** Where a pick stands now: its file may be gone, or its element id may no longer exist after an edit. */
+function pickState(root: string, p: SheetPick): ChipState {
+  if (!insideProject(root, p.file)) return "missing";
+  if (p.kind === "component") return isReactComponent(p.file) ? "ok" : "missing";
+  return ID.test(p.cdId) && sourceSnippet(root, p.file, p.cdId) ? "ok" : "stale";
+}
+
+/**
+ * Parses picks sent by the viewer or a chat message. Shape errors and more than MAX_PICKS are 400; with `strict`,
+ * a missing file or a stale element id is 409 with the reason, so nothing foreign or outdated is stored or sent. Keys in `kept`
+ * (picks the tab already holds) are only shape-checked.
+ */
+export function parsePicks(root: string, raw: unknown, strict: boolean, kept = new Set<string>()): SheetPick[] {
+  if (!Array.isArray(raw)) throw new ChatError(400, "selections must be an array");
+  if (raw.length > MAX_PICKS) throw new ChatError(400, `Select at most ${MAX_PICKS} components and elements`);
+  const out: SheetPick[] = [], seen = new Set<string>();
+  for (const r of raw as Record<string, unknown>[]) {
+    const file = str(r?.file);
+    let pick: SheetPick;
+    if (r?.kind === "component") {
+      if (!file) throw new ChatError(400, "A selected component is not valid");
+      pick = { kind: "component", file, name: nameOf(file) };
+    } else if (r?.kind === "element" || r?.kind === undefined) {
+      const cdId = str(r?.cdId, 20);
+      if (!file || !ID.test(cdId)) throw new ChatError(400, "A selected element is not valid");
+      pick = { kind: "element", file, cdId, selector: str(r?.selector, 500), tag: str(r?.tag, 40), ...(typeof r?.text === "string" ? { text: r.text.slice(0, 200) } : {}) };
+    } else throw new ChatError(400, "A selection must be a component or an element");
+    const key = pickKey(pick);
+    if (seen.has(key)) continue; // picked twice is picked once
+    seen.add(key);
+    if (strict && !kept.has(key)) { // a pick already kept may have gone stale since; it stays (shown, not sent) so the rest can still change
+      const state = pickState(root, pick);
+      const what = pick.kind === "component" ? `component ${pick.file}` : `element ${pick.file}:${pick.cdId}`;
+      if (state === "missing") throw new ChatError(409, `The selected ${what} no longer exists in this project. Remove it from the message or select it again.`);
+      if (state === "stale") throw new ChatError(409, `The selected ${what} no longer exists (the file changed). Remove it from the message or select it again.`);
+    }
+    out.push(pick);
+  }
+  return out;
+}
+
+/** A tab's picks: the multi-selection when there is one, otherwise its single page selection. */
+export const tabPicks = (tab: TabState | null): SheetPick[] =>
+  tab?.selections?.length ? tab.selections : tab?.selection ? [{ kind: "element", ...tab.selection }] : [];
+
+/** What the composer shows as chips for one viewer tab: the page it has open and its selection, each with a visible recoverable state. */
 export function contextChips(root: string, tab: TabState | null) {
   const page = tab?.file ? { file: tab.file, state: (insideProject(root, tab.file) ? "ok" : "missing") as ChipState } : null;
-  const s = tab?.selection;
-  let selection: (NonNullable<TabState["selection"]> & { state: ChipState }) | null = null;
-  if (s) {
-    let state: ChipState = "missing";
-    if (insideProject(root, s.file)) state = ID.test(s.cdId) && sourceSnippet(root, s.file, s.cdId) ? "ok" : "stale";
-    selection = { file: s.file, cdId: s.cdId, selector: s.selector, tag: s.tag, text: (s.text ?? "").slice(0, 80), state };
-  }
-  return { page, selection };
+  const selections = tabPicks(tab).map((p) => ({ ...p, ...(p.kind === "element" ? { text: (p.text ?? "").slice(0, 80) } : {}), state: pickState(root, p) }));
+  const last = [...selections].reverse().find((p) => p.kind === "element");
+  const selection = last ? (({ kind: _, ...rest }) => rest)(last) : null; // the single-element shape older clients read
+  return { page, selection, selections };
 }
 
 /** Validates the context a message names against this project and returns the snapshot to record and send. Anything missing or stale is refused with the reason, so nothing foreign or outdated reaches the agent. */
@@ -41,14 +91,13 @@ export function resolveContext(root: string, raw: unknown): ContextRef[] {
     if (!insideProject(root, file)) throw new ChatError(409, `The page "${file}" no longer exists in this project. Remove it from the message or open another page.`);
     out.push({ kind: "page", file });
   }
-  const el = c.selection;
-  if (el !== undefined && el !== null) {
-    const file = str((el as any)?.file), cdId = str((el as any)?.cdId, 20);
-    if (!file || !ID.test(cdId)) throw new ChatError(400, "The selected element in the context is not valid");
-    if (!insideProject(root, file)) throw new ChatError(409, `The selected element's file "${file}" no longer exists in this project. Remove it from the message or select an element again.`);
-    const snippet = sourceSnippet(root, file, cdId);
-    if (!snippet) throw new ChatError(409, `The selected element ${file}:${cdId} no longer exists (the file changed). Remove it from the message or select an element again.`);
-    out.push({ kind: "element", file, cdId, selector: str((el as any)?.selector, 500), tag: str((el as any)?.tag, 40), snippet });
+  /** `selections` (the Components space) and the single `selection` both attach picks; together they still count against MAX_PICKS. */
+  if (c.selections != null && !Array.isArray(c.selections)) throw new ChatError(400, "selections must be an array");
+  if (c.selection != null && typeof c.selection !== "object") throw new ChatError(400, "The selected element in the context is not valid");
+  const picks = [...(c.selection != null ? [{ kind: "element", ...(c.selection as object) }] : []), ...((c.selections as unknown[] | null | undefined) ?? [])];
+  for (const pick of parsePicks(root, picks, true)) {
+    if (pick.kind === "component") out.push({ kind: "component", file: pick.file, name: pick.name });
+    else out.push({ kind: "element", file: pick.file, cdId: pick.cdId, selector: pick.selector, tag: pick.tag, snippet: sourceSnippet(root, pick.file, pick.cdId) });
   }
   if (c.comments !== undefined) {
     if (!Array.isArray(c.comments) || c.comments.length > MAX_COMMENTS) throw new ChatError(400, `Attach at most ${MAX_COMMENTS} comments`);
@@ -71,6 +120,7 @@ export function withContext(text: string, refs: ContextRef[]): string {
   const lines = ["", "---", "cdesign context (what the user is looking at; element ids are data-cd-id \"line:col\" of the start tag in that file):"];
   for (const r of refs) {
     if (r.kind === "page") lines.push(`- Open page: ${r.file}`);
+    else if (r.kind === "component") lines.push(`- Selected component: ${r.name} (${r.file}); edit the component itself`);
     else if (r.kind === "element") lines.push(`- Selected element: ${r.file} at ${r.cdId}${r.tag ? ` <${r.tag}>` : ""}${r.selector ? `, selector ${r.selector}` : ""}\n  ${r.snippet.replace(/\n/g, "\n  ")}`);
     else lines.push(`- Comment ${r.id} on ${r.file} at ${r.cdId}: ${JSON.stringify(r.text)}${r.selector ? `, selector ${r.selector}` : ""}\n  ${r.snippet.replace(/\n/g, "\n  ")}`);
   }

@@ -11,7 +11,8 @@ import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type Websi
 import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
 import { colorTokens, sizeTokens } from "./tokens";
 import { applyEdit, editInfo } from "./edit";
-import { contextChips } from "./chat-context";
+import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
+import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
 import { activeReviewCapture, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { DesignReview } from "./design-review";
@@ -40,7 +41,7 @@ type Project = {
   root: string;
   clients: Set<ReadableStreamDefaultController>;
   tabOf: Map<ReadableStreamDefaultController, string>;
-  tabs: Map<string, { file: string | null; at: number; selection: Selection | null }>; // viewer tabs: the most recently active one is "the page the user has open"
+  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[] }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
   undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
   watchers: FSWatcher[];
@@ -469,8 +470,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (!project) return json({ error: "no project: open one via its <id>.localhost address or pass ?project=<id>" }, 404);
     const { root } = project;
     lastActive = Date.now();
-    const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null }), project!.tabs.get(id)!);
-    const current = () => [...project!.tabs.values()].filter((t) => t.file).sort((a, b) => b.at - a.at)[0] ?? null;
+    const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null, selections: [] }), project!.tabs.get(id)!);
+    /** A tab with picks on the Components sheet counts too: it has no open page, but "these" still refers to its picks. */
+    const current = () => [...project!.tabs.values()].filter((t) => t.file || t.selections.length).sort((a, b) => b.at - a.at)[0] ?? null;
 
     if (p === "/__cd/design-review" || p.startsWith("/__cd/design-review/")) {
       const origin = req.headers.get("origin");
@@ -548,7 +550,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         }
         if (p === "/__cd/chat/context" && req.method === "GET") { // the chips for one viewer tab of this project; an unknown tab simply has none
           const t = project.tabs.get(url.searchParams.get("tab") ?? "") ?? null;
-          return json(contextChips(root, t && { file: t.file, selection: t.selection }));
+          return json(contextChips(root, t && { file: t.file, selection: t.selection, selections: t.selections }));
         }
         if (p === "/__cd/chat/image" && req.method === "POST") { // raw image bytes; the id it returns is what /send names in `images`
           if (+(req.headers.get("content-length") ?? 0) > MAX_IMAGE) throw new ChatError(413, `Images can be at most ${MAX_IMAGE / 1024 / 1024} MB`);
@@ -627,6 +629,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
     if (p === "/__cd/files") return json(listPages(root));
     if (p === "/__cd/config") return json(readConfig(root));
+    if (p === "/__cd/components" && req.method === "GET") return json(componentCatalog(root));
     if (p === "/__cd/flows" && req.method === "GET") return json({ flows: listFlows(root) });
     if (p.startsWith("/__cd/flows") && req.method === "POST") {
       const b = (await req.json().catch(() => ({}))) as { title?: unknown; frames?: unknown; placementVersion?: unknown };
@@ -708,24 +711,38 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/page" && req.method === "GET") {
       const t = url.searchParams.has("tab") ? project.tabs.get(url.searchParams.get("tab")!) ?? null : current();
-      return json({ file: t?.file ?? null, selection: t?.selection ?? null });
+      return json({ file: t?.file ?? null, selection: t?.selection ?? null, selections: t ? tabPicks(t) : [] });
     }
 
     if (p === "/__cd/page" && req.method === "POST") {
       const b = (await req.json()) as { tabId?: string; file?: string | null };
       if (!b.tabId) return json({ error: "tabId required" }, 400);
       const t = tab(b.tabId);
-      if (t.file !== (b.file ?? null)) t.selection = null; // a selection belongs to one page
+      if (t.file !== (b.file ?? null)) { t.selection = null; t.selections = []; } // a selection belongs to one page
       t.file = b.file ?? null;
       t.at = Date.now();
       return json({ ok: true });
     }
 
     if (p === "/__cd/selection" && req.method === "POST") {
-      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null };
+      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown };
       if (!b.tabId) return json({ error: "tabId required" }, 400);
       const t = tab(b.tabId);
       t.at = Date.now();
+      /** The Components space sends every pick at once; each is validated against this project before it is kept. */
+      if (b.selections !== undefined) {
+        let picks: SheetPick[];
+        try {
+          picks = parsePicks(root, b.selections ?? [], true, new Set(tabPicks(t).map(pickKey)));
+        } catch (e) {
+          return json({ error: (e as Error).message }, e instanceof ChatError ? e.status : 400);
+        }
+        t.selections = picks;
+        const last = picks.filter((x) => x.kind === "element").at(-1);
+        t.selection = last ? { file: last.file, cdId: last.cdId, uses: [], selector: last.selector, tag: last.tag, text: last.text ?? "", snippet: sourceSnippet(root, last.file, last.cdId) } : null;
+        return json({ ok: true, selections: picks });
+      }
+      t.selections = [];
       if (!b.selection) {
         t.selection = null;
         return json({ ok: true });

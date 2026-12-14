@@ -25,6 +25,8 @@ type Conv = {
 type ConvSummary = { id: string; title: string; scope?: string | null; status?: string };
 export type ChatScope = { key: string; label: string; page?: string };
 type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string; text?: string };
+/** A Components-space pick as the server reports it; `kind` tells components from elements. */
+type PickItem = ContextItem & ({ kind: "component"; name: string } | { kind: "element"; cdId: string });
 type SlashCmd = { name: string; hint?: string; local?: boolean; description?: string };
 
 const RESUME: Record<string, string> = { claude: "claude --resume", codex: "codex resume", antigravity: "agy --resume" };
@@ -40,6 +42,7 @@ const ICONS: Record<string, string> = {
   x: "M6.75 6.75l10.5 10.5m0-10.5-10.5 10.5",
   attach: "M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.6-8.6a3.7 3.7 0 015.2 5.2l-8.6 8.6a1.8 1.8 0 01-2.6-2.6l7.9-7.9",
   minus: "M5 12h14",
+  box: "M4 4h16v16H4zM4 9h16",
 };
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 8;
@@ -265,7 +268,7 @@ export function ChatPane({
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [autoCtx, setAutoCtx] = useState<{ page: ContextItem | null; selection: ContextItem | null }>({ page: null, selection: null });
+  const [autoCtx, setAutoCtx] = useState<{ page: ContextItem | null; selection: ContextItem | null; selections?: PickItem[] }>({ page: null, selection: null });
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
 
   const [slashAt, setSlashAt] = useState(0);
@@ -332,7 +335,13 @@ export function ChatPane({
   /** The open page still travels with each message, without a chip; the composer shows only the selection and the draft comments. */
   const pageCtx = autoCtx.page?.state === "ok" ? autoCtx.page : null;
   const selKey = autoCtx.selection ? "el:" + autoCtx.selection.file + ":" + autoCtx.selection.cdId : "";
-  const selection = autoCtx.selection && !dismissed.has(selKey) ? autoCtx.selection : null;
+  /** Several picks, or any component, come from the Components space: one chip each, removable one by one. */
+  const sheetPicks = (autoCtx.selections ?? []).length > 1 || autoCtx.selections?.some((p) => p.kind === "component") ? autoCtx.selections! : [];
+  const pickLabel = (p: PickItem) => p.kind === "component" ? p.name : `${p.tag || "element"}${p.text ? " · " + p.text : ""}`;
+  const setSheetPicks = (next: PickItem[]) => dispatchEvent(new CustomEvent("cd-sheet-picks", {
+    detail: next.map(({ state: _, ...p }) => p),
+  }));
+  const selection = !sheetPicks.length && autoCtx.selection && !dismissed.has(selKey) ? autoCtx.selection : null;
   const selectionLabel = selection
     ? `${selection.tag || "element"}${selection.text ? " · " + selection.text : selection.selector ? " · " + selection.selector : ""}`
     : "";
@@ -833,6 +842,8 @@ export function ChatPane({
       if (chatScope?.page) ctx.page = { file: chatScope.page };
       else if (pageCtx) ctx.page = { file: pageCtx.file };
       if (selection?.state === "ok") ctx.selection = { file: selection.file, cdId: selection.cdId, selector: selection.selector, tag: selection.tag };
+      const okPicks = sheetPicks.filter((p) => p.state === "ok");
+      if (okPicks.length) ctx.selections = okPicks.map((p) => p.kind === "component" ? { kind: "component", file: p.file } : { kind: "element", file: p.file, cdId: p.cdId, selector: p.selector, tag: p.tag });
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
       const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
@@ -911,11 +922,21 @@ export function ChatPane({
       const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
       if (typeof text === "string") void sendPromptRef.current(text);
     };
+    /** "Add one with Chat" on a component without a preview: the draft is filled in, the user still sends it. */
+    const onPrefill = (e: Event) => {
+      const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
+      if (typeof text !== "string" || !boxRef.current) return;
+      boxRef.current.value = text;
+      setDraftText(text);
+      requestAnimationFrame(() => boxRef.current?.focus());
+    };
     addEventListener("cd-apply-comment", onApply);
     addEventListener("cd-send-prompt", onPrompt);
+    addEventListener("cd-chat-prefill", onPrefill);
     return () => {
       removeEventListener("cd-apply-comment", onApply);
       removeEventListener("cd-send-prompt", onPrompt);
+      removeEventListener("cd-chat-prefill", onPrefill);
     };
   }, []);
 
@@ -1306,10 +1327,26 @@ export function ChatPane({
           addImages([...e.dataTransfer.files]);
         }}
       >
-        {(selection || addedComments.length > 0) && (
+        {(selection || sheetPicks.length > 0 || addedComments.length > 0) && (
           <div className="cc-chips" aria-label="Context sent with your message">
+            {sheetPicks.map((p) => {
+              const key = p.kind === "component" ? "c:" + p.file : `e:${p.file}:${p.cdId}`;
+              return (
+                <span key={key} className={`cc-chip sel ${p.state}`} data-kind={p.kind}
+                  title={p.state !== "ok" ? "This is not sent: " + (WHY[p.state] || p.state) : p.kind === "component" ? p.file : `${p.file}:${p.cdId}`}>
+                  <Icon name={p.kind === "component" ? "box" : "target"} size={12} />
+                  <span>{pickLabel(p)}</span>
+                  <button type="button" aria-label={"Remove " + pickLabel(p)} onClick={() => setSheetPicks(sheetPicks.filter((x) => x !== p))}>
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              );
+            })}
+            {sheetPicks.length > 1 && (
+              <button type="button" className="cc-chip clear" onClick={() => setSheetPicks([])}>Clear all</button>
+            )}
             {selection && (
-              <span className={`cc-chip sel ${selection.state}`} title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
+              <span className={`cc-chip sel ${selection.state}`} data-kind="element" title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
                 <Icon name="target" size={12} />
                 <span>{selectionLabel}</span>
                 <button type="button" aria-label="Clear selection" onClick={() => {

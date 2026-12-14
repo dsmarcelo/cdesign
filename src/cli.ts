@@ -261,7 +261,12 @@ async function pageText(root: string, compact = false) {
     const r = (await (await fetch(`http://127.0.0.1:${s.port}/__cd/page?project=${id}`)).json()) as {
       file: string | null;
       selection: { file: string; cdId: string; uses: string[]; selector: string; tag: string; text: string; snippet: string; size?: string } | null;
+      selections?: ({ kind: "component"; file: string; name: string } | { kind: "element"; file: string; cdId: string; tag: string })[];
     };
+    /** The Components space has no open page; its picks are components and elements across the sheet. */
+    const picks = r.selections ?? [];
+    if (!r.file && picks.length)
+      return `Selected in the cdesign Components space (${base}/#components; "this"/"these" refers to them):\n${picks.map((x) => x.kind === "component" ? `- component ${x.name} (${x.file})` : `- <${x.tag}> data-cd-id="${x.cdId}" in ${x.file}`).join("\n")}`;
     if (!r.file) return `cdesign viewer is running (${base}/) but no page is open in it yet.`;
     let t = `Open in cdesign: ${r.file} (${base}/#${r.file})`;
     const flowNote = pageFlowNote(root, r.file);
@@ -560,7 +565,8 @@ ${now}`);
         if (file && file !== cur.file) fail(`The selected element is on ${cur.file}, not ${file}.`);
         sel = `[data-cd-id="${cur.selection!.cdId}"][data-cd-file="${cur.selection!.file}"]`;
       }
-      file ??= cur.file ?? undefined;
+      /** A pick on the Components sheet has no open page: shoot the preview of the file it belongs to. */
+      file ??= cur.file ?? (selected ? cur.selection?.file : undefined);
     }
     if (!file) fail("No page given and none open in the viewer. Pass a page, e.g. `cdesign shot design/prototype/home.html`.");
     // `page.tsx#venda/cliente` shoots the page with that URL state (a dialog or sheet open), like a flow step does.

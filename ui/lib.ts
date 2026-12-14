@@ -3,6 +3,9 @@ export const MAP_RE = /^(map:(pages|flows)|flow:[a-z0-9-]+)$/;
 /** The canvas tab a map hash opens; null for the legacy `map:*` routes (first tab). */
 export const flowOfHash = (h: string | null | undefined) => h?.startsWith("flow:") ? h.slice(5) : null;
 export const isMapHash = (h: string | null | undefined) => MAP_RE.test(h || "");
+/** The Components space (React projects): neither a canvas tab nor a page path. */
+export const COMPONENTS_HASH = "components";
+export const isComponentsHash = (h: string | null | undefined) => h === COMPONENTS_HASH;
 
 export const pageHash = () => {
   const hash = location.hash.slice(1);

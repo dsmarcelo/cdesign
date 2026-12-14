@@ -10,6 +10,7 @@ import {
   flowOfHash,
   chooseProjectFolder,
   isMapHash,
+  isComponentsHash,
   lsGet,
   lsSet,
   pageHash,
@@ -28,6 +29,7 @@ import {
   type ViewerMode,
 } from "./lib";
 import { Canvas } from "./Canvas";
+import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
 
 type TreeNode = { dirs: Record<string, TreeNode>; files: { name: string; path: string }[] };
 
@@ -154,8 +156,15 @@ export function App() {
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
-    return isMapHash(h) ? null : splitState(h)[0] || null;
+    return isMapHash(h) || isComponentsHash(h) ? null : splitState(h)[0] || null;
   });
+  const [sheet, setSheet] = useState(() => isComponentsHash(pageHash()));
+  const [isReact, setIsReact] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(() => {
+    const saved = lsGet("cd-cmp-insp");
+    return saved ? saved !== "0" : !matchMedia("(max-width:700px)").matches; // on a phone it covers the sheet: closed until asked for
+  });
+  const [catalogSeq, setCatalogSeq] = useState(0);
   const [curFragment, setCurFragment] = useState(() => splitState(pageHash())[1]);
   const [mapRoute, setMapRoute] = useState<string | null>(() => {
     const h = pageHash();
@@ -238,6 +247,12 @@ export function App() {
   mapRouteRef.current = mapRoute;
   const boardPageRef = useRef<string | null>(null);
   const pendingFocusRef = useRef<{ file: string; cdId: string } | null>(null);
+  const sheetRef = useRef(sheet);
+  sheetRef.current = sheet;
+  const isReactRef = useRef(isReact);
+  isReactRef.current = isReact;
+  const currentProjectRef = useRef(currentProject);
+  currentProjectRef.current = currentProject;
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
 
@@ -251,15 +266,15 @@ export function App() {
   const sideTab: SidebarTab = inMap ? "chat" : activeTab;
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
-  const scopeKey = corner ? "flow:" + activeFlow.id : "page:" + (cur ?? "") + "#" + curFragment;
+  const scopeKey = corner ? "flow:" + activeFlow.id : sheet ? "components" : "page:" + (cur ?? "") + "#" + curFragment;
   const picks = useMemo<ReviewPick[]>(() => {
-    if (!corner) return inMap ? [] : pagePicks;
+    if (!corner) return inMap || sheet ? [] : pagePicks;
     let stored = boardPicks[scopeKey];
     if (!stored) {
       try { stored = JSON.parse(ssGet("cd-picks:" + scopeKey) || "[]"); } catch { stored = []; }
     }
     return (stored ?? []).filter((p) => activeFlow.frames.some((f) => f.id === p.frameId));
-  }, [corner, inMap, scopeKey, boardPicks, pagePicks, activeFlow]);
+  }, [corner, inMap, sheet, scopeKey, boardPicks, pagePicks, activeFlow]);
   /** Per-page conversation scope (same across canvas and full-page view); selecting elements inside a page keeps that page's chat. */
   const chatScope = useMemo<ChatScope | null>(() => {
     if (corner && activeFlow) {
@@ -277,12 +292,13 @@ export function App() {
       }
       return { key: "flow:" + activeFlow.id, label: activeFlow.title || "Board" };
     }
+    if (sheet) return { key: "components", label: "Components" };
     if (!inMap && cur) {
       const label = cur.split("/").pop()?.replace(/\.(tsx|html)$/, "") || cur;
       return { key: "page:" + cur, label, page: cur };
     }
     return null;
-  }, [corner, activeFlow, picks, inMap, cur]);
+  }, [corner, activeFlow, picks, inMap, cur, sheet]);
   const runningPages = useMemo(() => {
     const pages = new Set<string>();
     for (const s of runningScopes) if (s.startsWith("page:")) pages.add(s.slice(5));
@@ -351,7 +367,7 @@ export function App() {
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
-    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]")];
+    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src], #cmp iframe[src]")];
     return [fr1Ref.current, fr2Ref.current, ...mapFrames].filter(Boolean) as HTMLIFrameElement[];
   }, []);
 
@@ -365,7 +381,7 @@ export function App() {
   const setFrameMode = useCallback((frame: HTMLIFrameElement) => {
     frame.contentWindow?.postMessage({
       cd: "mode",
-      mode: frame.closest("#map") ? null : modeRef.current,
+      mode: frame.closest("#map, #cmp") ? null : modeRef.current,
       tab: tabIdRef.current,
     }, "*");
   }, []);
@@ -380,7 +396,8 @@ export function App() {
     fetch("/__cd/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tabId: tabIdRef.current, file: boardPageRef.current ?? curRef.current }),
+      /** The Components space has no open page; reporting one would drop its picks (a selection belongs to one page). */
+      body: JSON.stringify({ tabId: tabIdRef.current, file: sheetRef.current ? null : boardPageRef.current ?? curRef.current }),
       keepalive: true,
     }).catch(() => {});
   }, []);
@@ -411,6 +428,8 @@ export function App() {
       setCurFragment(state);
       setPagePicks([]);
       setMapRoute(null);
+      sheetRef.current = false;
+      setSheet(false);
       const route = state ? p + "#" + state : p;
       if (pageHash() !== route) location.hash = pagePath(route);
       loadPreview(p, viewRef.current, state);
@@ -454,6 +473,7 @@ export function App() {
 
   const clearPicks = useCallback(() => {
     setPicks([]);
+    if (sheetRef.current) return void dispatchEvent(new CustomEvent(SHEET_PICKS_EVENT, { detail: [] }));
     selectBoardElement(null);
     if (!corner) sendToFrames({ cd: "clear" });
   }, [setPicks, selectBoardElement, corner, sendToFrames]);
@@ -468,7 +488,7 @@ export function App() {
     if (next !== had) {
       curRef.current = next;
       setCurState(next);
-      if (next && !l.includes(existing) && !isMapHash(pageHash())) history.replaceState(null, "", "#" + pagePath(next));
+      if (next && !l.includes(existing) && !isMapHash(pageHash()) && !isComponentsHash(pageHash())) history.replaceState(null, "", "#" + pagePath(next));
       report();
     }
     return next;
@@ -571,6 +591,7 @@ export function App() {
   useEffect(() => {
     document.body.classList.toggle("hl", leftHidden);
     document.body.classList.toggle("map", inMap);
+    document.body.classList.toggle("sheet", sheet);
     document.body.classList.toggle("review-board", corner);
     document.body.classList.toggle("resp", view === "resp");
     document.body.classList.toggle("tablet", view === "768px");
@@ -578,7 +599,7 @@ export function App() {
     document.body.classList.toggle("split", view === "split");
     document.body.classList.toggle("remote", remote);
     document.body.classList.toggle("nop", currentProject === null);
-  }, [leftHidden, inMap, view, remote, currentProject, corner]);
+  }, [leftHidden, inMap, view, remote, currentProject, corner, sheet]);
 
   // Theme application
   useEffect(() => {
@@ -823,6 +844,7 @@ export function App() {
           }
           fetchFiles();
           refreshMap();
+          setCatalogSeq((n) => n + 1);
         }
         if (e.data === "flows") fetchMap();
         if (e.data === "comments") {
@@ -833,13 +855,21 @@ export function App() {
         if (e.data === "agent") fetchAgent();
       };
 
+      const react = await fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false);
+      isReactRef.current = react;
+      setIsReact(react);
       const initialFile = await fetchFiles();
       loadPreview(initialFile, viewRef.current, curFragmentRef.current);
       fetchComments();
       fetchAgent();
       await fetchMap();
       const h = pageHash();
-      if (isMapHash(h)) {
+      if (isComponentsHash(h) && !react) location.replace("#map:flows"); // React projects only
+      else if (isComponentsHash(h)) {
+        lastMapRef.current = h;
+        ssSet("cd-last-map", h);
+        report();
+      } else if (isMapHash(h)) {
         lastMapRef.current = h;
         ssSet("cd-last-map", h);
         setMapRoute(h);
@@ -859,6 +889,19 @@ export function App() {
   useEffect(() => {
     const onHash = () => {
       const h = pageHash();
+      if (isComponentsHash(h) && !isReactRef.current && currentProjectRef.current !== undefined) return location.replace("#map:flows");
+      const toSheet = isComponentsHash(h);
+      if (toSheet !== sheetRef.current) {
+        sheetRef.current = toSheet;
+        setSheet(toSheet);
+        if (toSheet) report();
+      }
+      if (toSheet) {
+        lastMapRef.current = h;
+        ssSet("cd-last-map", h);
+        setMapRoute(null);
+        return;
+      }
       if (isMapHash(h)) {
         lastMapRef.current = h;
         ssSet("cd-last-map", h);
@@ -884,7 +927,7 @@ export function App() {
         else goMap();
         return;
       }
-      if (mapRouteRef.current) return; // the canvas handles its own keys
+      if (mapRouteRef.current || sheetRef.current) return; // the canvas and the Components space handle their own keys
       if (e.key === "c" && !mapRouteRef.current) setMode("comment");
       if (e.key === "s" && !mapRouteRef.current) setMode("select");
       if (e.key === "Escape") {
@@ -965,7 +1008,8 @@ export function App() {
   useEffect(() => {
     const on = () => showChatRef.current();
     addEventListener("cd-apply-comment", on);
-    return () => removeEventListener("cd-apply-comment", on);
+    addEventListener(CHAT_PREFILL_EVENT, on);
+    return () => { removeEventListener("cd-apply-comment", on); removeEventListener(CHAT_PREFILL_EVENT, on); };
   }, []);
 
   const setWidth = (w: string) => {
@@ -1190,6 +1234,21 @@ export function App() {
             </svg>
           </button>
         )}
+        {/* Pinned outside the Flows tablist: the Components space is not a flow. */}
+        {isReact && (
+          <>
+            <button
+              type="button"
+              className={`tab pin${sheet ? " on" : ""}`}
+              aria-current={sheet ? "page" : undefined}
+              title="Every component preview on one sheet"
+              onClick={() => { location.hash = "components"; }}
+            >
+              <span>Components</span>
+            </button>
+            <span className="tab-sep" aria-hidden="true" />
+          </>
+        )}
         <nav className="tabs" role="tablist" aria-label="Flows">
           {flowsData.flows.map((f) => {
             const on = inMap && f.id === activeFlow?.id;
@@ -1262,6 +1321,23 @@ export function App() {
               <circle cx="13" cy="8" r="1.4" />
             </svg>
           </button>
+          {sheet && (
+            <button
+              type="button"
+              id="insp-toggle"
+              className={`ic${inspectorOpen ? " on" : ""}`}
+              aria-pressed={inspectorOpen}
+              aria-controls="cmp"
+              title="Hide/show the Inspector"
+              aria-label="Inspector"
+              onClick={() => setInspectorOpen((o) => { lsSet("cd-cmp-insp", o ? "0" : "1"); return !o; })}
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
+                <path d="M10 3v10" />
+              </svg>
+            </button>
+          )}
           <span id="agent" className={agentState} role="img" aria-label={agentLabel} title={agentLabel}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2.5" y="5" width="11" height="8.5" rx="2" />
@@ -1331,11 +1407,11 @@ export function App() {
         </div>
 
         <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
-          scopeTitle={corner ? activeFlow.title : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
-          flowId={corner ? activeFlow.id : undefined} page={!inMap && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
+          scopeTitle={corner ? activeFlow.title : sheet ? "Components" : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
+          flowId={corner ? activeFlow.id : undefined} page={!inMap && !sheet && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
           frameCount={corner ? activeFlow.frames.length : 0}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
-          getViewport={!inMap ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
+          getViewport={!inMap && !sheet ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
           theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={clearPicks}
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
@@ -1380,13 +1456,23 @@ export function App() {
         }}
       />
 
+      <Components
+        visible={sheet && isReact}
+        tabId={tabIdRef.current}
+        inspectorOpen={inspectorOpen}
+        reloadSeq={catalogSeq}
+        onFrameLoad={onFrameLoad}
+        onOpen={(file) => setCur(file)}
+        onToast={toast}
+      />
+
       <main ref={mainRef}>
         <div id="bar" className="page-bar">
           <button id="back" type="button" title="Back to the canvas (Esc)" aria-label="Back to the canvas" onClick={() => goMap()}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M10 3 5 8l5 5" />
             </svg>
-            <span>{activeFlow?.title ?? "Canvas"}</span>
+            <span>{lastMapRef.current === "components" ? "Components" : activeFlow?.title ?? "Canvas"}</span>
           </button>
           <span className="page-name" title={cur ?? undefined}>
             {cur?.replace(/^design\//, "")}

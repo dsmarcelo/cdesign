@@ -1,0 +1,50 @@
+/* Components space (#components): a flat black sticker sheet of every component preview, with an optional Inspector on the right. */
+#cmp{grid-area:2/2;display:flex;min-width:0;min-height:0;background:#000}
+#cmp[hidden]{display:none}
+body.sheet main,body.sheet #map{display:none}
+.cmp-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
+.cmp-head{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid #1a1a1a}
+.cmp-count{display:inline-flex;align-items:center;gap:8px;color:#a3a3a3;font-size:12px}
+.cmp-count button,.cmp-insp button,.cmp-empty button{height:26px;padding:0 10px;border:1px solid #262626;border-radius:7px;background:#000;color:#e5e5e5;font-size:12px}
+@media (hover:hover){:is(.cmp-count,.cmp-insp,.cmp-empty) button:not(:disabled):hover{background:#171717}}
+.cmp-insp button:disabled{opacity:.45;cursor:default}
+.cmp-sheet{flex:1 1 auto;min-height:0;overflow:auto;padding:8px 16px 48px}
+.cmp-group h2{margin:18px 0 10px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#737373}
+.cmp-grid{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px 24px}
+.cmp-card{display:flex;flex-direction:column;gap:6px;min-width:0}
+.cmp-name{display:flex;align-items:baseline;gap:8px;min-height:22px;cursor:default;user-select:none}
+.cmp-name button{padding:0;border:0;background:none;color:#a3a3a3;font-size:12px;font-weight:500}
+.cmp-name small{color:#525252;font-size:11px;font-variant-numeric:tabular-nums}
+@media (hover:hover){.cmp-name:hover button{color:#fafafa}}
+.cmp-card.on .cmp-name button{color:#4ade80}
+.cmp-card.focus .cmp-name small{color:#a3a3a3}
+.cmp-name button:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
+.cmp-frame{position:relative;border:1px solid #1f1f1f;background:#fff}
+html[data-theme=dark] .cmp-frame{background:#000}
+.cmp-card.on .cmp-frame{border-color:#4ade80;box-shadow:0 0 0 1px #4ade80}
+.cmp-frame iframe{display:block;width:100%;height:100%}
+.cmp-sheet.select iframe{pointer-events:none}
+.cmp-rz{position:absolute;z-index:2;touch-action:none}
+.cmp-rz.e{top:0;bottom:0;right:-7px;width:12px;cursor:ew-resize}
+.cmp-rz.s{left:0;right:0;bottom:-7px;height:12px;cursor:ns-resize}
+.cmp-rz.se{right:-8px;bottom:-8px;width:14px;height:14px;cursor:nwse-resize}
+.cmp-rz.se::after{content:"";position:absolute;right:3px;bottom:3px;width:7px;height:7px;border-right:2px solid #525252;border-bottom:2px solid #525252}
+@media (hover:hover){.cmp-frame:hover .cmp-rz.se::after,body.drag .cmp-rz.se::after{border-color:#fafafa}}
+.cmp-dim{position:absolute;right:0;top:calc(100% + 8px);z-index:3;padding:2px 7px;border-radius:6px;background:#fafafa;color:#000;font-size:11px;font-variant-numeric:tabular-nums;pointer-events:none}
+.cmp-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:320px;height:180px;border:1px dashed #262626;color:#737373;font-size:12px}
+.cmp-note{margin:12px 0;color:#737373;font-size:12px}
+.cmp-insp{flex:0 0 280px;min-width:0;overflow:auto;padding:14px 16px;border-left:1px solid #1a1a1a;background:#000}
+.cmp-insp h3{margin:0 0 4px;font-size:14px;font-weight:600}
+.cmp-insp h4{margin:18px 0 6px;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#737373}
+.cmp-path{display:block;margin-bottom:10px;color:#a3a3a3;font:11px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.cmp-pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:#d4d4d4;font:11px/1.5 ui-monospace,Menlo,monospace}
+.cmp-size{display:flex;align-items:center;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+.cmp-used{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.cmp-used button{width:100%;text-align:left;border:0;background:none;padding:4px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.viewer-bar .tab.pin{flex:0 0 auto;min-width:0;height:28px;padding:0 10px;border:0;justify-content:flex-start}
+.tab-sep{flex:none;width:1px;height:18px;margin:0 4px;background:#262626}
+@media (max-width:700px){
+  #cmp{grid-area:2/1}
+  .cmp-insp{position:fixed;inset:auto 0 0 0;max-height:45vh;border-left:0;border-top:1px solid #262626;z-index:20}
+  .cmp-sheet{padding:8px 16px 48px}
+}
