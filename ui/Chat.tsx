@@ -58,13 +58,6 @@ const WHY: Record<string, string> = { missing: "file no longer exists", stale: "
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-const plainSnippet = (text: string) =>
-  text
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_`#>~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
 const safeHref = (u: string) => {
   try {
     const x = new URL(u);
@@ -209,7 +202,6 @@ export function ChatPane({
   onClearSelection,
   corner = false,
   minimized = false,
-  picksCount = 0,
   chatScope = null,
   onRunningScopes,
   onExpand,
@@ -226,7 +218,6 @@ export function ChatPane({
   onClearSelection?: () => void;
   corner?: boolean;
   minimized?: boolean;
-  picksCount?: number;
   chatScope?: ChatScope | null;
   onRunningScopes?: (scopes: Set<string>) => void;
   onExpand?: () => void;
@@ -312,7 +303,6 @@ export function ChatPane({
   const curSettings = conv ?? fresh;
   const mine = !!conv && activeIds.includes(conv.id);
   const scopeBusy = mine || (!!chatScope && convs.some((c) => c.scope === chatScope.key && activeIds.includes(c.id)));
-  const anyBusy = activeIds.length > 0;
 
   useEffect(() => {
     setQuietRun(false);
@@ -1069,12 +1059,6 @@ export function ChatPane({
   };
 
   const visibleItems = (conv?.items ?? []).filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice");
-  const lastUserItem = [...visibleItems].reverse().find((it) => it.kind === "user");
-  const lastReplyItem = [...visibleItems].reverse().find((it) => it.kind === "message");
-  const miniTitle = (lastUserItem?.text ? plainSnippet(lastUserItem.text) : "") || savedConv?.title || conv?.title || "";
-  const miniPreview = lastReplyItem?.text ? plainSnippet(lastReplyItem.text) : "";
-  const hasMiniPreview = Boolean(miniTitle || miniPreview);
-  const miniStack = convs.length >= 3 || visibleItems.length >= 4 ? 2 : convs.length >= 2 || visibleItems.length >= 2 ? 1 : 0;
 
   return (
     <div
@@ -1277,33 +1261,6 @@ export function ChatPane({
         </button>
       </div>
 
-      {minimized && hasMiniPreview && (
-        <div className={`cc-mini-stack depth-${miniStack}`}>
-          <button
-            type="button"
-            className="cc-mini-preview review-launch"
-            aria-controls="lside"
-            aria-expanded={false}
-            title="Open chat"
-            onClick={() => onExpand?.()}
-          >
-            <span className="cc-mini-head">
-              <span className="cc-mini-title">{miniTitle || "Chat"}</span>
-              <span className={`cc-mini-meta${anyBusy ? " live" : ""}`}>
-                {anyBusy
-                  ? activeIds.length > 1
-                    ? `${activeIds.length} working`
-                    : "working"
-                  : picksCount > 0
-                    ? `${picksCount} selected`
-                    : "now"}
-              </span>
-            </span>
-            {miniPreview && <span className="cc-mini-sub">{miniPreview}</span>}
-          </button>
-        </div>
-      )}
-
       <div
         className={`cc-form${dropping ? " dropping" : ""}`}
         onClick={(e) => {
@@ -1377,7 +1334,7 @@ export function ChatPane({
             ))}
           </div>
         )}
-        {minimized && !hasMiniPreview && (
+        {minimized && (
           <button
             type="button"
             className="cc-mini-hit review-launch"

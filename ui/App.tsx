@@ -1417,7 +1417,7 @@ export function App() {
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
           onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
-          corner={corner} minimized={corner && !cornerOpen} picksCount={picks.length}
+          corner={corner} minimized={corner && !cornerOpen}
           chatScope={chatScope} onRunningScopes={setRunningScopes}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : undefined}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
