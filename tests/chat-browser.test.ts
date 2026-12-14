@@ -153,9 +153,11 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("!document.querySelector('.cc-approval')")).toBe(true);
 
     // another provider starts a fresh conversation
-    await until(() => ev("(()=>{document.querySelector('.cc-pick').click();const ok=[...document.querySelectorAll('.cc-pmenu .cc-grp')].some((g)=>g.textContent==='Claude');document.querySelector('.cc-pick').click();return ok})()")); // every agent is listed in the model picker
+    await until(() => ev("(()=>{document.querySelector('.cc-pick').click();const ok=[...document.querySelectorAll('.cc-pmenu [role=tab]')].some((g)=>g.textContent==='Claude');document.querySelector('.cc-pick').click();return ok})()")); // every agent is listed in the model picker
     await ev("document.querySelector('.cc-convs [aria-label=\"New chat\"]').click()");
-    await ev("{document.querySelector('.cc-pick').click();const k=[...document.querySelector('.cc-pmenu').children];k.slice(k.findIndex((n)=>n.textContent==='Claude')).find((n)=>n.classList.contains('cc-opt')).click()}");
+    await ev("document.querySelector('.cc-pick').click()");
+    await ev("[...document.querySelectorAll('.cc-pmenu [role=tab]')].find(t=>t.textContent==='Claude').click()");
+    await ev("document.querySelector('.cc-pmenu .cc-opt').click()");
     expect(await ev("document.querySelector('.cc-pick-name').textContent.startsWith('Claude')")).toBe(true);
   } finally {
     socket?.close(); browser?.kill(); await browser?.exited;

@@ -46,11 +46,20 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
 
     const $ = (sel: string) => `document.querySelector(${JSON.stringify(sel)})`;
     const working = "!!document.querySelector('.cc-form .stop').offsetParent";
-    // the model picker is one list for every agent (grouped by agent) plus the effort chips of the chosen model
     const openPick = () => ev("{const m=document.querySelector('.cc-pmenu');if(m.hidden)document.querySelector('.cc-pick').click()}");
-    const models = async (group: string) => { await openPick(); return ev(`(()=>{const out=[];let on=false;for(const n of document.querySelector('.cc-pmenu').children){if(n.classList.contains('cc-grp'))on=n.textContent===${JSON.stringify(group)};else if(on&&n.classList.contains('cc-opt'))out.push(n.textContent)}return out})()`); };
+    const browse = async (group: string) => {
+      await openPick();
+      await ev(`[...document.querySelectorAll('.cc-pmenu [role=tab]')].find(t=>t.textContent===${JSON.stringify(group)}).click()`);
+    };
+    const models = async (group: string) => {
+      await browse(group);
+      return ev("[...document.querySelectorAll('.cc-pmenu .cc-opt')].map(b=>b.textContent)");
+    };
     const efforts = async () => { await openPick(); return ev("[...document.querySelectorAll('.cc-efforts button')].map((b)=>b.textContent)"); };
-    const chooseModel = async (group: string, label: string) => { await openPick(); await ev(`(()=>{let on=false;for(const n of document.querySelector('.cc-pmenu').children){if(n.classList.contains('cc-grp'))on=n.textContent===${JSON.stringify(group)};else if(on&&n.textContent===${JSON.stringify(label)})return n.click()}throw new Error('no such model')})()`); };
+    const chooseModel = async (group: string, label: string) => {
+      await browse(group);
+      await ev(`[...document.querySelectorAll('.cc-pmenu .cc-opt')].find(b=>b.textContent===${JSON.stringify(label)}).click()`);
+    };
     const chooseEffort = async (label: string) => { await openPick(); await ev(`[...document.querySelectorAll('.cc-efforts button')].find((b)=>b.textContent===${JSON.stringify(label)}).click()`); };
     const shown = () => ev("document.querySelector('.cc-pick-name').textContent + '|' + document.querySelector('.cc-pick-effort').textContent");
     const type = async (text: string) => {
@@ -63,9 +72,9 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     const done = () => until(() => ev(`!(${working}) && !document.querySelector('.cc-msg.live') && !!document.querySelector('.cc-msg.message')`));
     const turns = () => readFileSync(codexLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.method === "turn/start");
 
-    // every agent's models show at once, grouped by agent; a new chat is Full access with a clear empty state
+    // only the selected provider’s models appear; a new chat is Full access with a clear empty state
     expect(await models("Codex")).toEqual(["Default (Fake Big)", "Fake Big", "Fake Mini"]);
-    expect(await ev("[...document.querySelectorAll('.cc-pmenu .cc-grp')].map((g)=>g.textContent)")).toContain("Claude");
+    expect(await ev("[...document.querySelectorAll('.cc-pmenu [role=tab]')].map((g)=>g.textContent)")).toContain("Claude");
     expect(await efforts()).toEqual(["Default", "Low", "Medium", "High"]);
     expect(await ev("document.querySelector('.cc-empty')?.textContent")).toContain("Ask the agent");
     expect(await ev("!document.querySelector('[aria-label=\"Access mode\"]')")).toBe(true); // always Full access
@@ -93,6 +102,11 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     await until(async () => (await shown()) === "Fake Mini|Low");
 
     // another agent's model never edits this chat: it opens a new chat with that agent
+    expect(await models("Claude")).not.toContain("Fake Mini");
+    expect(await shown()).toBe("Fake Mini|Low");
+    expect(await efforts()).toEqual([]);
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))");
+    expect(await ev("document.activeElement.textContent")).toBe("Codex");
     await chooseModel("Claude", "Default");
     expect(await ev("document.querySelectorAll('.cc-msg.user').length")).toBe(0);
     expect(await ev(`${$(".cc-note")}.textContent`)).toContain("new chat with Claude");

@@ -250,6 +250,7 @@ export function ChatPane({
   const [openFailure, setOpenFailure] = useState<string | null>(null);
   const [disconnected, setDisconnected] = useState(false);
   const [quietRun, setQuietRun] = useState(false);
+  const [providerTab, setProviderTab] = useState<string>();
   const [menu, setMenu] = useState<null | "convs" | "picker">(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -298,6 +299,14 @@ export function ChatPane({
 
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
+  const tab = providers.find((p) => p.id === providerTab) ?? providerObj ?? providers[0];
+  const pickerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (menu !== "picker") return;
+    const picker = pickerRef.current;
+    picker?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+    picker?.querySelector(".cc-opt.on")?.scrollIntoView({ block: "nearest" });
+  }, [menu, tab?.id]);
   const caps = providerObj?.capabilities ?? NONE_CAPS;
   const isReady = providerObj?.state === "ready";
   const curSettings = conv ?? fresh;
@@ -1440,12 +1449,15 @@ export function ChatPane({
             ref={pickBtnRef}
             type="button"
             className="cc-pick"
-            aria-haspopup="listbox"
+            aria-haspopup="dialog"
             aria-expanded={menu === "picker"}
             aria-label={"Model and effort: " + pickNameText + (curSettings.effort ? ", " + curSettings.effort : "")}
             title={pickDisabled ? "Model and effort change between turns; wait for the agent or Stop it" : caps.note}
             disabled={pickDisabled}
-            onClick={() => setMenu((m) => (m === "picker" ? null : "picker"))}
+            onClick={() => {
+              setProviderTab(activeProvider);
+              setMenu(menu === "picker" ? null : "picker");
+            }}
           >
             <span className="cc-pick-name">{pickNameText}</span>
             <span className="cc-pick-effort">{pickEffortText}</span>
@@ -1466,8 +1478,45 @@ export function ChatPane({
           </button>
         </div>
 
-        <div className="cc-menu cc-pmenu" hidden={menu !== "picker" || pickDisabled}>
-          {providers.map((p) => {
+        <div ref={pickerRef} className="cc-menu cc-pmenu" role="dialog" aria-label="Agent settings" hidden={menu !== "picker" || pickDisabled}>
+          <div className="cc-picker-head">
+            <div role="tablist" aria-label="Provider">
+              {providers.map((p, i) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  role="tab"
+                  aria-selected={tab === p}
+                  aria-controls="cc-models"
+                  tabIndex={tab === p ? 0 : -1}
+                  onClick={() => setProviderTab(p.id)}
+                  onKeyDown={(e) => {
+                    const n = providers.length;
+                    const index = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+                    if (index === undefined) return;
+                    e.preventDefault();
+                    setProviderTab(providers[index].id);
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="cc-icon"
+              aria-label={refreshingProviders ? "Refreshing…" : "Refresh agents and models"}
+              title="Refresh agents and models"
+              disabled={refreshingProviders}
+              onClick={() => refreshProviders(true)}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4" />
+              </svg>
+            </button>
+          </div>
+          {tab && (() => {
+            const p = tab;
             const c = p.capabilities ?? NONE_CAPS;
             const ok = p.state === "ready";
             const rows: [string, string][] = [
@@ -1478,8 +1527,10 @@ export function ChatPane({
               rows.push([curSettings.model, curSettings.model + " (not offered now)"]);
             }
             return (
-              <Fragment key={p.id}>
-                <div className="cc-grp">{p.label}</div>
+              <div key={p.id} id="cc-models" role="tabpanel" aria-label={p.label}>
+                {ok && conv && p.id !== activeProvider && (
+                  <div className="cc-hint">Choosing a model starts a new chat with {p.label}.</div>
+                )}
                 {!ok && (
                   <div className="cc-hint">
                     <span>{p.message || PROV_STATE[p.state] || "unavailable"}</span>
@@ -1502,11 +1553,11 @@ export function ChatPane({
                       key={p.id + ":" + id}
                       type="button"
                       className={`cc-opt${on ? " on" : ""}`}
-                      role="option"
-                      aria-selected={on}
+                      aria-pressed={on}
                       disabled={!ok}
                       onClick={() => {
                         setMenu(null);
+                        pickBtnRef.current?.focus();
                         chooseModel(p.id, id);
                       }}
                     >
@@ -1514,21 +1565,21 @@ export function ChatPane({
                     </button>
                   );
                 })}
-              </Fragment>
+              </div>
             );
-          })}
-          <div className="cc-grp">Effort</div>
-          {(() => {
+          })()}
+          {tab === providerObj && isReady && (() => {
             const efforts = effortsFor(caps, curSettings.model);
             if (!efforts.length) {
               return (
                 <div className="cc-hint">
-                  This agent did not list reasoning efforts for this model, so only its default can be used.
+                  Effort follows the model default.
                 </div>
               );
             }
             return (
-              <div className="cc-efforts">
+              <div className="cc-efforts" role="group" aria-label="Reasoning effort">
+                <div className="cc-grp">Effort</div>
                 {["", ...efforts].map((e) => {
                   const on = (curSettings.effort ?? "") === e;
                   return (
@@ -1539,6 +1590,7 @@ export function ChatPane({
                       className={on ? "on" : undefined}
                       onClick={() => {
                         setMenu(null);
+                        pickBtnRef.current?.focus();
                         chooseSetting({ effort: e || null });
                       }}
                     >
@@ -1552,16 +1604,6 @@ export function ChatPane({
               </div>
             );
           })()}
-          <div className="cc-pmenu-foot">
-            <button
-              type="button"
-              className="cc-refresh-btn"
-              disabled={refreshingProviders}
-              onClick={() => refreshProviders(true)}
-            >
-              {refreshingProviders ? "Refreshing…" : "Refresh agents & models"}
-            </button>
-          </div>
         </div>
 
         <div

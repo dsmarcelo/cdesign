@@ -72,7 +72,18 @@ body.hl #lside{display:none}
 .cc-menu{position:absolute;z-index:6;left:0;right:0;max-height:min(320px,60vh);overflow:auto;display:flex;flex-direction:column;gap:2px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0009}
 .cc-menu[hidden]{display:none}
 .cc-convs .cc-menu{top:100%;margin-top:4px}
-.cc-pmenu{bottom:100%;margin-bottom:6px}
+.cc-pmenu{bottom:100%;margin-bottom:6px;gap:0;padding:0;border-radius:14px;background:#161616;max-height:min(366px,60vh)}
+.cc-picker-head{display:flex;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--line)}
+@media (prefers-reduced-motion:no-preference){.cc-picker-head .cc-icon:disabled svg{animation:cc-refresh 1s linear infinite}}
+@keyframes cc-refresh{to{transform:rotate(360deg)}}
+.cc-picker-head [role=tablist]{flex:1;min-width:0;display:flex;overflow:auto;gap:2px;background:#0b0b0b;border-radius:9px;padding:3px}
+.cc-picker-head [role=tab]{flex:1;border:none;background:none;color:var(--mut);font-size:12px;padding:6px;border-radius:6px}
+.cc-picker-head [role=tab]:hover{color:white}
+.cc-picker-head [role=tab][aria-selected=true]{background:#333;color:white;box-shadow:0 1px 3px #0006}
+.cc-pmenu button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.cc-pmenu [role=tabpanel]{overflow:auto;min-height:60px;overscroll-behavior:contain;padding:6px;scrollbar-width:thin}
+.cc-pmenu .cc-hint{padding:8px;line-height:1.5}
+.cc-pmenu .cc-login-btn{display:block}
 .cc-row{display:flex;align-items:center;gap:2px;border-radius:6px}
 .cc-row:hover,.cc-row.on{background:var(--line)}
 .cc-open{flex:1;min-width:0;text-align:left;background:none;border:0;padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -81,11 +92,14 @@ body.hl #lside{display:none}
 .cc-trash.armed::after{content:"Delete?";font-size:11px}
 .cc-grp{padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--mut)}
 .cc-hint{padding:2px 8px 4px;font-size:11px;color:var(--mut);overflow-wrap:anywhere}
-.cc-opt{text-align:left;background:none;border:0;padding:6px 8px;border-radius:6px}
-.cc-opt:hover:not(:disabled),.cc-opt.on{background:var(--line)}
-.cc-opt.on::after{content:" ✓";color:var(--mut)}
-.cc-efforts{display:flex;flex-wrap:wrap;gap:4px;padding:2px 4px 4px}
-.cc-efforts button{font-size:12px;padding:2px 8px;border-radius:999px;background:none}
+.cc-opt{width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;overflow-wrap:anywhere;text-align:left;background:none;border:0;padding:8px 10px;border-radius:7px}
+.cc-opt:hover:not(:disabled){background:#222}
+.cc-opt.on{background:#2c2c2c;color:white}
+.cc-opt.on::after{content:"✓";color:var(--acc)}
+.cc-efforts{border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:3px;padding:8px;flex:none}
+.cc-efforts .cc-grp{width:100%;padding:0 3px 4px}
+.cc-efforts button{flex:auto;font-size:11.5px;padding:5px 3px;border-radius:6px;background:#222;border:0}
+.cc-efforts button:hover{background:#333}
 .cc-efforts button.on{background:var(--acc);border-color:var(--acc);color:var(--acc-fg)}
 .cc-note[data-go]{cursor:pointer}
 .cc-chips{flex:none;display:flex;flex-wrap:wrap;gap:4px;max-height:120px;overflow:auto}
@@ -314,7 +328,6 @@ body:not(.review-board):has(.has-review) #lrs{display:none}
 .cc-thinking{margin:4px 0;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-size:12px;color:var(--mut)}
 .cc-thinking summary{cursor:pointer;user-select:none;font-weight:500}
 .cc-thinking-body{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;line-height:1.45}
-.cc-login-btn,.cc-refresh-btn{margin-top:6px;padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-size:11.5px;cursor:pointer}
-.cc-login-btn:hover:not(:disabled),.cc-refresh-btn:hover:not(:disabled){background:rgba(255,255,255,.12)}
-.cc-login-btn:disabled,.cc-refresh-btn:disabled{opacity:.5;cursor:default}
-.cc-pmenu-foot{border-top:1px solid var(--line);margin-top:6px;padding:6px 8px 2px;display:flex;justify-content:flex-end}
+.cc-login-btn{margin-top:6px;padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-size:11.5px;cursor:pointer}
+.cc-login-btn:hover:not(:disabled){background:rgba(255,255,255,.12)}
+.cc-login-btn:disabled{opacity:.5;cursor:default}
