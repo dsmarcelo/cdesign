@@ -73,7 +73,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await shown("#files")).toBe(false);
     expect(await ev("!document.querySelector('#ltabs') && !document.querySelector('[aria-label=\"Access mode\"]')")).toBe(true); // chat only, always Full access
     await until(() => ev("document.querySelector('.cc-pick-name')?.textContent.startsWith('Codex')"));
-    await ev("{const t=document.querySelector('#chat textarea');t.value='draft stays';t.dispatchEvent(new Event('input', {bubbles: true}))}");
+    await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'draft stays');t.dispatchEvent(new Event('input', {bubbles: true}))}");
     await ev("document.querySelector('#files-toggle').click()");
     expect(await shown("#files")).toBe(true);
     expect(await shown("#chat")).toBe(false);
@@ -107,7 +107,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await shown("#lside")).toBe(true);
 
     const type = async (text: string) => {
-      await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
       await until(() => ev("!document.querySelector('.cc-form .go').disabled"));
       await ev("document.querySelector('.cc-form .go').click()");
       await until(() => ev("document.querySelector('#chat textarea').value === ''"));
@@ -151,6 +151,32 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     // Every turn runs in Full access, so no approval card can appear
     expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(true);
     expect(await ev("!document.querySelector('.cc-approval')")).toBe(true);
+
+    // A pasted image uploads at once, can be sent alone, and shows in the user's message; a refused file is named, not attached
+    const paste = (type: string) => ev(`(async()=>{const c=document.createElement('canvas');c.width=c.height=2;const blob=await new Promise((ok)=>c.toBlob(ok,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'shot.png',{type:${JSON.stringify(type)}}));document.querySelector('#chat textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));return true})()`);
+    await paste("image/bmp");
+    await until(() => ev("document.querySelector('.cc-note')?.textContent.includes('is not PNG, JPEG, GIF or WebP')"));
+    expect(await ev("document.querySelectorAll('.cc-att').length")).toBe(0);
+    await paste("image/png");
+    await until(() => ev("!!document.querySelector('.cc-att img') && !document.querySelector('.cc-att.up') && !document.querySelector('.cc-form .go').disabled"));
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => ev("[...document.querySelectorAll('.cc-msg.user')].at(-1)?.textContent==='See the attached image.' && !document.querySelector('.cc-att')"));
+    await until(() => ev("[...document.querySelectorAll('.cc-msg.user')].at(-1).querySelector('.cc-imgs img')?.naturalWidth === 2")); // served back by cdesign
+    await until(() => ev("!document.querySelector('.cc-form .stop').offsetParent"));
+
+    // A refused send hands the text and the image back; sending again delivers both
+    await ev(`{const real=window.fetch;window.fetch=(u,o)=>String(u).endsWith('/__cd/chat/send')?(window.fetch=real,Promise.resolve(new Response(JSON.stringify({error:'Refused for the test'}),{status:409,headers:{'content-type':'application/json'}}))):real(u,o)}`);
+    await paste("image/png");
+    await until(() => ev("!!document.querySelector('.cc-att img') && !document.querySelector('.cc-att.up')"));
+    await ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'retry me');t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+    await until(() => ev("!document.querySelector('.cc-form .go').disabled"));
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => ev("document.querySelector('.cc-note')?.textContent.includes('Refused for the test') && document.querySelector('#chat textarea').value==='retry me' && document.querySelectorAll('.cc-att').length===1"));
+    await until(() => ev("!document.querySelector('.cc-form .go').disabled"));
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => ev("(()=>{const m=[...document.querySelectorAll('.cc-msg.user')].at(-1);return m?.firstChild?.textContent==='retry me' && m.querySelector('.cc-imgs img')?.naturalWidth===2})()"));
+    expect(await ev("document.querySelector('#chat textarea').value")).toBe("");
+    await until(() => ev("!document.querySelector('.cc-form .stop').offsetParent"));
 
     // another provider starts a fresh conversation
     await until(() => ev("(()=>{document.querySelector('.cc-pick').click();const ok=[...document.querySelectorAll('.cc-pmenu [role=tab]')].some((g)=>g.textContent==='Claude');document.querySelector('.cc-pick').click();return ok})()")); // every agent is listed in the model picker
@@ -203,7 +229,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     const A = await tab();
     await A.open();
     const type = async (tab: typeof A, text: string) => {
-      await tab.ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await tab.ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
       await tab.ev("document.querySelector('.cc-form .go').click()");
     };
     const stopShown = (t: typeof A) => t.ev("!!document.querySelector('.cc-form .stop').offsetParent");

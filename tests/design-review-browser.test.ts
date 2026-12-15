@@ -436,7 +436,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
     const unloaded = `document.querySelector('[data-frame="tsx"] iframe')`;
     await ev(`${unloaded}.removeAttribute("src")`);
     await until(() => ev(`${unloaded}.contentWindow.location.href === "about:blank"`), "The saved-state frame did not unload");
-    await ev(`{const t = document.querySelector('#chat textarea'); t.value = "Focus on the ordering task"; t.dispatchEvent(new Event('input', { bubbles: true }));}`);
+    await ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,"Focus on the ordering task"); t.dispatchEvent(new Event('input', { bubbles: true }));}`);
     await click("Review this flow");
     await ready("Start review");
     await click("Start review");

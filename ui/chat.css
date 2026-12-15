@@ -30,6 +30,8 @@
 .cc-msg{padding:8px 10px;border-radius:10px;white-space:pre-wrap;min-width:0;overflow-wrap:anywhere;line-height:1.45}
 .cc-msg.user{align-self:flex-end;background:var(--acc);color:var(--acc-fg);max-width:92%}
 .cc-msg.message{background:var(--line);white-space:normal}
+/* Agents write short lines; react-markdown keeps a single newline as text, so show it as a break. */
+.cc-md p,.cc-md li{white-space:pre-line}
 .cc-msg.live::after{content:"▍";margin-left:1px;opacity:.7}
 .cc-empty{color:var(--mut);padding:12px 4px}
 .cc-form{position:relative;flex:none;display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--bg);border:1px solid var(--line);border-radius:14px}

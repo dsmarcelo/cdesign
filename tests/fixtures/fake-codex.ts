@@ -42,7 +42,7 @@ async function run(text: string, id: string) {
   note("item/completed", { threadId: thr, turnId: id, item: { ...cmd, status: "completed", aggregatedOutput: out, exitCode: 0 } });
   note("item/started", { threadId: thr, turnId: id, item: msg });
   // "markdown": formatting, hostile markup and unsafe links, split so a fence and a link are cut mid-stream
-  const parts = text.includes("markdown") ? ["Intro **bold** and `code`.\n\n- one\n- <b>two</b>\n\n```ts\nconst a = '<scr", "ipt>document.title=2</script>';\n```\n\n[bad](javascript:document.title=3) [data](data:text/html,x) [ok](https://example.com/p) <img src=x onerror=document.title=4> ", "<script>document.title=5</script>\n\n" + "W".repeat(400)] : text.includes("html") ? ["<img src=x onerror=document.title=1>"] : ["Hello", " from", " fake Codex"];
+  const parts = text.includes("markdown") ? ["Intro **bold** and `code`.\n\n- one\n- <b>two</b>\n\n```ts\nconst a = '<scr", "ipt>document.title=2</script>';\n```\n\n[bad](javascript:document.title=3) [data](data:text/html,x) [ok](https://example.com/p) <img src=x onerror=document.title=4> ", "<script>document.title=5</script>\n\nline one\nline two\n\n" + "W".repeat(400)] : text.includes("html") ? ["<img src=x onerror=document.title=1>"] : ["Hello", " from", " fake Codex"];
   for (const part of parts) { await sleep(30); note("item/agentMessage/delta", { threadId: thr, turnId: id, itemId: msg.id, delta: part }); }
   if (takesMode === "fail") process.exit(3);
   if (takesMode === "stop") {

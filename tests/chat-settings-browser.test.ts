@@ -63,7 +63,7 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     const chooseEffort = async (label: string) => { await openPick(); await ev(`[...document.querySelectorAll('.cc-efforts button')].find((b)=>b.textContent===${JSON.stringify(label)}).click()`); };
     const shown = () => ev("document.querySelector('.cc-pick-name').textContent + '|' + document.querySelector('.cc-pick-effort').textContent");
     const type = async (text: string) => {
-      await ev(`{const t=document.querySelector('#chat textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
       await ev("document.querySelector('.cc-form .go').click()");
     };
     const users = () => ev("document.querySelectorAll('.cc-msg.user').length");
@@ -137,6 +137,7 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     expect(await ev(`${last}.querySelector('pre code').textContent`)).toBe("const a = '<script>document.title=2</script>';");
     expect(await ev(`[...${last}.querySelectorAll('a')].map((a)=>a.href+'|'+a.rel+'|'+a.target)`)).toEqual(["https://example.com/p|noopener noreferrer nofollow|_blank"]);
     expect(await ev(`${last}.textContent.includes('<img src=x onerror=document.title=4>')`)).toBe(true);
+    expect(await ev(`[...${last}.querySelectorAll('p')].some((p)=>p.innerText==='line one\\nline two')`)).toBe(true); // a single newline stays a line break
     expect(await ev("document.querySelectorAll('#chat img, #chat script, #chat b').length")).toBe(0);
     expect(await ev(`${$(".cc-log")}.scrollWidth <= ${$(".cc-log")}.clientWidth`)).toBe(true); // 400 unbroken characters wrap instead of overflowing
 
