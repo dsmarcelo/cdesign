@@ -213,6 +213,9 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   background:rgba(255,255,255,.04);color:#d4d4d4;font-size:12px;font-weight:500;white-space:nowrap;
 }
 @media (hover:hover){.sv-unstack:hover{background:rgba(255,255,255,.10);color:#fff}}
+.sv-discard{border-color:rgba(248,113,113,.28);color:#fca5a5}
+@media (hover:hover){.sv-discard:not(:disabled):hover{background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.45);color:#fecaca}}
+.sv-unstack:disabled,.sv-orig-btn:disabled,.sv-add-btn:disabled{opacity:.5;cursor:default}
 .sv-mode{display:inline-flex;padding:2px;border-radius:8px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08)}
 .sv-mode button{width:26px;height:24px;padding:0;border:0;border-radius:6px;background:none;color:var(--mut);display:inline-flex;align-items:center;justify-content:center}
 .sv-mode button svg{width:13px;height:13px}
@@ -300,5 +303,5 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .sv-iterate input,.sv-iterate select{height:36px;border:1px solid var(--line);border-radius:8px;color:#eee;background:#191919;font-size:13px;padding:0 10px;min-width:0}
 .sv-iterate input{flex:1 1 180px}
 .sv-iterate select{max-width:220px}
-.sv-iterate [role=alert]{width:100%;color:#fca5a5;font-size:12px}
+.sv-iterate [role=alert],.sv-error{width:100%;color:#fca5a5;font-size:12px;text-align:center}
 .sv-rationale{font-size:12px;line-height:1.4;color:#ccc;max-width:min(90vw,720px);overflow:auto;max-height:4.2em}

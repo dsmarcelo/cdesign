@@ -193,15 +193,19 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       expect(readFileSync(join(root, first), "utf8")).toBe(before);
       await until(() => ev(`!!document.querySelector('[data-frame="${copy.id}"] [title="Open stack viewer"]')`), "Copy missing from canvas");
       await ev(`document.querySelector('[data-frame="${copy.id}"] [title="Open stack viewer"]').click()`);
-      await ready("Promote in chat");
+      await ready("Replace original");
+      await ready("Discard stack");
       expect(await ev("document.querySelector('.sv-rationale').textContent")).toContain("increase label contrast");
       await ev("document.querySelectorAll('.sv-thumb')[0].click()");
-      await until(() => ev(`!(${button("Promote in chat")})`), "Original cannot be promoted onto itself");
+      await until(() => ev(`!(${button("Replace original")})`), "Original cannot replace itself");
       await ev("document.querySelectorAll('.sv-thumb')[1].click()");
-      await ready("Promote in chat");
-      await click("Promote in chat");
-      await until(() => ev(`document.querySelector('#chat textarea').value.includes('${copy.stack[1].page}')`), "Promotion did not prepare an editable chat draft");
-      await api("/main/discard", { frameId: copy.id });
+      await ready("Replace original");
+      const variantFolder = copy.stack[1].page.match(/^design\/prototype\/variants\/[a-f0-9-]{36}\//)![0];
+      await click("Discard stack");
+      await until(() => ev("!document.querySelector('.sv-overlay')"), "Discard stack did not close the stack viewer");
+      await until(() => !existsSync(join(root, variantFolder)), "Discard stack did not delete the variant folder");
+      expect(readFrames().find((f: any) => f.id === "html")?.stack).toBeUndefined();
+      expect(readFileSync(join(root, first), "utf8")).toBe(before);
       // A standalone preview creates a comparison board. Two no-op edits must leave only the original.
       rmSync(join(root, "takes-test-mode"));
       const standalone = await api("", { page: first, w: 430, h: 700, brief: "Test structural preview" }, 202);

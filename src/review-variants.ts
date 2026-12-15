@@ -5,6 +5,7 @@ import ts from "typescript";
 import { baseFile, nextSlot, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject } from "./modes";
 import { componentPreview, isReactComponent } from "./previews";
+import { projectFiles } from "./project";
 import { componentIndex, htmlSourceTags } from "./render";
 
 const VARIANTS = "design/prototype/variants";
@@ -100,6 +101,57 @@ export function visibleVariantEntry(root: string, file: string) {
   try {
     const meta: Variant = JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8"));
     return !meta.staged && meta.entry === file;
+  }
+  catch { return false; }
+}
+
+export function stagedVariantEntry(root: string, file: string) {
+  const folder = variantDir(file);
+  if (!folder) return false;
+  try {
+    const meta: Variant = JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8"));
+    return meta.staged === true && meta.entry === file;
+  }
+  catch { return false; }
+}
+
+export function isStagedVariant(root: string, folder: string) {
+  if (!variantDir(folder)) return false;
+  const metaFile = join(folder, "_variant.json");
+  if (!insideProject(root, metaFile)) return false;
+  try {
+    const meta: Variant = JSON.parse(readFileSync(join(root, metaFile), "utf8"));
+    return meta.staged === true;
+  }
+  catch { return false; }
+}
+
+/** Collects every unique variant folder referenced by frame covers, originalPage links, or stacks. */
+export function variantFoldersInFrames(frames: FlowFrame[]) {
+  const folders = new Set<string>();
+  for (const f of frames) {
+    for (const p of [f.page, f.originalPage, ...(f.stack ?? []).map((item) => item.page)]) {
+      if (!p) continue;
+      const folder = variantDir(baseFile(p));
+      if (folder) folders.add(folder);
+    }
+  }
+  return [...folders];
+}
+
+/** Clears `staged` when an explicit board/stack placement publishes a staged variant entry. */
+export function unstageVariant(root: string, page: string) {
+  const file = baseFile(page);
+  const folder = variantDir(file);
+  if (!folder) return false;
+  const metaFile = join(folder, "_variant.json");
+  if (!insideProject(root, metaFile)) return false;
+  try {
+    const meta: Variant = JSON.parse(readFileSync(join(root, metaFile), "utf8"));
+    if (meta.staged !== true || meta.entry !== file) return false;
+    delete meta.staged;
+    writeFileSync(join(root, metaFile), JSON.stringify(meta, null, 2));
+    return true;
   }
   catch { return false; }
 }
@@ -239,9 +291,91 @@ export function createReviewVariants(root: string, layout: FlowFrame[], sources:
 
 /** Removes a take's copied sources once no flow frame shows it any more. */
 export function discardVariant(root: string, folder: string, frames: FlowFrame[]) {
-  if (!variantDir(folder) || frames.some((f) => baseFile(f.page).startsWith(folder)) || !insideProject(root, folder)) return false;
+  const referenced = frames.some((f) =>
+    baseFile(f.page).startsWith(folder)
+    || (!!f.originalPage && baseFile(f.originalPage).startsWith(folder))
+    || (f.stack?.some((item) => baseFile(item.page).startsWith(folder)) ?? false)
+  );
+  if (!variantDir(folder) || referenced || !insideProject(root, folder)) return false;
   rmSync(join(root, folder), { recursive: true, force: true });
   return true;
+}
+
+/** Deletes any non-staged variant folders from `candidateFolders` that are no longer referenced by any board. */
+export function pruneUnreferencedVariants(root: string, candidateFolders: Iterable<string>, remainingFrames: FlowFrame[]) {
+  const removed: string[] = [];
+  for (const folder of new Set(candidateFolders)) {
+    if (isStagedVariant(root, folder)) continue;
+    if (discardVariant(root, folder, remainingFrames)) removed.push(folder);
+  }
+  return removed;
+}
+
+const stripVariantPrefixes = (path: string) =>
+  path.replace(/^(?:design\/prototype\/variants\/[a-f0-9-]{36}\/)+/, "");
+
+function readVariantMeta(root: string, folder: string | undefined): Variant | null {
+  if (!folder) return null;
+  const metaFile = join(folder, "_variant.json");
+  if (!insideProject(root, metaFile)) return null;
+  try { return JSON.parse(readFileSync(join(root, metaFile), "utf8")) as Variant; }
+  catch { return null; }
+}
+
+/** Copies modified and newly created files from a variant back onto their canonical design/ targets. */
+export function promoteVariant(root: string, variantPage: string): string[] {
+  const file = baseFile(variantPage);
+  const folder = variantDir(file);
+  if (!folder || !insideProject(root, folder)) throw new Error("Only generated variants can replace the original.");
+  const meta = readVariantMeta(root, folder);
+  if (!meta || meta.entry !== file) throw new Error("Could not read variant metadata.");
+
+  const canonicalTarget = (curFile: string) => {
+    let cur = curFile;
+    const seen = new Set<string>();
+    while (variantDir(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      const copy = readVariantMeta(root, variantDir(cur))?.files?.[cur];
+      if (!copy) return stripVariantPrefixes(cur);
+      cur = copy.from;
+    }
+    return stripVariantPrefixes(cur);
+  };
+
+  const modifiedInChain = (curFile: string, bytes: Buffer, target: string, seen = new Set<string>()): boolean => {
+    if (seen.has(curFile)) return false;
+    seen.add(curFile);
+    const copy = readVariantMeta(root, variantDir(curFile))?.files?.[curFile];
+    if (!copy) return true;
+    if (stamp(bytes) !== copy.revision) return true;
+    if (!variantDir(copy.from)) return false;
+    if (insideProject(root, copy.from) && existsSync(join(root, copy.from))) {
+      return modifiedInChain(copy.from, readFileSync(join(root, copy.from)), target, seen);
+    }
+    if (!insideProject(root, target) || !existsSync(join(root, target))) return true;
+    return stamp(bytes) !== stamp(readFileSync(join(root, target)));
+  };
+
+  const safeTarget = (target: string) => {
+    if (!target.startsWith("design/") || target.split("/").includes("..") || variantDir(target)) return false;
+    let cur = target;
+    while (cur && cur !== "." && !existsSync(join(root, cur))) cur = dirname(cur);
+    return cur !== "" && cur !== "." && insideProject(root, cur);
+  };
+
+  const updated: string[] = [];
+  for (const f of projectFiles(root, join(root, folder))) {
+    if (f === folder + "_variant.json" || f === folder + "Preview.tsx") continue;
+    const bytes = readFileSync(join(root, f));
+    const tracked = Object.hasOwn(meta.files, f);
+    const target = tracked ? canonicalTarget(f) : stripVariantPrefixes(f);
+    if (!safeTarget(target)) continue;
+    if (tracked && !modifiedInChain(f, bytes, target)) continue;
+    mkdirSync(dirname(join(root, target)), { recursive: true });
+    writeFileSync(join(root, target), bytes);
+    updated.push(target);
+  }
+  return updated;
 }
 
 export type TakesRecipe = {
@@ -279,6 +413,54 @@ export function sourceFramesCurrent(frames: FlowFrame[], recipe: TakesRecipe) {
     (!recipe.reference || f.stack?.some(item => item.page === recipe.reference)) && f.w === source.w && f.h === source.h));
 }
 
+function variantUnchanged(root: string, folder: string, meta: Variant) {
+  const recorded = Object.entries(meta.files);
+  for (const [file, copy] of recorded) {
+    if (!file.startsWith(folder) || !insideProject(root, file)) return false;
+    try {
+      if (stamp(readFileSync(join(root, file))) !== copy.revision) return false;
+    } catch { return false; }
+  }
+  const current = projectFiles(root, join(root, folder)).filter((f) => f !== folder + "_variant.json");
+  if (current.some((f) => !Object.hasOwn(meta.files, f))) return false;
+  return true;
+}
+
+export function takesStillStaged(root: string, { recipe, deck, owner }: TakesAttempt) {
+  const entries = deck.stack ?? [];
+  if (!entries.length || entries.length !== (recipe.duplicates?.length ?? 5)) return false;
+  return entries.every((entry) => {
+    try { return ownedTake(root, entry.page, owner)?.meta.staged === true; }
+    catch { return false; }
+  });
+}
+
+export function hasStagedEdits(root: string, takes: TakesAttempt) {
+  if (!takesStillStaged(root, takes)) return false;
+  return (takes.deck.stack ?? []).some((entry) => {
+    try {
+      const take = ownedTake(root, entry.page, takes.owner);
+      return !!take?.meta.staged && !variantUnchanged(root, take.folder, take.meta);
+    } catch { return false; }
+  });
+}
+
+export function stagedFingerprint(root: string, takes: TakesAttempt) {
+  const parts: string[] = [];
+  for (const entry of takes.deck.stack ?? []) {
+    const folder = variantDir(entry.page);
+    if (!folder || !insideProject(root, folder)) continue;
+    const files = projectFiles(root, join(root, folder))
+      .filter((f) => f !== folder + "_variant.json")
+      .sort();
+    for (const file of files) {
+      try { parts.push(`${file}:${stamp(readFileSync(join(root, file)))}`); }
+      catch { parts.push(`${file}:missing`); }
+    }
+  }
+  return stamp(parts.join("\n"));
+}
+
 export function publishTakes(root: string, { recipe, deck, owner }: TakesAttempt) {
   const flow = readFlow(root, recipe.flowId);
   if (!takesInputsCurrent(root, recipe) || flow.errors.length || !sourceFramesCurrent(flow.frames, recipe))
@@ -291,8 +473,7 @@ export function publishTakes(root: string, { recipe, deck, owner }: TakesAttempt
   });
   if (takes.length !== (recipe.duplicates?.length ?? 5)) throw new Error("The staged takes are incomplete.");
   // An unchanged member should never hide the completed work in a batch.
-  const unchanged = takes.map(({ folder, meta }) => Object.entries(meta.files).every(([file, copy]) =>
-    file.startsWith(folder) && insideProject(root, file) && stamp(readFileSync(join(root, file))) === copy.revision));
+  const unchanged = takes.map(({ folder, meta }) => variantUnchanged(root, folder, meta));
   if (unchanged.every(Boolean)) throw new Error("No edits found in the generated copies.");
   const designs = entries.map((entry, i) => unchanged[i] ? { ...entry, rationale: "Warning: No edits detected in this copy." } : entry);
   const sources = recipe.duplicates ?? [recipe.source];

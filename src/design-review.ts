@@ -14,7 +14,7 @@ import { reviewNodes, type ReviewPick } from "./review-dom";
 import { screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
-import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
+import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
 import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
@@ -366,7 +366,7 @@ export class DesignReview {
     const { w, h } = body ?? {};
     const allowed = new Set(listPages(this.root));
     if (!Array.isArray(pages) || !pages.length || pages.length > 8 ||
-      !pages.every(page => short(page, 2000) && (allowed.has(baseFile(page)) || this.chat.isStagedEntry(baseFile(page)))) ||
+      !pages.every(page => short(page, 2000) && (allowed.has(baseFile(page)) || this.chat.isStagedEntry(baseFile(page)) || stagedVariantEntry(this.root, baseFile(page)))) ||
       ![w, h].every(n => Number.isInteger(n) && n >= 200 && n <= 4000)) throw bad("Invalid preview or viewport.");
     const frames: ReviewEvidence[] = [];
     for (const page of pages) {
@@ -925,6 +925,33 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
     return { frames: next.frames };
+  }
+
+  /** Promote a chosen variant onto the original design files, collapse the stack, and delete unreferenced copies. */
+  replace(flowId: string, body: any) {
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(flowId)) throw bad("Unknown flow.");
+    const flow = readFlow(this.root, flowId);
+    const frame = flow.frames.find((f) => f.id === body?.frameId);
+    if (!frame) throw stale("That stack is no longer on the canvas.");
+    if (!frame.originalPage) throw bad("This stack has no original page to replace.");
+    const page = typeof body?.page === "string" ? body.page : "";
+    const inFrame = frame.page === page || (frame.stack?.some((item) => item.page === page) ?? false);
+    if (!page || !inFrame) throw stale("That variant is no longer in this stack.");
+    if (page === frame.originalPage || !variantDir(baseFile(page))) throw bad("Choose a generated variant to replace the original.");
+    if (this.chat.busy) throw stale("Wait for the agent to finish before replacing the original.");
+
+    const updatedFiles = promoteVariant(this.root, page);
+    const keep = frame.stack?.filter((item) => !variantDir(baseFile(item.page)) || item.page === frame.originalPage) ?? [];
+    const replacement: FlowFrame = {
+      ...frame,
+      originalPage: undefined,
+      page: frame.originalPage,
+      stack: keep.length > 1 ? keep : undefined,
+    };
+    const frames = flow.frames.map((f) => (f === frame ? replacement : f));
+    const next = updateFlow(this.root, flowId, { frames, placementVersion: placementVersion(flow.frames) });
+    this.matches.clear();
+    return { frames: next.frames, updatedFiles };
   }
 
   private mapVariantPick(frame: ReviewEvidence, pick: ReviewPick): ReviewPick {

@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listFlows, readFlow, newFlow, createFlow, updateFlow, deleteFlow, addFrame, removeFrame, pageFlowNote, flowText } from "../src/flows";
+import { listFlows, readFlow, newFlow, createFlow, updateFlow, deleteFlow, addFrame, stackFrame, removeFrame, pageFlowNote, flowText } from "../src/flows";
+import { createReviewVariants, stagedVariantEntry, visibleVariantEntry } from "../src/review-variants";
 import { configure } from "../src/project";
 import { projectId } from "../src/store";
 
@@ -134,6 +135,15 @@ test("CLI and daemon expose flows", async () => {
   expect(run("flows", "show", "nova-venda")).toContain('lista "Vendas": design/pages/vendas/lista.tsx at 0,0 size 402×874');
   expect(run("flows", "add", "nova-venda", "design/pages/vendas/lista.tsx", "--title", "Outra")).toContain("added frame outra");
   expect(run("flows", "rm", "nova-venda", "outra")).toContain("removed outra");
+  expect(run("flows", "stack", "nova-venda", "lista", "design/pages/vendas/nova-venda.tsx", "--title", "Alternativa", "--rationale", "Foco na lista")).toContain("stacked design/pages/vendas/nova-venda.tsx onto frame lista");
+  expect(run("flows", "add", "nova-venda", "design/pages/vendas/nova-venda.tsx#v2", "--stack", "lista", "--title", "V2")).toContain("stacked design/pages/vendas/nova-venda.tsx#v2 onto frame lista");
+  const stackedFlow = readFlow(root, "nova-venda");
+  expect(stackedFlow.frames[0].originalPage).toBe("design/pages/vendas/lista.tsx");
+  expect(stackedFlow.frames[0].stack).toEqual([
+    { page: "design/pages/vendas/lista.tsx", title: "Vendas" },
+    { page: "design/pages/vendas/nova-venda.tsx", title: "Alternativa", rationale: "Foco na lista" },
+    { page: "design/pages/vendas/nova-venda.tsx#v2", title: "V2" },
+  ]);
   expect(run("sync")).not.toContain("wireframe"); // the sync command is gone
 
   const home = join(root, ".home");
@@ -154,4 +164,28 @@ test("CLI and daemon expose flows", async () => {
     expect((await fetch(url("app/main.js").replace(/\?.*/, ""))).status).toBe(200);
     expect((await fetch(url("app/main.css").replace(/\?.*/, ""))).status).toBe(200);
   } finally { daemon.kill(); await daemon.exited; }
+});
+
+test("stackFrame stacks variations, reports unknown frames, and unstages staged variants", () => {
+  const { root } = project();
+  const initial = readFlow(root, "nova-venda").frames;
+  const { added } = createReviewVariants(root, initial, [initial[0]], ["Improved"], "owner-1");
+  const stagedPage = added[0].page;
+  expect(stagedVariantEntry(root, stagedPage)).toBe(true);
+  expect(visibleVariantEntry(root, stagedPage)).toBe(false);
+
+  expect(() => stackFrame(root, "nova-venda", "missing", stagedPage)).toThrow('Available frames: lista, cliente');
+  const updated = stackFrame(root, "nova-venda", "lista", stagedPage, "Vendas v2", "Cards as filters");
+  expect(updated.originalPage).toBe("design/pages/vendas/lista.tsx");
+  expect(updated.stack).toEqual([
+    { page: "design/pages/vendas/lista.tsx", title: "Vendas" },
+    { page: stagedPage, title: "Vendas v2", rationale: "Cards as filters" },
+  ]);
+  expect(stagedVariantEntry(root, stagedPage)).toBe(false);
+  expect(visibleVariantEntry(root, stagedPage)).toBe(true);
+
+  // Calling stackFrame again with the same page updates metadata without duplicating.
+  const revised = stackFrame(root, "nova-venda", "lista", stagedPage, "Vendas v2 final");
+  expect(revised.stack).toHaveLength(2);
+  expect(revised.stack![1].title).toBe("Vendas v2 final");
 });

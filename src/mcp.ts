@@ -6,12 +6,13 @@ import { readFileSync } from "node:fs";
 
 const CLI = join(import.meta.dir, "cli.ts");
 
-const INSTRUCTIONS = `cdesign is a local viewer for React (TSX) and HTML prototypes and mockups, with element-level comments from the user.
+const INSTRUCTIONS = `cdesign is a local viewer for React (TSX) and HTML UI prototypes inside \`design/\`, with element-level comments from the user.
 Use it whenever the user mentions cdesign, asks to design, prototype or mock up UI, or asks you to apply design comments.
+Prototyping only: work ONLY inside \`design/\` — never edit the real app outside \`design/\`, and do NOT run app tests, linters, typechecks, builds, or dev servers (cdesign compiles and live-reloads \`design/\` directly). Focus on designing.
 Start with \`open\`: it scaffolds design/ if missing and returns compact directions and the current target. Use \`context\` to find relevant guidance and component contracts; do not load all documents. Use \`run\` with "skills get cdesign" for the usage guide, "skills get cdesign-system" to build/maintain a system, or "skills get cdesign-review" for a review. For HTML/React conversion, read "skills get cdesign-convert". New projects default to React with Tailwind CSS; existing projects keep their mode.
 When the user is vague about location ("this page", "change this", "here", "this button"), call \`page\` before asking anything: it returns the page open in the viewer and the element the user selected with the pointer tool. \`open\` reuses the shared viewer process (one for all projects, chosen by the folder you run in), so never ask the user for a localhost link.
 Never read design/tokens.json directly (it is huge); query it with \`run\` ("tokens search <words>").
-Flows: the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. Call \`flows\` to list or show them, or to add a page to a flow (it is placed after the other frames). A dialog or sheet state is its own frame: its page field is page.tsx#state, and the page must open that state from its URL hash (verify with screenshot of page.tsx#state). Read "skills get cdesign" > Flows for the file format.`;
+Flows (boards and stacks): the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. After creating a new page, always put it on the right board with \`flows\` (\`action: "add"\` to add a new frame, or \`action: "stack"\` with \`frame\` to add a variation into an existing frame's stack). In the viewer's stack view, the user can Iterate, Add to board (keep as a separate variant frame), Replace original (overwrite canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off a board — removing a variant from all boards deletes its folder automatically. A dialog or sheet state is its own frame: its page field is page.tsx#state, and the page must open that state from its URL hash (verify with screenshot of page.tsx#state). Read "skills get cdesign" > Flows for the file format.`;
 
 /** Every tool is a thin wrapper over the CLI, run in the project the agent was started in. */
 async function cli(args: string[]) {
@@ -101,14 +102,16 @@ const tools = [
   },
   {
     name: "flows",
-    description: "Canvas tabs (design/flows/*.json): list them, show one's frames (page, position, size), check them for errors, create an empty one, or add/remove a page as a frame.",
+    description: "Canvas tabs (design/flows/*.json): list them, show one's frames (page, position, size), check them for errors, create an empty one, add a page as a frame, stack a variation onto an existing frame, or remove a frame.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "show", "check", "new", "add", "rm"], default: "list" },
+        action: { type: "string", enum: ["list", "show", "check", "new", "add", "stack", "rm"], default: "list" },
         id: { type: "string", description: "Flow id (file name without .json), e.g. nova-venda." },
-        page: { type: "string", description: "add: project-relative page, optionally with #state; rm: frame id or page." },
-        title: { type: "string", description: "Title for new, or the frame label for add." },
+        frame: { type: "string", description: "stack (or add with stack): target frame id or page to stack onto." },
+        page: { type: "string", description: "add/stack: project-relative page, optionally with #state; rm: frame id or page." },
+        title: { type: "string", description: "Title for new, or the frame/variation label for add/stack." },
+        rationale: { type: "string", description: "Optional short rationale shown in the Stack Viewer for stack." },
       },
     },
   },
@@ -124,7 +127,7 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; title?: string; };
+  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
   let text: string;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
@@ -184,7 +187,22 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       }
     }
     case "review": text = await cli(["review"]); break;
-    case "flows": text = await cli(["flows", a.action ?? "list", ...(a.id ? [a.id] : []), ...(a.page ? [a.page] : []), ...(a.title ? ["--title", a.title] : [])]); break;
+    case "flows": {
+      const action = a.action ?? "list";
+      const args = ["flows", action];
+      if (a.id) args.push(a.id);
+      if (action === "stack") {
+        if (a.frame) args.push(a.frame);
+        if (a.page) args.push(a.page);
+      } else {
+        if (a.page) args.push(a.page);
+        if (a.frame) args.push("--stack", a.frame);
+      }
+      if (a.title) args.push("--title", a.title);
+      if (a.rationale) args.push("--rationale", a.rationale);
+      text = await cli(args);
+      break;
+    }
     case "resolve": text = await cli(["resolve", ...(a.ids ?? [])]); break;
     case "run": text = await cli(split(a.args ?? "")); break;
     default: throw new Error(`unknown tool: ${req.params.name}`);

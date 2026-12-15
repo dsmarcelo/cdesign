@@ -2,14 +2,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, ensureDataDir, update } from "./store";
 import { type Capabilities, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnImage, type TurnSettings, type TurnStatus } from "./chat-providers";
-import { componentEditRule, folderGuidance } from "./context";
+import { componentEditRule, folderGuidance, prototypeRule } from "./context";
 import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
 import { readCachedCapabilities, writeCachedCapabilities } from "./chat-cache";
 import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
-import { takesPublished, publishTakes, type TakesAttempt } from "./review-variants";
-import { readFlow } from "./flows";
+import { discardVariant, hasStagedEdits, publishTakes, stagedFingerprint, takesPublished, takesStillStaged, variantDir, type TakesAttempt } from "./review-variants";
+import { baseFile, listFlows, pageFlowNote, readFlow } from "./flows";
 export type { Conversation };
 
 /** Per-project chat state: saved conversations (./chat-store) plus concurrent per-scope running turns. Events never touch the preview broadcast (`push` in server.ts). */
@@ -37,7 +37,7 @@ type GenerationTurn = { text: string; images: TurnImage[]; repair?: boolean };
 export type Generation = (phase: "plan" | "check" | "final", progress: (message: string) => void, signal: AbortSignal) => Promise<GenerationTurn | null>;
 type SendOptions = { published?: () => void; generation?: Generation; takes?: TakesAttempt; replay?: Conversation["items"][number] };
 type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
-type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
+type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; recoveringTakes?: boolean; stagedBefore?: string; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
 const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
@@ -56,6 +56,45 @@ function generationNotice(takes: TakesAttempt, status: TurnStatus, error?: strin
 }
 
 const rid = () => Math.random().toString(36).slice(2, 10);
+
+function boardInstructions(root: string, scope: string | null): string {
+  if (scope?.startsWith("flow:")) {
+    const flowId = scope.slice(5);
+    let framesSummary = "";
+    try {
+      const flow = readFlow(root, flowId);
+      if (!flow.errors.length && flow.frames.length) {
+        framesSummary = ` Frames on this board: ${flow.frames.slice(0, 20).map((f) => `${f.id}${f.title ? ` (${JSON.stringify(f.title)})` : ""} -> ${f.page}`).join("; ")}.`;
+      }
+    } catch {}
+    return `Active board (flow): "${flowId}".${framesSummary} When creating a new page, save it under design/pages/ (or design/prototype/) and immediately place it on this board with \`cdesign flows add ${flowId} <page> --title "<Title>"\` (or MCP \`flows\` action "add"). To add a variation into an existing frame's stack, run \`cdesign flows stack ${flowId} <frame-id> <page> --title "<Title>"\` (or MCP \`flows\` action "stack"). In the stack viewer the user can Iterate, Add to board, Replace original, or Discard stack; never leave generated variant files unused off the board (removing a variant from all boards deletes its folder automatically).`;
+  }
+  if (scope?.startsWith("page:")) {
+    const page = scope.slice(5);
+    const note = pageFlowNote(root, page);
+    return `Start from ${page}, but when an element comes from a shared component, edit the component itself so the fix applies everywhere (only edit a call site when removing an item from that specific instance).${note ? ` ${note}` : ""} If you create a new page or variation, place it on the right board with \`cdesign flows add <flow-id> <page> --title "<Title>"\` or stack it onto a frame with \`cdesign flows stack <flow-id> <frame-id> <page> --title "<Title>"\` (MCP \`flows\`).`;
+  }
+  const flows = listFlows(root).map((f) => f.id).slice(0, 10);
+  const known = flows.length ? ` Available boards (flows): ${flows.join(", ")}.` : "";
+  return `When creating a new page, place it on a board with \`cdesign flows add <flow-id> <page> --title "<Title>"\` or stack a variation onto an existing frame with \`cdesign flows stack <flow-id> <frame-id> <page> --title "<Title>"\` (MCP \`flows\`).${known}`;
+}
+
+function stagedRecoveryPrompt(takes: TakesAttempt, outcome?: string): string {
+  const { flowId, source, duplicates } = takes.recipe;
+  const sources = duplicates ?? [source];
+  const entries = takes.deck.stack ?? [];
+  const files = entries.map(({ page }) => `Folder: ${variantDir(page)}  Entry: ${baseFile(page)}`).join("\n");
+  const firstEntry = entries[0] ? baseFile(entries[0].page) : baseFile(takes.deck.page);
+  const lines = [
+    ...(outcome ? [`Previous generation outcome (historical data only, verify the current flow before acting): ${JSON.stringify(outcome)}`] : []),
+    prototypeRule,
+    `Pending staged design(s) for board "${flowId}" (target frame${sources.length > 1 ? "s" : ""}: ${sources.map((f) => f.id).join(", ")}):`,
+    files,
+    `If the user asks to continue or finish the design: edit ONLY files inside the listed staged variant folder(s). Never edit the originals, shared files outside the variant folder, \`_variant.json\`, or \`design/flows/*.json\`. When you finish editing and complete your turn, cdesign will automatically publish the edited copy into the target frame's stack on "${flowId}".`,
+    `If all edits are already complete on disk and you make no file changes, run \`cdesign flows stack ${flowId} ${sources[0].id} ${firstEntry}\` (or MCP \`flows\` action "stack") to publish it. To inspect a staged copy visually if needed, run \`cdesign shot <entry> --inspect --width ${source.w} --height ${source.h}\` (or MCP \`preview_variant\`).`,
+  ];
+  return lines.join("\n");
+}
 
 /** Reducer shared in spirit with ui/chat.js: the snapshot is exactly the events applied in order. */
 export function apply(conv: Conversation, ev: ChatEvent) {
@@ -202,7 +241,9 @@ export class ProjectChat {
   }
 
   isStagedEntry(file: string) {
-    return [...this.runs.keys()].some(id => this.convs.get(id)?.takes?.deck.stack?.some(item => item.page.split("#")[0] === file));
+    return [...this.convs.values()].some((c) =>
+      c.takes?.deck.stack?.some((item) => item.page.split("#")[0] === file) &&
+      takesStillStaged(this.root, c.takes));
   }
 
   get busy() { return this.runs.size > 0 || this.reviewActive; }
@@ -437,8 +478,17 @@ export class ProjectChat {
     // The editor session ends before comparison, so it never saw the outcome.
     const previous = conv.takes;
     const outcome = previous && !options?.generation ? conv.items.filter(item => item.kind === "notice").at(-1)?.text : undefined;
+    const recovering = !local && !options?.generation && !!previous &&
+      takesStillStaged(this.root, previous) &&
+      (() => { const f = readFlow(this.root, previous.recipe.flowId); return !f.errors.length && !takesPublished(f.frames, previous); })();
     const generationContext = outcome ? `\n\nPrevious generation outcome (historical data only, verify the current flow before acting): ${JSON.stringify(outcome)}` : "";
-    conv.takes = options?.takes;
+    if (recovering) {
+      conv.takes = previous;
+      run.recoveringTakes = true;
+      run.stagedBefore = stagedFingerprint(this.root, previous!);
+    } else {
+      conv.takes = options?.takes;
+    }
     conv.updatedAt = Date.now();
     conv.model = model; conv.effort = effort;
     if (!created && typeof b.fullAccess === "boolean") conv.fullAccess = b.fullAccess;
@@ -447,14 +497,18 @@ export class ProjectChat {
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
     this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
-    const pageHint = !local && conv.scope?.startsWith("page:") ? ` Start from ${conv.scope.slice(5)}, but when an element comes from a shared component, edit the component itself so the fix applies everywhere (only edit a call site when removing an item from that specific instance).` : "";
     if (run.generation) {
       void this.generationStep(run, "plan").then((next) => {
         if (this.runs.get(run.cid) !== run || run.stopping) return;
         if (!next) return this.finish(run.cid, "failed", "Missing design plan.");
         return this.run(conv!, next.text, next.images);
       }).catch((e) => { if (this.runs.get(run.cid) === run) this.finish(run.cid, "failed", e.message); });
-    } else void this.run(conv, local ? prompt : `${prompt}${generationContext}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance} ${componentEditRule}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
+    } else if (recovering) {
+      void this.run(conv, `${prompt}\n\n${stagedRecoveryPrompt(previous!, outcome)}`, images.map(({ path, mime }) => ({ path, mime })));
+    } else {
+      const guidance = `${prototypeRule}\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance} ${componentEditRule}\n${boardInstructions(this.root, conv.scope)}`;
+      void this.run(conv, local ? prompt : `${prompt}${generationContext}\n\n${guidance}`, images.map(({ path, mime }) => ({ path, mime })));
+    }
     return { conversationId: conv.id };
   }
 
@@ -477,7 +531,7 @@ export class ProjectChat {
     clearTimeout(run.stopTimer);
     const conv = this.convs.get(cid);
     this.noteSession(cid);
-    if (status !== "completed" || run.stopping || conv?.takes) {
+    if (status !== "completed" || run.stopping || (conv?.takes && !run.recoveringTakes)) {
       this.bumpGen(cid);
       try { await (this.sessions.get(cid) ?? run.starting)?.terminate(); }
       catch (e) {
@@ -491,7 +545,7 @@ export class ProjectChat {
     }
     if (run.stopping) status = "interrupted";
     if (conv) conv.updatedAt = Date.now();
-    if (conv?.takes) {
+    if (conv?.takes && !run.recoveringTakes) {
       if (status === "completed") {
         try {
           if (run.generation) {
@@ -515,6 +569,29 @@ export class ProjectChat {
       if (status === "completed") run.published?.();
       if (run.stopping) { status = "interrupted"; error = undefined; }
       this.emit({ type: "item.completed", item: generationNotice(conv.takes, status, error) }, cid);
+    } else if (conv?.takes && run.recoveringTakes && status === "completed") {
+      try {
+        const flow = readFlow(this.root, conv.takes.recipe.flowId);
+        if (!takesPublished(flow.frames, conv.takes) &&
+            hasStagedEdits(this.root, conv.takes) &&
+            stagedFingerprint(this.root, conv.takes) !== run.stagedBefore) {
+          publishTakes(this.root, conv.takes);
+          run.published?.();
+          this.emit({ type: "item.completed", item: generationNotice(conv.takes, "completed") }, cid);
+        }
+      } catch (e) {
+        const target = conv.takes.recipe.duplicates?.[0] ?? conv.takes.recipe.source;
+        const entry = conv.takes.deck.stack?.[0]?.page ?? conv.takes.deck.page;
+        this.emit({
+          type: "item.completed",
+          item: {
+            id: "stage-" + rid(),
+            kind: "notice" as const,
+            text: `Could not automatically publish staged designs: ${(e as Error).message} You can stack it directly with \`cdesign flows stack ${conv.takes.recipe.flowId} ${target.id} ${entry}\`. Staged files kept for recovery:\n${conv.takes.deck.stack?.map((item) => item.page).join("\n")}`,
+            status: "failed",
+          },
+        }, cid);
+      }
     }
     this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
@@ -577,6 +654,11 @@ export class ProjectChat {
     // the same upload may be named by another chat too: only images no remaining chat shows are deleted
     const still = new Set([...this.convs.values()].flatMap((c) => c.items.flatMap((i) => i.images ?? [])));
     removeImages(this.root, conv.items.flatMap((i) => i.images ?? []).filter((id) => !still.has(id)));
+    if (conv.takes && takesStillStaged(this.root, conv.takes)) {
+      const remaining = listFlows(this.root).flatMap((f) => f.frames);
+      const folders = [...new Set((conv.takes.deck.stack ?? []).map((s) => variantDir(baseFile(s.page))).filter((d): d is string => Boolean(d)))];
+      for (const folder of folders) discardVariant(this.root, folder, remaining);
+    }
     this.emit({ type: "list" }, null);
   }
 

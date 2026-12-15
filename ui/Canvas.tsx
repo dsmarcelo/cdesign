@@ -1226,6 +1226,20 @@ export function Canvas({
                   const created = addFrame(item.page, item.title, { w: sf.w, h: sf.h });
                   onToast?.(`Added "${frameTitle(created)}" to the board.`);
                 }}
+                onReplaceOriginal={flowId && sf.originalPage ? async (item) => {
+                  const { frames: next } = await reviewAPI(`/${flowId}/replace`, { frameId: sf.id, page: item.page });
+                  setFrames(next);
+                  setOpenStackId(null);
+                  requestAnimationFrame(() => reloadFrame(sf.id));
+                  onToast?.(`Replaced original with "${item.title || frameTitle(sf)}".`);
+                } : undefined}
+                onDiscardStack={flowId && isTake(sf) ? async () => {
+                  const { frames: next } = await reviewAPI(`/${flowId}/discard`, { frameId: sf.id });
+                  setFrames(next);
+                  setOpenStackId(null);
+                  onPicks(picks.filter((p) => p.frameId !== sf.id));
+                  onToast?.(`Discarded alternatives for ${frameTitle(sf)}.`);
+                } : undefined}
                 onUnstack={sf.stack && sf.stack.length > 1 ? () => {
                   unstackFrame(sf.id);
                   setOpenStackId(null);

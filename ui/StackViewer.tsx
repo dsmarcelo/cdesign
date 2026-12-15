@@ -9,6 +9,8 @@ export function StackViewer({
   onClose,
   onAddToBoard,
   onIterate,
+  onReplaceOriginal,
+  onDiscardStack,
   onUnstack,
   onFrameLoad,
 }: {
@@ -16,6 +18,8 @@ export function StackViewer({
   onClose: () => void;
   onAddToBoard: (item: StackItem) => void;
   onIterate: (page: string, reference: string, intent: string) => Promise<void>;
+  onReplaceOriginal?: (item: StackItem) => Promise<void> | void;
+  onDiscardStack?: () => Promise<void> | void;
   onUnstack?: () => void;
   onFrameLoad?: (iframe: HTMLIFrameElement) => void;
 }) {
@@ -48,6 +52,7 @@ export function StackViewer({
   const stackTitle = frame.title || frame.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
   const activeLabel = itemTitle(active, safeIdx);
   const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
+  const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && active.page.startsWith("design/prototype/variants/");
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -120,6 +125,24 @@ export function StackViewer({
         </div>
 
         <div className="sv-bar-right">
+          {onDiscardStack && (
+            <button
+              type="button"
+              className="sv-unstack sv-discard"
+              disabled={busy}
+              title="Discard generated alternatives and delete their files, keeping only the original"
+              onClick={async () => {
+                if (busy) return;
+                setBusy(true);
+                setError("");
+                try { await onDiscardStack(); }
+                catch (e) { setError((e as Error).message); }
+                finally { setBusy(false); }
+              }}
+            >
+              Discard stack
+            </button>
+          )}
           {onUnstack && (
             <button type="button" className="sv-unstack" title="Split this stack back into individual frames on the board" onClick={onUnstack}>
               Unstack
@@ -236,6 +259,7 @@ export function StackViewer({
           <button type="submit" disabled={busy} className="sv-add-btn">{busy ? "Starting…" : "Create copy"}</button>
           {error && <span role="alert">{error}</span>}
         </form>}
+        {!editing && error && <div className="sv-error" role="alert">{error}</div>}
         <div className="sv-dock-row">
           <div className="sv-thumbs" role="tablist" aria-label="Designs in stack">
             {items.map((item, i) => {
@@ -282,12 +306,25 @@ export function StackViewer({
             </button>
           )}
           <button type="button" className="sv-orig-btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>Iterate</button>
-          {canCompareOriginal && <button type="button" className="sv-orig-btn" title="Draft a request to update the original in Chat" onClick={() => {
-            const text = `Promote the design from ${active.page} to ${frame.originalPage}. Apply the improvements to the original prototype and its canonical components inside design/. Preserve functionality, keep the variant intact, and compare both renders at ${frame.w}×${frame.h} and responsive sizes.`;
-            onClose();
-            dispatchEvent(new CustomEvent("cd-chat-prefill", { detail: { text, append: true } }));
-          }}>Promote in chat</button>}
-          <button type="button" className="sv-add-btn" onClick={() => onAddToBoard(active)}>
+          {canReplaceOriginal && (
+            <button
+              type="button"
+              className="sv-orig-btn"
+              disabled={busy}
+              title="Overwrite the original design files with this variant and delete the rest of the stack"
+              onClick={async () => {
+                if (busy) return;
+                setBusy(true);
+                setError("");
+                try { await onReplaceOriginal!(active); }
+                catch (e) { setError((e as Error).message); }
+                finally { setBusy(false); }
+              }}
+            >
+              Replace original
+            </button>
+          )}
+          <button type="button" className="sv-add-btn" disabled={busy} onClick={() => onAddToBoard(active)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <path d="M8 3.5v9M3.5 8h9" />
             </svg>

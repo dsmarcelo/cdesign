@@ -15,6 +15,7 @@ import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./c
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
 import { activeReviewCapture, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
+import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
 import { Updater, runtimeFingerprint } from "./updater";
@@ -499,6 +500,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "rank") return json({ actions: await review.rankActions(id, body) });
           if (action === "action") return json(await review.action(origin, id, body));
           if (action === "discard") return json(review.discard(id, body));
+          if (action === "replace") return json(review.replace(id, body));
           if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
           if (action === "decide") return json(review.decide(id, body));
           if (action === "preview") return json(await review.previewFinding(origin, id, body));
@@ -824,7 +826,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
     if (isPreview) {
-      if (capture?.stagedEntry !== rel && !listPages(root).includes(rel)) return new Response("not a preview entry for this mode", { status: 404 });
+      if (capture?.stagedEntry !== rel && !(url.searchParams.has("raw") && stagedVariantEntry(root, rel)) && !listPages(root).includes(rel))
+        return new Response("not a preview entry for this mode", { status: 404 });
       let html: string;
       try {
         if (capture && rel.endsWith(".tsx")) {

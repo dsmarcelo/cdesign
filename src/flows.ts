@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { legalPlacement, placementVersion } from "./board-layout";
 import { insideProject } from "./modes";
+import { pruneUnreferencedVariants, unstageVariant, variantFoldersInFrames } from "./review-variants";
 
 /**
  * Flows: one JSON file per canvas tab in design/flows/<id>.json. A flow is a set of frames, each a page placed on
@@ -131,7 +132,9 @@ export function createFlow(root: string, title: string): Flow {
 export function deleteFlow(root: string, id: string) {
   const path = flowPath(root, id);
   if (!existsSync(path)) throw new Error(`${FLOWS_DIR}/${id}.json does not exist`);
+  const beforeFolders = variantFoldersInFrames(readFlow(root, id).frames);
   rmSync(path);
+  if (beforeFolders.length) pruneUnreferencedVariants(root, beforeFolders, listFlows(root).flatMap((f) => f.frames));
 }
 
 /** Replaces a flow's title and/or frames (the viewer sends the whole frame list after a drag, resize, add or remove). */
@@ -162,7 +165,13 @@ export function updateFlow(root: string, id: string, patch: { title?: unknown; f
     }
   }
   if (!legalPlacement(cur.frames, frames)) throw new Error("Frames cannot overlap");
+  const beforeFolders = variantFoldersInFrames(cur.frames);
   writeFlow(root, { id, title, description: cur.description, frames });
+  if (beforeFolders.length) {
+    const afterSet = new Set(variantFoldersInFrames(frames));
+    const dropped = beforeFolders.filter((folder) => !afterSet.has(folder));
+    if (dropped.length) pruneUnreferencedVariants(root, dropped, listFlows(root).flatMap((f) => f.frames));
+  }
   return readFlow(root, id);
 }
 
@@ -172,7 +181,32 @@ export function addFrame(root: string, id: string, page: string, title?: string)
   const last = cur.frames.at(-1);
   const w = last?.w ?? DEFAULT_SIZE[0], h = last?.h ?? DEFAULT_SIZE[1];
   const f = updateFlow(root, id, { frames: [...cur.frames, { page, title, ...nextSlot(cur.frames, w), w, h }] });
+  unstageVariant(root, page);
   return f.frames.at(-1)!;
+}
+
+/** Adds a page into an existing frame's stack on a flow canvas (promoting single frames into a stack). */
+export function stackFrame(root: string, id: string, frameRef: string, page: string, title?: string, rationale?: string): FlowFrame {
+  const cur = readFlow(root, id);
+  const index = cur.frames.findIndex((f) => f.id === frameRef || f.page === frameRef || baseFile(f.page) === frameRef);
+  if (index < 0) {
+    const known = cur.frames.map((f) => f.id).join(", ");
+    throw new Error(`No frame "${frameRef}" in flow "${id}".${known ? ` Available frames: ${known}` : ""}`);
+  }
+  const target = cur.frames[index];
+  const originalPage = target.originalPage ?? target.page;
+  const stack: StackItem[] = target.stack?.length
+    ? target.stack.map((item) => ({ ...item }))
+    : [{ page: target.page, ...(target.title ? { title: target.title } : {}) }];
+  if (!stack.some((item) => item.page === originalPage)) stack.unshift({ page: originalPage, title: "Original" });
+  const existing = stack.findIndex((item) => item.page === page);
+  const nextItem: StackItem = { page, ...(title ? { title } : {}), ...(rationale ? { rationale: rationale.slice(0, 600) } : {}) };
+  if (existing >= 0) stack[existing] = { ...stack[existing], ...nextItem };
+  else stack.push(nextItem);
+  const frames = cur.frames.map((f, i) => (i === index ? { ...f, originalPage, stack } : f));
+  const updated = updateFlow(root, id, { frames }).frames[index]!;
+  unstageVariant(root, page);
+  return updated;
 }
 
 export function removeFrame(root: string, id: string, ref: string): boolean {

@@ -4,9 +4,11 @@ description: Prototype React TSX or HTML interfaces with cdesign components, vie
 ---
 # Working with cdesign
 
+Prototypes in `design/` are NOT the real application. Edit ONLY files inside `design/`, and do NOT run project test suites, linters, typecheckers, builds, or dev servers (no `tsc`, `eslint`, `jest`, `vitest`, `bun test`, `npm test`, `vite`, `next`, or `expo`) — cdesign compiles and live-reloads `design/` directly. Focus strictly on designing.
+
 Use `cdesign shot <page>#state --inspect --width 390 --height 844 --json` for a fixed-size screenshot, source tags and layout warnings. Compare two to eight screens at the same viewport with `cdesign shot --compare <page> <alternative> --width 390 --height 844`. Use `cdesign context component <name>` to locate contracts, previews and uses. MCP equivalents include `inspect_frame`, `compare_frames`, `validate_frame`, `preview_variant`, `inspect_component` and `design_context`.
 
-For isolated generation tasks, work only in the assigned variant folders, including their local component copies. Keep original screens, shared sources outside the copies, flow files and ownership metadata unchanged. The viewer appends completed designs to the source stack and records warnings or recovery paths in chat. Check the generation notice before reporting publication. Treat each direction as a distinct product hypothesis. Compare the renders against the brief, then verify primary tasks and responsive layouts. Apply canonical component edits only during an authorized implementation or promotion.
+For isolated generation tasks, work only in the assigned variant folders, including their local component copies. Keep original screens, shared sources outside the copies, flow files and ownership metadata unchanged. Do not run tests, typechecks, linters, builds, dev servers, or manual screenshot checks during generation — cdesign renders, visually compares, and automatically appends completed designs to the source frame's stack on the board as soon as your turn ends (and records warnings or recovery paths in chat). Check the generation notice before reporting publication. Treat each direction as a distinct product hypothesis. Apply canonical component edits only during an authorized implementation or promotion.
 
 
 Prototypes are structured references for later implementation in the app's framework. Preserve the project's identity and choices.
@@ -38,7 +40,8 @@ The viewer opens on a free canvas. Each tab across the top is one flow; its page
     { "id": "cliente", "title": "Selecionar cliente", "page": "design/pages/vendas/nova-venda.tsx#venda/cliente", "x": 482, "y": 0, "w": 402, "h": 874 } ] }
 ```
   Use existing, project-relative paths. `w`×`h` is the frame's device size (phone 402×874, tablet 768×1024, desktop 1280×800 or 1440×900); the size menu in the canvas toolbar resizes every frame of the tab. Omit `x`/`y` and the frame goes to the right of the others.
-- Prefer the CLI over hand edits: `cdesign flows new <id> --title "Nova venda"`, `cdesign flows add <id> <page[#state]> [--title t]` (placed after the last frame, sized like it), `cdesign flows rm <id> <frame|page>`, `cdesign flows show <id>`, `cdesign flows check`. MCP `flows` has the same actions.
+- Prefer the CLI over hand edits: `cdesign flows new <id> --title "Nova venda"`, `cdesign flows add <id> <page[#state]> [--title t]` (placed after the last frame, sized like it), `cdesign flows stack <id> <frame-id> <page[#state]> [--title t] [--rationale r]` (or `flows add <id> <page> --stack <frame-id>`, adding a variation into an existing frame's stack), `cdesign flows rm <id> <frame|page>`, `cdesign flows show <id>`, `cdesign flows check`. MCP `flows` has the same actions (`add`, `stack`, `rm`, `new`, `list`, `show`, `check`).
+- Always place a newly created page on the right board (`flows add`) or target frame stack (`flows stack`) before finishing. In the stack viewer, the user can **Iterate**, **Add to board** (keep as a second variant frame), **Replace original** (copy the variant's changes onto the original in `design/` and delete the rest), or **Discard stack** (delete all variants, keeping only the original). Never leave variant files unused off the board; removing a variant from all boards deletes its folder automatically.
 - Order frames in reading order (entry screen first, left to right). There are no arrows: the arrangement on the canvas is the flow.
 
 **Page states in the URL hash**
@@ -54,6 +57,7 @@ Run `cdesign flows check`, then review the tab in the viewer. The user can selec
 | You changed | Also update |
 |---|---|
 | Added a screen to a flow | `flows add <id> <page>`, `flows check` |
+| Added a variation to an existing frame | `flows stack <id> <frame-id> <page> [--title t]`, `flows check` |
 | Added a dialog/sheet state | make the page open it from its URL hash, `flows add <id> page.tsx#state`, `shot page.tsx#state` |
 | Renamed or moved a page | update every frame that points to it, `flows check` |
 | Removed a screen | `flows rm <id> <frame>` |

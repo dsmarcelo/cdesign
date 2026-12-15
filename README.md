@@ -69,7 +69,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `mcp` | MCP server (stdio) that teaches agents how to use cdesign |
 | `resolve <id...>` | Mark comments done |
 | `comments [--all]` | List pending comments |
-| `flows [list\|show <id>\|check\|new <id> [--title t]\|add <id> <page[#state]> [--title t]\|rm <id> <frame\|page>]` | Canvas tabs in `design/flows/<id>.json`: each is a set of page frames with a position and device size |
+| `flows [list\|show <id>\|check\|new <id> [--title t]\|add <id> <page[#state]> [--title t] [--stack <frame>]\|stack <id> <frame> <page[#state]> [--title t] [--rationale r]\|rm <id> <frame\|page>]` | Canvas tabs in `design/flows/<id>.json`: place pages as frames or stack variations onto an existing frame |
 | `init [dir]` | Scaffold the `design/` structure |
 | `tokens <sub>` | Search, show, set, remove, build and export tokens |
 | `check` | Verify tokens and components are defined and documented |
@@ -133,9 +133,9 @@ Chat shows each plan and its rationale. The agent works sequentially inside copi
 
 Chromium checks the frame size and an alternate width (390 or 1280 pixels). Checks include overflow, broken images, clipped or obscured controls, runtime errors and visible actions. These are heuristics. Test interactions manually before promoting. Completed edits remain available with a warning if comparison fails or visual issues persist after one repair. Interrupted runs, unchanged copies and unsafe publication attempts stay staged. Chat records the outcome and recovery paths across follow-ups. Retry starts from fresh copies and preserves earlier work.
 
-Open the stack to see the newest design and compare with **Original**. Discarding the generated alternatives keeps the original frame. Use **Iterate** to create a new copy, optionally combining it with another take. **Promote in chat** prepares an editable draft. Describe the changes to keep and send it to update the canonical prototype.
+Open the stack to browse all pages and hold **Original** (`O`) to compare. From the stack viewer you can **Discard stack** (deletes all generated variants and keeps only the original frame), **Add to board** (places the selected variant as its own frame so you can keep multiple variants on the canvas), **Replace original** (copies the selected variant's modified files onto the original in `design/`, collapses the stack, and deletes the unused variants), or **Iterate** (creates a new copy, optionally combining it with another take).
 
-A take or duplicate frame has a **Discard** button (or press Delete) that removes the frame and deletes its variant folder. **Make this change in other frames** shows compatible call sites for confirmation. Frames and variants remain freely positioned. If a drag or resize would cause an overlap, it stops at the last legal placement.
+A take or duplicate frame has a **Discard** button (or press Delete) that removes the frame and deletes its variant folder. Removing a variant from all boards (or deleting the board tab) automatically deletes its unreferenced variant folder so unused files are not left behind. **Make this change in other frames** shows compatible call sites for confirmation. Frames and variants remain freely positioned. If a drag or resize would cause an overlap, it stops at the last legal placement.
 
 MCP exposes `inspect_frame`, `compare_frames`, `validate_frame`, `preview_variant`, `inspect_component` and `design_context`. Inspection runs with the same local resource restrictions as review.
 

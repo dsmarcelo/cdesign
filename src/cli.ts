@@ -15,7 +15,7 @@ import { componentPreview } from "./previews";
 import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
-import { listFlows, readFlow, newFlow, flowText, addFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
+import { listFlows, readFlow, newFlow, flowText, addFrame, stackFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
 import { uninstallScript } from "./uninstall";
 import { focusDesktop, planOpen, readDesktopInfo } from "./desktop";
 import { beat, skillsDir, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
@@ -603,7 +603,8 @@ ${now}`);
   }
   case "flows": {
     const root = findRoot();
-    const [sub = "list", id, page] = rest;
+    const title = flag("--title"), stackTarget = flag("--stack"), rationale = flag("--rationale");
+    const [sub = "list", id, page, extra] = rest;
     const known = () => { if (!existsSync(join(root, FLOWS_DIR, `${id}.json`))) fail(`No flow ${FLOWS_DIR}/${id}.json`); };
     try {
       if (sub === "list") {
@@ -617,16 +618,28 @@ ${now}`);
         const errors = listFlows(root).flatMap((f) => f.errors.map((e) => `ERROR  ${f.file}: ${e}`));
         console.log(errors.length ? errors.join("\n") : "flows ok");
         process.exitCode = errors.length ? 1 : 0;
-      } else if (sub === "new" && id) console.log(`wrote ${newFlow(root, id, flag("--title"))}`);
+      } else if (sub === "new" && id) console.log(`wrote ${newFlow(root, id, title)}`);
       else if (sub === "add" && id && page) {
         known();
-        const f = addFrame(root, id, page, flag("--title"));
-        console.log(`added frame ${f.id} (${f.page}) at ${f.x},${f.y} size ${f.w}×${f.h}`);
+        if (stackTarget) {
+          const f = stackFrame(root, id, stackTarget, page, title, rationale);
+          console.log(`stacked ${page} onto frame ${f.id} in ${id} (${f.stack?.length ?? 1} designs in stack)`);
+        } else {
+          const f = addFrame(root, id, page, title);
+          console.log(`added frame ${f.id} (${f.page}) at ${f.x},${f.y} size ${f.w}×${f.h}`);
+        }
+      } else if (sub === "stack" && id && page && extra) {
+        known();
+        const f = stackFrame(root, id, page, extra, title, rationale);
+        console.log(`stacked ${extra} onto frame ${f.id} in ${id} (${f.stack?.length ?? 1} designs in stack)`);
       } else if (sub === "rm" && id && page) {
         known();
         console.log(removeFrame(root, id, page) ? `removed ${page} from ${id}` : `${page} is not a frame of ${id}`);
       } else console.log(`cdesign flows [list] | show <id> | check | new <id> [--title text]
-cdesign flows add <id> <page[#state]> [--title text]   place a page on the flow's canvas, after the other frames
+cdesign flows add <id> <page[#state]> [--title text] [--stack <frame-id>] [--rationale text]
+                                                      place a page on the flow's canvas (or stack it onto a frame)
+cdesign flows stack <id> <frame-id> <page[#state]> [--title text] [--rationale text]
+                                                      add a page as a variation in an existing frame's stack
 cdesign flows rm <id> <frame-id|page>                  take a frame off the canvas (the page file stays)
 flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdesign skills get cdesign\` > Flows`);
     } catch (e) { fail((e as Error).message); }
@@ -862,8 +875,8 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   wait [--timeout s]                    run in the background: exits with the batch when the user presses Send
   resolve <id...>                       mark comments done
   comments [--all]                      list pending comments
-  flows [list|show <id>|check|new <id> [--title t]|add <id> <page>|rm <id> <frame>]
-                                        canvas tabs in design/flows/*.json: pages placed as frames
+  flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>]
+                                        canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
   init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
   check                                 verify tokens/components are defined and documented
   tokens <sub>                          query/change design/tokens.json, export css or tailwind (run: cdesign tokens)
