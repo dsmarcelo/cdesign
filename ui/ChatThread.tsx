@@ -3,7 +3,9 @@ import {
   AttachmentPrimitive,
   ComposerPrimitive,
   MessagePrimitive,
+  ActionBarPrimitive,
   ThreadPrimitive,
+  useAuiState,
   useExternalStoreRuntime,
   useThreadViewport,
   type AppendMessage,
@@ -24,6 +26,43 @@ export const imageIdOf = (content: readonly { type: string; image?: string }[] |
   return url?.startsWith("/__cd/chat/image/") ? decodeURIComponent(url.slice("/__cd/chat/image/".length)) : undefined;
 };
 
+/** Lucide-style stroke icons, as assistant-ui's default thread uses. */
+const ICON: Record<string, string> = {
+  copy: "M8 8h12v12H8zM16 8V4H4v12h4",
+  check: "M20 6 9 17l-5-5",
+  down: "M12 5v14M19 12l-7 7-7-7",
+  chevron: "m9 18 6-6-6-6",
+};
+const Svg = ({ name, size = 16 }: { name: keyof typeof ICON; size?: number }) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={ICON[name]} />
+  </svg>
+);
+
+/** A code block's header: its language and a copy button, outside the `pre` so the block holds only the code. */
+function CodeHeader({ language, code }: { language: string | undefined; code: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <div className="cc-code-head">
+      <span>{language || "code"}</span>
+      <button
+        type="button"
+        className="cc-ghost"
+        aria-label={copied ? "Copied" : "Copy code"}
+        title="Copy code"
+        onClick={() => void navigator.clipboard?.writeText(code.replace(/\n$/, "")).then(() => setCopied(true), () => {})}
+      >
+        <Svg name={copied ? "check" : "copy"} size={14} />
+      </button>
+    </div>
+  );
+}
+
 const safeHref = (u: string | undefined) => {
   try {
     const x = new URL(u ?? "");
@@ -41,6 +80,7 @@ const mdComponents = {
   h4: ({ children }: { children?: ReactNode }) => <p className="cc-h">{children}</p>,
   h5: ({ children }: { children?: ReactNode }) => <p className="cc-h">{children}</p>,
   h6: ({ children }: { children?: ReactNode }) => <p className="cc-h">{children}</p>,
+  CodeHeader,
   /** Fenced code arrives with its closing newline; drop it so the block holds exactly the code. */
   SyntaxHighlighter: ({ code }: { code: string }) => (
     <pre className="cc-code" tabIndex={0}>
@@ -79,22 +119,46 @@ function toMessage(it: ChatItem, live: boolean): ThreadMessageLike {
   };
 }
 
+function CopyMessage() {
+  const copied = useAuiState((s) => s.message.isCopied);
+  return (
+    <ActionBarPrimitive.Root hideWhenRunning autohide="not-last" className="cc-actions">
+      <ActionBarPrimitive.Copy type="button" className="cc-ghost" aria-label={copied ? "Copied" : "Copy message"} title="Copy">
+        <Svg name={copied ? "check" : "copy"} />
+      </ActionBarPrimitive.Copy>
+    </ActionBarPrimitive.Root>
+  );
+}
+
 function Row({ message, liveId }: { message: { id: string; metadata: { custom: Record<string, unknown> } }; liveId: string | null }) {
   const { kind, status, images } = message.metadata.custom as { kind: string; status: string; images: string[] };
   const live = message.id === liveId;
   if (kind === "thinking") {
     return (
       <details className={`cc-thinking${live ? " live" : ""}`} open={live}>
-        <summary>{live ? "Thinking…" : "Thought process"}</summary>
+        <summary>
+          <Svg name="chevron" size={14} />
+          {live ? "Thinking…" : "Thought process"}
+        </summary>
         <div className="cc-thinking-body">
           <MessagePrimitive.Parts components={{ Reasoning: PlainText }} />
         </div>
       </details>
     );
   }
+  if (kind === "message") {
+    return (
+      <MessagePrimitive.Root className="cc-amsg">
+        <div className={`cc-msg message${live ? " live" : ""}`}>
+          <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        </div>
+        <CopyMessage />
+      </MessagePrimitive.Root>
+    );
+  }
   return (
-    <div className={`cc-msg ${kind}${live ? " live" : ""}`} data-status={kind === "notice" ? status : undefined}>
-      <MessagePrimitive.Parts components={{ Text: kind === "message" ? MarkdownText : PlainText }} />
+    <div className={`cc-msg ${kind}`} data-status={kind === "notice" ? status : undefined}>
+      <MessagePrimitive.Parts components={{ Text: PlainText }} />
       {kind === "user" && images.length ? (
         <div className="cc-imgs">
           {images.map((id) => (
@@ -111,8 +175,8 @@ function Row({ message, liveId }: { message: { id: string; metadata: { custom: R
 function JumpToLatest() {
   const atBottom = useThreadViewport((s) => s.isAtBottom);
   return (
-    <ThreadPrimitive.ScrollToBottom className="cc-jump" behavior="instant" hidden={atBottom} title="Scroll to the newest message">
-      ↓ Latest
+    <ThreadPrimitive.ScrollToBottom className="cc-jump" behavior="instant" hidden={atBottom} title="Scroll to bottom" aria-label="Scroll to the newest message">
+      <Svg name="down" />
     </ThreadPrimitive.ScrollToBottom>
   );
 }
