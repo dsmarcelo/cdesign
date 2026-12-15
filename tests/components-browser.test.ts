@@ -162,8 +162,10 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
     await drag(await center(`${card(BUTTON)}.querySelector('.cmp-rz.se')`), 80, 50);
     await until(async () => (await frameSize(BUTTON)) === `${w0 + 80}x${h0 + 50}`);
     expect(await ev(`localStorage.getItem('cd-cmp-size:${BUTTON}')`)).toBe(`${w0 + 80}x${h0 + 50}`);
+    // Page.reload returns before the old document goes away: wait for the new one, not the old frame.
+    await ev("window.__beforeReload = 1");
     await cmd("Page.reload");
-    await until(() => ev(`!!${frameDoc(BUTTON)}?.querySelector('button[data-cd-id]')`));
+    await until(() => ev(`!window.__beforeReload && !!${frameDoc(BUTTON)}?.querySelector('button[data-cd-id]')`));
     await Bun.sleep(400); // past the auto-fit delay: a stored size is never re-measured
     expect(await frameSize(BUTTON)).toBe(`${w0 + 80}x${h0 + 50}`);
     await click(await center(`${card(BUTTON)}.querySelector('.cmp-name button')`));

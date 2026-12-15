@@ -140,7 +140,8 @@ describe.skipIf(process.platform === "win32")("`cdesign open` end to end", () =>
     chmodSync(join(bin, "xdg-open"), 0o755);
     const env = { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", PATH: `${bin}:${process.env.PATH}`, CDESIGN_BROWSER: "" };
     const open = async (extra: string[] = [], e: Record<string, string> = {}) => {
-      const p = Bun.spawn([process.execPath, cli, "open", project, "--mode", "html", ...extra], { env: { ...env, ...e }, stdout: "pipe", stderr: "pipe" });
+      // --port 0: without it the CLI adopts any daemon already on 4747 (the user's), not this test's own.
+      const p = Bun.spawn([process.execPath, cli, "open", project, "--mode", "html", "--port", "0", ...extra], { env: { ...env, ...e }, stdout: "pipe", stderr: "pipe" });
       await p.exited;
       await Bun.sleep(150); // the opener is spawned detached
       return await new Response(p.stdout).text();

@@ -64,7 +64,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect((await (await fetch(`${base}/__cd/comments`)).json() as any[]).find((c) => c.id === made.id).status).toBe("draft");
 
     // Saving a comment in the preview with Add only stacks it: nothing is sent until Send is pressed.
-    await ev("{const t=document.querySelector('#chat textarea');t.value='Please do these';t.dispatchEvent(new Event('input'));document.querySelector('#mode').click()}");
+    await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Please do these');t.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#mode').click()}");
     // One synchronous step per attempt: a live reload of the preview between steps would otherwise drop the popover.
     const addComment = async (text: string, button = ".go") => {
       await until(() => ev("(() => {const d=document.querySelector('#fr')?.contentDocument;const heading=d?.querySelector('h1[data-cd-id]');if(!heading)return false;heading.click();const p=d.querySelector('.__cd-pop');" +
@@ -106,7 +106,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
 
     // Apply saves the comment and sends that one comment alone, leaving the composer draft untouched.
-    await ev("{const t=document.querySelector('#chat textarea');t.value='keep me';t.dispatchEvent(new Event('input'))}");
+    await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'keep me');t.dispatchEvent(new Event('input',{bubbles:true}))}");
     await addComment("Apply me now", ".apply");
     await until(() => prompts().length === 3);
     const applied = (await comments()).find((c) => c.text === "Apply me now");

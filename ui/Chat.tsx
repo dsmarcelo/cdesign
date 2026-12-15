@@ -1,12 +1,11 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
+import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
 import { lsGet, lsSet, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
 type Provider = { id: string; label: string; state: string; message?: string; canLogin?: boolean; capabilities?: Capabilities };
-type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
-/** An image in the composer: shown at once from the local file, sendable once the upload returned its id. */
-type Attachment = { key: string; url: string; name: string; id?: string; error?: string };
 type Conv = {
   id: string;
   title: string;
@@ -47,7 +46,6 @@ const ICONS: Record<string, string> = {
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 8;
 const MAX_IMAGE = 5 * 1024 * 1024;
-const imageUrl = (id: string) => "/__cd/chat/image/" + encodeURIComponent(id);
 const PROV_STATE: Record<string, string> = {
   missing: "not installed",
   login: "not logged in",
@@ -58,134 +56,12 @@ const WHY: Record<string, string> = { missing: "file no longer exists", stale: "
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-const safeHref = (u: string) => {
-  try {
-    const x = new URL(u);
-    return /^(https?:|mailto:)$/.test(x.protocol) ? x.href : null;
-  } catch {
-    return null;
-  }
-};
-
 function Icon({ name, size = 16 }: { name: keyof typeof ICONS; size?: number }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={ICONS[name]} />
     </svg>
   );
-}
-
-function renderInline(text: string) {
-  const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
-  const out: React.ReactNode[] = [];
-  let at = 0, m: RegExpExecArray | null, k = 0;
-  while ((m = re.exec(text))) {
-    if (m.index > at) out.push(text.slice(at, m.index));
-    if (m[1] !== undefined) out.push(<code key={k++}>{m[1]}</code>);
-    else if (m[2] !== undefined) out.push(<strong key={k++}>{m[2]}</strong>);
-    else {
-      const href = safeHref(m[4]);
-      if (href) out.push(<a key={k++} href={href} target="_blank" rel="noopener noreferrer nofollow">{m[3]}</a>);
-      else out.push(m[3] + " (" + m[4] + ")");
-    }
-    at = m.index + m[0].length;
-  }
-  if (at < text.length) out.push(text.slice(at));
-  return out;
-}
-
-function Markdown({ text }: { text: string }) {
-  const out: React.ReactNode[] = [];
-  const lines = text.split("\n");
-  let k = 0;
-  for (let i = 0; i < lines.length; ) {
-    const line = lines[i];
-    if (/^\s*```/.test(line)) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
-      i++;
-      out.push(
-        <pre key={k++} className="cc-code" tabIndex={0}>
-          <code>{code.join("\n")}</code>
-        </pre>
-      );
-    } else if (/^\s*#{1,6}\s+\S/.test(line)) {
-      out.push(
-        <p key={k++} className="cc-h">
-          {renderInline(line.replace(/^\s*#{1,6}\s+/, ""))}
-        </p>
-      );
-      i++;
-    } else if (/^\s*\|/.test(line) && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] ?? "")) {
-      const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-      const head = cells(line);
-      i += 2;
-      const body: string[][] = [];
-      while (i < lines.length && /^\s*\|/.test(lines[i])) body.push(cells(lines[i++]));
-      out.push(
-        <div key={k++} className="cc-tablewrap">
-          <table className="cc-table">
-            <thead>
-              <tr>
-                {head.map((c, j) => (
-                  <th key={j}>{renderInline(c)}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {body.map((r, ri) => (
-                <tr key={ri}>
-                  {r.map((c, j) => (
-                    <td key={j}>{renderInline(c)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-    } else if (/^\s*([-*]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d/.test(line);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[i])) {
-        items.push(lines[i++].replace(/^\s*([-*]|\d+[.)])\s+/, ""));
-      }
-      const Tag = ordered ? "ol" : "ul";
-      out.push(
-        <Tag key={k++}>
-          {items.map((it, j) => (
-            <li key={j}>{renderInline(it)}</li>
-          ))}
-        </Tag>
-      );
-    } else if (!line.trim()) {
-      i++;
-    } else {
-      const para: string[] = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !/^\s*```/.test(lines[i]) &&
-        !/^\s*([-*]|\d+[.)])\s+/.test(lines[i]) &&
-        !/^\s*#{1,6}\s+\S/.test(lines[i]) &&
-        !/^\s*\|/.test(lines[i])
-      ) {
-        para.push(lines[i++]);
-      }
-      out.push(
-        <p key={k++}>
-          {para.map((l, j) => (
-            <Fragment key={j}>
-              {j > 0 && <br />}
-              {renderInline(l)}
-            </Fragment>
-          ))}
-        </p>
-      );
-    }
-  }
-  return <>{out}</>;
 }
 
 const api = (p: string, o?: RequestInit) => fetch("/__cd/chat" + p, o);
@@ -224,7 +100,6 @@ export function ChatPane({
   onMinimize?: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const logRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const titleBtnRef = useRef<HTMLButtonElement>(null);
   const pickBtnRef = useRef<HTMLButtonElement>(null);
@@ -253,10 +128,13 @@ export function ChatPane({
   const [providerTab, setProviderTab] = useState<string>();
   const [menu, setMenu] = useState<null | "convs" | "picker">(null);
   const [armed, setArmed] = useState<string | null>(null);
-  const [atBottom, setAtBottom] = useState(true);
   const [draftText, setDraftText] = useState("");
   useEffect(() => { onIntent?.(draftText); }, [draftText, onIntent]);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  /** Mirrors of the assistant-ui composer, for what the pane renders and decides around it. */
+  const [imageCount, setImageCount] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [failedImages, setFailedImages] = useState(false);
+  const [images] = useState(createImageAdapter);
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -281,8 +159,6 @@ export function ChatPane({
     selectedProvider: "",
     providers: [] as Provider[],
     fresh: { model: null as string | null, effort: null as string | null },
-    renderedId: null as string | null,
-    stickNext: true,
     es: null as EventSource | null,
     armedTimer: 0 as unknown as ReturnType<typeof setTimeout>,
   });
@@ -478,10 +354,8 @@ export function ChatPane({
     const prevKey = prevScopeRef.current;
     prevScopeRef.current = nextKey;
     if (prevKey === nextKey) return;
-    if (prevKey) draftsRef.current.set(prevKey, boxRef.current?.value ?? draftText);
-    const restored = nextKey ? draftsRef.current.get(nextKey) ?? "" : "";
-    if (boxRef.current) boxRef.current.value = restored;
-    setDraftText(restored);
+    if (prevKey) draftsRef.current.set(prevKey, getText());
+    setText(nextKey ? draftsRef.current.get(nextKey) ?? "" : "");
     setMenu(null);
     setSlashOpen(false);
     if (!stateRef.current.loaded || !nextKey || openingRef.current) return;
@@ -536,15 +410,9 @@ export function ChatPane({
 
   useEffect(() => {
     const st = stateRef.current;
-    const checkStick = () => {
-      const el = logRef.current;
-      st.stickNext = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    };
-
     const reduce = (ev: any) => {
       const curConv = st.conv;
       if (ev.cid && ev.cid !== curConv?.id && !["turn.begin", "turn.completed"].includes(ev.type)) return;
-      checkStick();
       switch (ev.type) {
         case "turn.begin": {
           setActiveIds((prev) => (prev.includes(ev.conversation.id) ? prev : [...prev, ev.conversation.id]));
@@ -738,20 +606,6 @@ export function ChatPane({
     };
   }, []);
 
-  useLayoutEffect(() => {
-    const el = logRef.current;
-    if (!el) return;
-    const st = stateRef.current;
-    const switched = st.renderedId !== (conv?.id ?? null);
-    st.renderedId = conv?.id ?? null;
-    if (switched || st.stickNext) {
-      el.scrollTop = el.scrollHeight;
-      setAtBottom(true);
-    } else {
-      setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
-    }
-  }, [conv?.id, conv?.items]);
-
   const slashMatch = draftText.match(/^\/([^\s]*)$/);
   const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : null;
   const slashRows: SlashCmd[] = (() => {
@@ -772,14 +626,12 @@ export function ChatPane({
   }, [safeSlashAt, slashRows.length]);
 
   const chooseSlash = (c: SlashCmd) => {
-    const val = "/" + c.name + " ";
-    if (boxRef.current) boxRef.current.value = val;
-    setDraftText(val);
+    setText("/" + c.name + " ");
     setSlashOpen(false);
     boxRef.current?.focus();
   };
 
-  /** Uploads right away so Send only names ids; the thumbnail shows from the local file meanwhile. */
+  /** Checked here so the user hears why a file was refused; the composer's adapter uploads the rest at once. */
   const addImages = (files: File[]) => {
     const imgs = files.filter((f) => f.type.startsWith("image/"));
     if (!imgs.length) return;
@@ -788,24 +640,10 @@ export function ChatPane({
     const big = imgs.find((f) => IMAGE_TYPES.includes(f.type) && f.size > MAX_IMAGE);
     if (big) showNote(`${big.name || "That image"} is larger than 5 MB, so it was not attached.`, true);
     const ok = imgs.filter((f) => IMAGE_TYPES.includes(f.type) && f.size <= MAX_IMAGE);
-    const room = MAX_IMAGES - attachments.length;
+    const room = MAX_IMAGES - runtime.thread.composer.getState().attachments.length;
     if (ok.length > room) showNote(`A message can carry at most ${MAX_IMAGES} images.`, true);
-    const added = ok.slice(0, Math.max(0, room)).map((f) => ({ key: Math.random().toString(36).slice(2), url: URL.createObjectURL(f), name: f.name || "pasted image", file: f }));
-    if (!added.length) return;
-    setAttachments((prev) => [...prev, ...added.map(({ file: _f, ...a }) => a)]);
-    for (const a of added) {
-      api("/image", { method: "POST", headers: { "content-type": a.file.type }, body: a.file })
-        .then(async (r) => {
-          const j = await r.json().catch(() => ({}));
-          setAttachments((prev) => prev.map((x) => (x.key === a.key ? (r.ok && j.id ? { ...x, id: j.id } : { ...x, error: j.error || "Upload failed" }) : x)));
-        })
-        .catch(() => setAttachments((prev) => prev.map((x) => (x.key === a.key ? { ...x, error: "Could not reach cdesign" } : x))));
-    }
+    for (const f of ok.slice(0, Math.max(0, room))) void runtime.thread.composer.addAttachment(f);
   };
-  const removeAttachment = (key: string) =>
-    setAttachments((prev) => prev.filter((x) => (x.key === key ? (URL.revokeObjectURL(x.url), false) : true)));
-  const uploading = attachments.some((a) => !a.id && !a.error);
-  const imageIds = attachments.flatMap((a) => (a.id ? [a.id] : []));
 
   /** Chats always run in Full access; old conversations saved as Normal are switched by the next turn. */
   const postTurn = (text: string, context: Record<string, unknown> | undefined, images: string[] | undefined, scopeOverride?: string | null) =>
@@ -825,16 +663,15 @@ export function ChatPane({
     }
   };
 
-  const send = async () => {
-    const raw = boxRef.current?.value ?? draftText;
+  /** Posts one turn with the page, picks and draft comments; false when nothing was sent. */
+  const sendTurn = async (raw: string, imageIds: string[]): Promise<boolean> => {
     const text =
       raw.trim() ||
       (commentIds().length ? "Apply the attached comments." : imageIds.length ? (imageIds.length > 1 ? "See the attached images." : "See the attached image.") : "");
-    if (!text || scopeBusy || stateRef.current.posting || !isReady) return;
-    if (uploading) return showNote("Wait for the images to finish uploading.");
-    if (attachments.some((a) => a.error)) return showNote("Remove the images that failed to upload, or attach them again.", true);
+    if (!text || scopeBusy || stateRef.current.posting || !isReady) return false;
     setPosting(true);
     stateRef.current.posting = true;
+    let sent = false;
     try {
       await refreshContext();
       const ctx: Record<string, unknown> = {};
@@ -847,11 +684,8 @@ export function ChatPane({
       if (cs.length) ctx.comments = cs;
       const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
       if (r.ok) {
-        if (boxRef.current) boxRef.current.value = "";
-        setDraftText("");
+        sent = true;
         if (chatScope?.key) draftsRef.current.delete(chatScope.key);
-        attachments.forEach((a) => URL.revokeObjectURL(a.url));
-        setAttachments([]);
         await afterPost(r);
       } else {
         const j = await r.json().catch(() => ({}));
@@ -862,6 +696,24 @@ export function ChatPane({
     }
     setPosting(false);
     stateRef.current.posting = false;
+    return sent;
+  };
+
+  /** The composer hands over its draft; a refused send gives it back. */
+  const onNew = async (m: AppendMessage) => {
+    const text = m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
+    const ids = (m.attachments ?? []).flatMap((a) => imageIdOf(a.content) ?? []);
+    if (!(await sendTurn(text, ids))) throw new MessageNotSentError();
+  };
+
+  /** Enter or Send. Draft comments alone are worth a turn, which the composer (empty) would not send. */
+  const submit = () => {
+    if (scopeBusy || stateRef.current.posting || !isReady) return;
+    if (uploading) return showNote("Wait for the images to finish uploading.");
+    if (failedImages) return showNote("Remove the images that failed to upload, or attach them again.", true);
+    const st = runtime.thread.composer.getState();
+    if (st.text.trim() || st.attachments.length) runtime.thread.composer.send();
+    else if (commentIds().length) void sendTurn("", []);
   };
 
   /** Apply from a comment box: that one saved comment becomes its own turn (the composer draft, images, selection and other comments stay put). */
@@ -924,10 +776,9 @@ export function ChatPane({
     /** "Add one with Chat" on a component without a preview: the draft is filled in, the user still sends it. */
     const onPrefill = (e: Event) => {
       const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
-      if (typeof text !== "string" || !boxRef.current) return;
-      const value = (e as CustomEvent).detail.append && boxRef.current.value ? text + "\n" + boxRef.current.value : text;
-      boxRef.current.value = value;
-      setDraftText(value);
+      if (typeof text !== "string") return;
+      const cur = getText();
+      setText((e as CustomEvent).detail.append && cur ? text + "\n" + cur : text);
       requestAnimationFrame(() => boxRef.current?.focus());
     };
     addEventListener("cd-apply-comment", onApply);
@@ -945,6 +796,29 @@ export function ChatPane({
     post("/stop", { conversationId: conv?.id, itemId: retryItem?.id }).then(async (r) => {
       if (!r.ok) showNote((await r.json().catch(() => ({}))).error || "Could not stop", true);
     }).catch(() => showNote("Could not confirm that the agent stopped. Reconnect and check the run.", true));
+
+  const runtime = useChatRuntime({
+    items: conv?.items ?? [],
+    running: mine,
+    sendDisabled: scopeBusy || posting || !isReady || uploading || failedImages,
+    onNew,
+    onCancel: stop,
+    attachments: images.adapter,
+  });
+  useEffect(() => {
+    const composer = runtime.thread.composer;
+    const sync = () => {
+      const st = composer.getState();
+      setDraftText(st.text);
+      setImageCount(st.attachments.length);
+      setUploading(st.attachments.some((a) => a.status.type === "running"));
+      setFailedImages(st.attachments.some((a) => a.status.type === "incomplete"));
+    };
+    sync();
+    return composer.subscribe(sync);
+  }, [runtime]);
+  const getText = () => runtime.thread.composer.getState().text;
+  const setText = (text: string) => runtime.thread.composer.setText(text);
 
   const showRunRetry = !mine && !conv?.stopUnconfirmed && retryItem && (conv?.last === "failed" || conv?.last === "interrupted");
   const retryRun = async () => {
@@ -1068,574 +942,504 @@ export function ChatPane({
     }
   };
 
-  const visibleItems = (conv?.items ?? []).filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice");
-
   return (
-    <div
-      id="chat"
-      className={minimized ? "cc-minimized" : undefined}
-      ref={rootRef}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && menu) {
-          const t = menu === "convs" ? titleBtnRef.current : pickBtnRef.current;
-          setMenu(null);
-          t?.focus();
-        }
-      }}
-    >
-      <div className="cc-convs">
-        <button
-          ref={titleBtnRef}
-          type="button"
-          className="cc-title"
-          aria-haspopup="menu"
-          aria-expanded={menu === "convs"}
-          title="Switch chat"
-          onClick={() => setMenu((m) => (m === "convs" ? null : "convs"))}
-        >
-          <span className="cc-title-text">{titleLabel}</span>
-          <Icon name="chevron" />
-        </button>
-        <button
-          type="button"
-          className="cc-icon"
-          aria-label="New chat"
-          title="New chat"
-          onClick={() => {
+    <AssistantRuntimeProvider runtime={runtime}>
+      <div
+        id="chat"
+        className={minimized ? "cc-minimized" : undefined}
+        ref={rootRef}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && menu) {
+            const t = menu === "convs" ? titleBtnRef.current : pickBtnRef.current;
             setMenu(null);
-            newChat();
-          }}
-        >
-          <Icon name="plus" />
-        </button>
-        <button
-          type="button"
-          className="cc-icon"
-          aria-label="Copy the command that continues this chat in a terminal"
-          title="Copy the command that continues this chat in a terminal"
-          disabled={!conv?.sessionId || !RESUME[conv.provider]}
-          onClick={async () => {
-            if (!conv?.sessionId || !RESUME[conv.provider]) return;
-            const quote = (t: string) => "'" + t.replace(/'/g, "'\\''") + "'";
-            const cmd = (projectRoot ? `cd ${quote(projectRoot)} && ` : "") + `${RESUME[conv.provider]} ${conv.sessionId}`;
-            const label = providers.find((p) => p.id === conv.provider)?.label ?? "the agent";
-            try {
-              await Promise.race([navigator.clipboard.writeText(cmd), new Promise((_, no) => setTimeout(no, 1000))]);
-              showNote(`Copied. Paste it in a terminal to continue this chat in ${label}: ${cmd}`);
-            } catch {
-              showNote(`Run this in a terminal to continue this chat in ${label}: ${cmd}`);
-            }
-          }}
-        >
-          <Icon name="terminal" />
-        </button>
-        {!minimized && onMinimize && (
-          <button
-            type="button"
-            className="cc-icon review-launch"
-            aria-controls="lside"
-            aria-expanded={true}
-            aria-label="Minimize chat"
-            title="Minimize chat"
-            onClick={() => {
-              setMenu(null);
-              onMinimize();
-            }}
-          >
-            <Icon name="minus" />
-          </button>
-        )}
-        <div className="cc-menu" hidden={menu !== "convs"} role="menu" aria-label="Chats">
-          {!convs.length ? (
-            <div className="cc-hint">No saved chats yet</div>
-          ) : (
-            convs.map((c) => {
-              const running = activeIds.includes(c.id);
-              return (
-                <div key={c.id} className={`cc-row${c.id === conv?.id ? " on" : ""}`} data-id={c.id}>
-                  <button
-                    type="button"
-                    className="cc-open"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenu(null);
-                      openChat(c.id);
-                    }}
-                  >
-                    {(running ? "● " : "") + c.title}
-                  </button>
-                  <button
-                    type="button"
-                    className={`cc-trash${armed === c.id ? " armed" : ""}`}
-                    aria-label={armed === c.id ? "Click again to delete " + c.title : "Delete " + c.title}
-                    title={running ? "Stop the agent before deleting this chat" : "Delete this chat (cdesign's saved copy only)"}
-                    disabled={running}
-                    onClick={() => armDelete(c)}
-                  >
-                    <Icon name="trash" />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {disconnected && <div className="cc-note err" role="status">
-        Connection to cdesign lost. The agent's status is unknown.
-      </div>}
-      {mine && quietRun && !disconnected && <div className="cc-note" role="status">
-        The agent has sent no updates for a minute. You can wait or stop the run.
-      </div>}
-      {openFailure && <div className="cc-note err" role="status">
-        Could not open that chat.{" "}
-        <button type="button" onClick={() => void openChat(openFailure)}>Retry opening</button>
-      </div>}
-      <div
-        className={`cc-note${note.err ? " err" : ""}`}
-        hidden={!note.text && !showRunRetry}
-        role="status"
-        data-go={note.go}
-        onClick={() => note.go && openChat(note.go)}
-      >
-        {showRunRetry && conv?.last === "failed" && "The run failed. "}
-        {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
-        {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}
-          title="Retry with the original message. Existing edits outside generated take folders are kept."
-          onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}
-      </div>
-
-      <div className="cc-logwrap">
-        <div
-          className="cc-log"
-          ref={logRef}
-          aria-live="polite"
-          tabIndex={0}
-          aria-label="Conversation"
-          onScroll={() => {
-            const el = logRef.current;
-            if (el) setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
-          }}
-        >
-          {!conv?.items.length ? (
-            <div className="cc-empty">
-              Ask the agent to change this design. Your project&apos;s files are edited directly and the preview reloads.
-            </div>
-          ) : (
-            visibleItems.map((it) => {
-              const live = (it.kind === "message" || it.kind === "thinking") && mine && conv.items.at(-1)?.id === it.id;
-              if (it.kind === "thinking") {
-                return (
-                  <details key={it.id} className={`cc-thinking${live ? " live" : ""}`} open={live}>
-                    <summary>{live ? "Thinking…" : "Thought process"}</summary>
-                    <div className="cc-thinking-body">{it.text || ""}</div>
-                  </details>
-                );
-              }
-              return (
-                <div
-                  key={it.id}
-                  className={`cc-msg ${it.kind}${live ? " live" : ""}`}
-                  data-status={it.kind === "notice" ? it.status || "" : undefined}
-                >
-                  {it.kind === "message" ? <Markdown text={it.text || ""} /> : it.text || ""}
-                  {it.kind === "user" && it.images?.length ? (
-                    <div className="cc-imgs">
-                      {it.images.map((id) => (
-                        <a key={id} href={imageUrl(id)} target="_blank" rel="noreferrer" title="Open the image">
-                          <img src={imageUrl(id)} alt="Attached image" loading="lazy" />
-                        </a>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })
-          )}
-          <div className="cc-suggest" ref={onSuggestSlot} />
-        </div>
-        <button
-          type="button"
-          className="cc-jump"
-          hidden={atBottom}
-          title="Scroll to the newest message"
-          onClick={() => {
-            if (logRef.current) {
-              logRef.current.scrollTop = logRef.current.scrollHeight;
-              logRef.current.focus();
-            }
-            setAtBottom(true);
-          }}
-        >
-          ↓ Latest
-        </button>
-      </div>
-
-      <div
-        className={`cc-form${dropping ? " dropping" : ""}`}
-        onClick={(e) => {
-          if (minimized && !(e.target as Element).closest("button")) {
-            onExpand?.();
-            setTimeout(() => boxRef.current?.focus(), 0);
+            t?.focus();
           }
         }}
-        onDragOver={(e) => {
-          if (![...e.dataTransfer.items].some((i) => i.kind === "file")) return;
-          e.preventDefault();
-          setDropping(true);
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
-        }}
-        onDrop={(e) => {
-          setDropping(false);
-          if (!e.dataTransfer.files.length) return;
-          e.preventDefault();
-          addImages([...e.dataTransfer.files]);
-        }}
       >
-        {(selection || sheetPicks.length > 0 || addedComments.length > 0) && (
-          <div className="cc-chips" aria-label="Context sent with your message">
-            {sheetPicks.map((p) => {
-              const key = p.kind === "component" ? "c:" + p.file : `e:${p.file}:${p.cdId}`;
-              return (
-                <span key={key} className={`cc-chip sel ${p.state}`} data-kind={p.kind}
-                  title={p.state !== "ok" ? "This is not sent: " + (WHY[p.state] || p.state) : p.kind === "component" ? p.file : `${p.file}:${p.cdId}`}>
-                  <Icon name={p.kind === "component" ? "box" : "target"} size={12} />
-                  <span>{pickLabel(p)}</span>
-                  <button type="button" aria-label={"Remove " + pickLabel(p)} onClick={() => setSheetPicks(sheetPicks.filter((x) => x !== p))}>
+        <div className="cc-convs">
+          <button
+            ref={titleBtnRef}
+            type="button"
+            className="cc-title"
+            aria-haspopup="menu"
+            aria-expanded={menu === "convs"}
+            title="Switch chat"
+            onClick={() => setMenu((m) => (m === "convs" ? null : "convs"))}
+          >
+            <span className="cc-title-text">{titleLabel}</span>
+            <Icon name="chevron" />
+          </button>
+          <button
+            type="button"
+            className="cc-icon"
+            aria-label="New chat"
+            title="New chat"
+            onClick={() => {
+              setMenu(null);
+              newChat();
+            }}
+          >
+            <Icon name="plus" />
+          </button>
+          <button
+            type="button"
+            className="cc-icon"
+            aria-label="Copy the command that continues this chat in a terminal"
+            title="Copy the command that continues this chat in a terminal"
+            disabled={!conv?.sessionId || !RESUME[conv.provider]}
+            onClick={async () => {
+              if (!conv?.sessionId || !RESUME[conv.provider]) return;
+              const quote = (t: string) => "'" + t.replace(/'/g, "'\\''") + "'";
+              const cmd = (projectRoot ? `cd ${quote(projectRoot)} && ` : "") + `${RESUME[conv.provider]} ${conv.sessionId}`;
+              const label = providers.find((p) => p.id === conv.provider)?.label ?? "the agent";
+              try {
+                await Promise.race([navigator.clipboard.writeText(cmd), new Promise((_, no) => setTimeout(no, 1000))]);
+                showNote(`Copied. Paste it in a terminal to continue this chat in ${label}: ${cmd}`);
+              } catch {
+                showNote(`Run this in a terminal to continue this chat in ${label}: ${cmd}`);
+              }
+            }}
+          >
+            <Icon name="terminal" />
+          </button>
+          {!minimized && onMinimize && (
+            <button
+              type="button"
+              className="cc-icon review-launch"
+              aria-controls="lside"
+              aria-expanded={true}
+              aria-label="Minimize chat"
+              title="Minimize chat"
+              onClick={() => {
+                setMenu(null);
+                onMinimize();
+              }}
+            >
+              <Icon name="minus" />
+            </button>
+          )}
+          <div className="cc-menu" hidden={menu !== "convs"} role="menu" aria-label="Chats">
+            {!convs.length ? (
+              <div className="cc-hint">No saved chats yet</div>
+            ) : (
+              convs.map((c) => {
+                const running = activeIds.includes(c.id);
+                return (
+                  <div key={c.id} className={`cc-row${c.id === conv?.id ? " on" : ""}`} data-id={c.id}>
+                    <button
+                      type="button"
+                      className="cc-open"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenu(null);
+                        openChat(c.id);
+                      }}
+                    >
+                      {(running ? "● " : "") + c.title}
+                    </button>
+                    <button
+                      type="button"
+                      className={`cc-trash${armed === c.id ? " armed" : ""}`}
+                      aria-label={armed === c.id ? "Click again to delete " + c.title : "Delete " + c.title}
+                      title={running ? "Stop the agent before deleting this chat" : "Delete this chat (cdesign's saved copy only)"}
+                      disabled={running}
+                      onClick={() => armDelete(c)}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {disconnected && <div className="cc-note err" role="status">
+          Connection to cdesign lost. The agent's status is unknown.
+        </div>}
+        {mine && quietRun && !disconnected && <div className="cc-note" role="status">
+          The agent has sent no updates for a minute. You can wait or stop the run.
+        </div>}
+        {openFailure && <div className="cc-note err" role="status">
+          Could not open that chat.{" "}
+          <button type="button" onClick={() => void openChat(openFailure)}>Retry opening</button>
+        </div>}
+        <div
+          className={`cc-note${note.err ? " err" : ""}`}
+          hidden={!note.text && !showRunRetry}
+          role="status"
+          data-go={note.go}
+          onClick={() => note.go && openChat(note.go)}
+        >
+          {showRunRetry && conv?.last === "failed" && "The run failed. "}
+          {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
+          {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}
+            title="Retry with the original message. Existing edits outside generated take folders are kept."
+            onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}
+        </div>
+
+        <ChatThread key={conv?.id ?? "new"} items={conv?.items ?? []} running={mine} onSuggestSlot={onSuggestSlot} />
+
+        <ComposerPrimitive.Root
+          className={`cc-form${dropping ? " dropping" : ""}`}
+          onClick={(e) => {
+            if (minimized && !(e.target as Element).closest("button")) {
+              onExpand?.();
+              setTimeout(() => boxRef.current?.focus(), 0);
+            }
+          }}
+          onDragOver={(e) => {
+            if (![...e.dataTransfer.items].some((i) => i.kind === "file")) return;
+            e.preventDefault();
+            setDropping(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+          }}
+          onDrop={(e) => {
+            setDropping(false);
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            addImages([...e.dataTransfer.files]);
+          }}
+        >
+          {(selection || sheetPicks.length > 0 || addedComments.length > 0) && (
+            <div className="cc-chips" aria-label="Context sent with your message">
+              {sheetPicks.map((p) => {
+                const key = p.kind === "component" ? "c:" + p.file : `e:${p.file}:${p.cdId}`;
+                return (
+                  <span key={key} className={`cc-chip sel ${p.state}`} data-kind={p.kind}
+                    title={p.state !== "ok" ? "This is not sent: " + (WHY[p.state] || p.state) : p.kind === "component" ? p.file : `${p.file}:${p.cdId}`}>
+                    <Icon name={p.kind === "component" ? "box" : "target"} size={12} />
+                    <span>{pickLabel(p)}</span>
+                    <button type="button" aria-label={"Remove " + pickLabel(p)} onClick={() => setSheetPicks(sheetPicks.filter((x) => x !== p))}>
+                      <Icon name="x" size={12} />
+                    </button>
+                  </span>
+                );
+              })}
+              {sheetPicks.length > 1 && (
+                <button type="button" className="cc-chip clear" onClick={() => setSheetPicks([])}>Clear all</button>
+              )}
+              {selection && (
+                <span className={`cc-chip sel ${selection.state}`} data-kind="element" title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
+                  <Icon name="target" size={12} />
+                  <span>{selectionLabel}</span>
+                  <button type="button" aria-label="Clear selection" onClick={() => {
+                    setDismissed((prev) => new Set(prev).add(selKey));
+                    onClearSelection?.();
+                  }}>
                     <Icon name="x" size={12} />
                   </button>
                 </span>
-              );
-            })}
-            {sheetPicks.length > 1 && (
-              <button type="button" className="cc-chip clear" onClick={() => setSheetPicks([])}>Clear all</button>
-            )}
-            {selection && (
-              <span className={`cc-chip sel ${selection.state}`} data-kind="element" title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
-                <Icon name="target" size={12} />
-                <span>{selectionLabel}</span>
-                <button type="button" aria-label="Clear selection" onClick={() => {
-                  setDismissed((prev) => new Set(prev).add(selKey));
-                  onClearSelection?.();
-                }}>
-                  <Icon name="x" size={12} />
-                </button>
-              </span>
-            )}
-            {addedComments.length > 0 && (
-              <span className="cc-chip cm" title={addedComments.map((c) => `${c.file} ${c.cdId}: ${c.text}`).join("\n")}>
-                <Icon name="comment" size={12} />
-                {addedComments.length} {addedComments.length === 1 ? "comment" : "comments"}
-              </span>
-            )}
-          </div>
-        )}
-        {attachments.length > 0 && (
-          <div className="cc-atts" aria-label="Images sent with your message">
-            {attachments.map((a) => (
-              <span key={a.key} className={`cc-att${a.error ? " err" : a.id ? "" : " up"}`} title={a.error ? a.error : a.id ? a.name : "Uploading…"}>
-                <img src={a.url} alt={a.name} />
-                <button type="button" aria-label={"Remove " + a.name} onClick={() => removeAttachment(a.key)}>
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-        {minimized && (
-          <button
-            type="button"
-            className="cc-mini-hit review-launch"
-            aria-controls="lside"
-            aria-expanded={false}
-            aria-label="Open chat"
-            onClick={() => {
-              onExpand?.();
-              setTimeout(() => boxRef.current?.focus(), 0);
-            }}
-          />
-        )}
-        <textarea
-          ref={boxRef}
-          rows={1}
-          placeholder={
-            chatScope?.page
-              ? `Ask about ${chatScope.label}…`
-              : corner
-                ? "Ask for anything on this board…"
-                : "Ask for a change… (/ for commands)"
-          }
-          aria-label="Message"
-          title="Enter to send, Shift+Enter for a new line"
-          aria-controls="cc-slash"
-          aria-autocomplete="list"
-          aria-expanded={slashRows.length > 0}
-          aria-activedescendant={slashRows.length ? "cc-cmd-" + safeSlashAt : undefined}
-          onFocus={() => {
-            if (minimized) onExpand?.();
-          }}
-          onInput={(e) => {
-            const v = e.currentTarget.value;
-            setDraftText(v);
-            setSlashAt(0);
-            if (/^\/[^\s]*$/.test(v)) {
-              setSlashOpen(true);
-              const hit = cmdCacheRef.current.get(activeProvider);
-              if (!hit || Date.now() - hit.at >= 60000) loadCommands(activeProvider);
-            } else {
-              setSlashOpen(false);
+              )}
+              {addedComments.length > 0 && (
+                <span className="cc-chip cm" title={addedComments.map((c) => `${c.file} ${c.cdId}: ${c.text}`).join("\n")}>
+                  <Icon name="comment" size={12} />
+                  {addedComments.length} {addedComments.length === 1 ? "comment" : "comments"}
+                </span>
+              )}
+            </div>
+          )}
+          {imageCount > 0 && <ComposerImages />}
+          {minimized && (
+            <button
+              type="button"
+              className="cc-mini-hit review-launch"
+              aria-controls="lside"
+              aria-expanded={false}
+              aria-label="Open chat"
+              onClick={() => {
+                onExpand?.();
+                setTimeout(() => boxRef.current?.focus(), 0);
+              }}
+            />
+          )}
+          {/* Enter is handled below (slash menu, comment-only sends); paste goes through addImages for its checks. */}
+          <ComposerPrimitive.Input
+            ref={boxRef}
+            rows={1}
+            submitMode="none"
+            cancelOnEscape={false}
+            addAttachmentOnPaste={false}
+            unstable_focusOnRunStart={false}
+            unstable_focusOnScrollToBottom={false}
+            placeholder={
+              chatScope?.page
+                ? `Ask about ${chatScope.label}…`
+                : corner
+                  ? "Ask for anything on this board…"
+                  : "Ask for a change… (/ for commands)"
             }
-          }}
-          onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
-            if (!files.length) return;
-            e.preventDefault();
-            addImages(files);
-          }}
-          onKeyDown={(e) => {
-            if (slashRows.length && !e.nativeEvent.isComposing) {
-              const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-              if (step) {
-                e.preventDefault();
-                setSlashAt((safeSlashAt + step + slashRows.length) % slashRows.length);
-                return;
+            aria-label="Message"
+            title="Enter to send, Shift+Enter for a new line"
+            aria-controls="cc-slash"
+            aria-autocomplete="list"
+            aria-expanded={slashRows.length > 0}
+            aria-activedescendant={slashRows.length ? "cc-cmd-" + safeSlashAt : undefined}
+            onFocus={() => {
+              if (minimized) onExpand?.();
+            }}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              setSlashAt(0);
+              if (/^\/[^\s]*$/.test(v)) {
+                setSlashOpen(true);
+                const hit = cmdCacheRef.current.get(activeProvider);
+                if (!hit || Date.now() - hit.at >= 60000) loadCommands(activeProvider);
+              } else {
+                setSlashOpen(false);
               }
-              if (e.key === "Escape") {
+            }}
+            onBlur={() => setTimeout(() => setSlashOpen(false), 120)}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+              if (!files.length) return;
+              e.preventDefault();
+              addImages(files);
+            }}
+            onKeyDown={(e) => {
+              if (slashRows.length && !e.nativeEvent.isComposing) {
+                const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                if (step) {
+                  e.preventDefault();
+                  setSlashAt((safeSlashAt + step + slashRows.length) % slashRows.length);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashOpen(false);
+                  return;
+                }
+                if (
+                  e.key === "Tab" ||
+                  (e.key === "Enter" && !e.shiftKey && slashRows[safeSlashAt].name.toLowerCase() !== slashQuery)
+                ) {
+                  e.preventDefault();
+                  chooseSlash(slashRows[safeSlashAt]);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 setSlashOpen(false);
-                return;
+                submit();
               }
-              if (
-                e.key === "Tab" ||
-                (e.key === "Enter" && !e.shiftKey && slashRows[safeSlashAt].name.toLowerCase() !== slashQuery)
-              ) {
-                e.preventDefault();
-                chooseSlash(slashRows[safeSlashAt]);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              setSlashOpen(false);
-              send();
-            }
-          }}
-        />
-        <div className="cc-tools">
-          <input
-            ref={fileRef}
-            type="file"
-            accept={IMAGE_TYPES.join(",")}
-            multiple
-            hidden
-            onChange={(e) => {
-              addImages([...(e.currentTarget.files ?? [])]);
-              e.currentTarget.value = "";
             }}
           />
-          <button
-            type="button"
-            className="cc-icon cc-attach"
-            aria-label="Attach images"
-            title="Attach images (or paste / drop them here)"
-            disabled={attachments.length >= MAX_IMAGES}
-            onClick={() => fileRef.current?.click()}
-          >
-            <Icon name="attach" />
-          </button>
-          <button
-            ref={pickBtnRef}
-            type="button"
-            className="cc-pick"
-            aria-haspopup="dialog"
-            aria-expanded={menu === "picker"}
-            aria-label={"Model and effort: " + pickNameText + (curSettings.effort ? ", " + curSettings.effort : "")}
-            title={pickDisabled ? "Model and effort change between turns; wait for the agent or Stop it" : caps.note}
-            disabled={pickDisabled}
-            onClick={() => {
-              setProviderTab(activeProvider);
-              setMenu(menu === "picker" ? null : "picker");
-            }}
-          >
-            <span className="cc-pick-name">{pickNameText}</span>
-            <span className="cc-pick-effort">{pickEffortText}</span>
-            <Icon name="chevron" size={12} />
-          </button>
-          <button type="button" className="cc-send stop" aria-label={conv?.stopping ? "Stopping" : "Stop"} title={conv?.stopping ? "Stopping the agent" : "Stop"} hidden={!mine} disabled={conv?.stopping} onClick={stop}>
-            <Icon name="stop" />
-          </button>
-          <button
-            type="button"
-            className="go cc-send"
-            aria-label="Send"
-            title="Send (Enter)"
-            disabled={scopeBusy || posting || !isReady || uploading || !(draftText.trim() || addedComments.length || imageIds.length)}
-            onClick={send}
-          >
-            <Icon name="up" />
-          </button>
-        </div>
-
-        <div ref={pickerRef} className="cc-menu cc-pmenu" role="dialog" aria-label="Agent settings" hidden={menu !== "picker" || pickDisabled}>
-          <div className="cc-picker-head">
-            <div role="tablist" aria-label="Provider">
-              {providers.map((p, i) => (
-                <button
-                  type="button"
-                  key={p.id}
-                  role="tab"
-                  aria-selected={tab === p}
-                  aria-controls="cc-models"
-                  tabIndex={tab === p ? 0 : -1}
-                  onClick={() => setProviderTab(p.id)}
-                  onKeyDown={(e) => {
-                    const n = providers.length;
-                    const index = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
-                    if (index === undefined) return;
-                    e.preventDefault();
-                    setProviderTab(providers[index].id);
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+          <div className="cc-tools">
+            <input
+              ref={fileRef}
+              type="file"
+              accept={IMAGE_TYPES.join(",")}
+              multiple
+              hidden
+              onChange={(e) => {
+                addImages([...(e.currentTarget.files ?? [])]);
+                e.currentTarget.value = "";
+              }}
+            />
             <button
               type="button"
-              className="cc-icon"
-              aria-label={refreshingProviders ? "Refreshing…" : "Refresh agents and models"}
-              title="Refresh agents and models"
-              disabled={refreshingProviders}
-              onClick={() => refreshProviders(true)}
+              className="cc-icon cc-attach"
+              aria-label="Attach images"
+              title="Attach images (or paste / drop them here)"
+              disabled={imageCount >= MAX_IMAGES}
+              onClick={() => fileRef.current?.click()}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4" />
-              </svg>
+              <Icon name="attach" />
+            </button>
+            <button
+              ref={pickBtnRef}
+              type="button"
+              className="cc-pick"
+              aria-haspopup="dialog"
+              aria-expanded={menu === "picker"}
+              aria-label={"Model and effort: " + pickNameText + (curSettings.effort ? ", " + curSettings.effort : "")}
+              title={pickDisabled ? "Model and effort change between turns; wait for the agent or Stop it" : caps.note}
+              disabled={pickDisabled}
+              onClick={() => {
+                setProviderTab(activeProvider);
+                setMenu(menu === "picker" ? null : "picker");
+              }}
+            >
+              <span className="cc-pick-name">{pickNameText}</span>
+              <span className="cc-pick-effort">{pickEffortText}</span>
+              <Icon name="chevron" size={12} />
+            </button>
+            <ComposerPrimitive.Cancel type="button" className="cc-send stop" aria-label={conv?.stopping ? "Stopping" : "Stop"} title={conv?.stopping ? "Stopping the agent" : "Stop"} hidden={!mine} disabled={conv?.stopping}>
+              <Icon name="stop" />
+            </ComposerPrimitive.Cancel>
+            <button
+              type="button"
+              className="go cc-send"
+              aria-label="Send"
+              title="Send (Enter)"
+              disabled={scopeBusy || posting || !isReady || uploading || !(draftText.trim() || addedComments.length || imageCount)}
+              onClick={submit}
+            >
+              <Icon name="up" />
             </button>
           </div>
-          {tab && (() => {
-            const p = tab;
-            const c = p.capabilities ?? NONE_CAPS;
-            const ok = p.state === "ready";
-            const rows: [string, string][] = [
-              ["", c.models.length ? c.defaultLabel : c.defaultLabel + " (models not listed)"],
-              ...c.models.map((m): [string, string] => [m.id, m.label]),
-            ];
-            if (activeProvider === p.id && curSettings.model && !c.models.some((m) => m.id === curSettings.model)) {
-              rows.push([curSettings.model, curSettings.model + " (not offered now)"]);
-            }
-            return (
-              <div key={p.id} id="cc-models" role="tabpanel" aria-label={p.label}>
-                {ok && conv && p.id !== activeProvider && (
-                  <div className="cc-hint">Choosing a model starts a new chat with {p.label}.</div>
-                )}
-                {!ok && (
-                  <div className="cc-hint">
-                    <span>{p.message || PROV_STATE[p.state] || "unavailable"}</span>
-                    {p.state === "login" && p.canLogin && (
-                      <button
-                        type="button"
-                        className="cc-login-btn"
-                        disabled={signingIn !== null}
-                        onClick={() => signInProvider(p.id, p.label)}
-                      >
-                        {signingIn === p.id ? "Signing in…" : "Sign in"}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {rows.map(([id, label]) => {
-                  const on = activeProvider === p.id && (curSettings.model ?? "") === id;
-                  return (
-                    <button
-                      key={p.id + ":" + id}
-                      type="button"
-                      className={`cc-opt${on ? " on" : ""}`}
-                      aria-pressed={on}
-                      disabled={!ok}
-                      onClick={() => {
-                        setMenu(null);
-                        pickBtnRef.current?.focus();
-                        chooseModel(p.id, id);
-                      }}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+
+          <div ref={pickerRef} className="cc-menu cc-pmenu" role="dialog" aria-label="Agent settings" hidden={menu !== "picker" || pickDisabled}>
+            <div className="cc-picker-head">
+              <div role="tablist" aria-label="Provider">
+                {providers.map((p, i) => (
+                  <button
+                    type="button"
+                    key={p.id}
+                    role="tab"
+                    aria-selected={tab === p}
+                    aria-controls="cc-models"
+                    tabIndex={tab === p ? 0 : -1}
+                    onClick={() => setProviderTab(p.id)}
+                    onKeyDown={(e) => {
+                      const n = providers.length;
+                      const index = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }[e.key];
+                      if (index === undefined) return;
+                      e.preventDefault();
+                      setProviderTab(providers[index].id);
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
               </div>
-            );
-          })()}
-          {tab === providerObj && isReady && (() => {
-            const efforts = effortsFor(caps, curSettings.model);
-            if (!efforts.length) {
+              <button
+                type="button"
+                className="cc-icon"
+                aria-label={refreshingProviders ? "Refreshing…" : "Refresh agents and models"}
+                title="Refresh agents and models"
+                disabled={refreshingProviders}
+                onClick={() => refreshProviders(true)}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4" />
+                </svg>
+              </button>
+            </div>
+            {tab && (() => {
+              const p = tab;
+              const c = p.capabilities ?? NONE_CAPS;
+              const ok = p.state === "ready";
+              const rows: [string, string][] = [
+                ["", c.models.length ? c.defaultLabel : c.defaultLabel + " (models not listed)"],
+                ...c.models.map((m): [string, string] => [m.id, m.label]),
+              ];
+              if (activeProvider === p.id && curSettings.model && !c.models.some((m) => m.id === curSettings.model)) {
+                rows.push([curSettings.model, curSettings.model + " (not offered now)"]);
+              }
               return (
-                <div className="cc-hint">
-                  Effort follows the model default.
+                <div key={p.id} id="cc-models" role="tabpanel" aria-label={p.label}>
+                  {ok && conv && p.id !== activeProvider && (
+                    <div className="cc-hint">Choosing a model starts a new chat with {p.label}.</div>
+                  )}
+                  {!ok && (
+                    <div className="cc-hint">
+                      <span>{p.message || PROV_STATE[p.state] || "unavailable"}</span>
+                      {p.state === "login" && p.canLogin && (
+                        <button
+                          type="button"
+                          className="cc-login-btn"
+                          disabled={signingIn !== null}
+                          onClick={() => signInProvider(p.id, p.label)}
+                        >
+                          {signingIn === p.id ? "Signing in…" : "Sign in"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {rows.map(([id, label]) => {
+                    const on = activeProvider === p.id && (curSettings.model ?? "") === id;
+                    return (
+                      <button
+                        key={p.id + ":" + id}
+                        type="button"
+                        className={`cc-opt${on ? " on" : ""}`}
+                        aria-pressed={on}
+                        disabled={!ok}
+                        onClick={() => {
+                          setMenu(null);
+                          pickBtnRef.current?.focus();
+                          chooseModel(p.id, id);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               );
-            }
-            return (
-              <div className="cc-efforts" role="group" aria-label="Reasoning effort">
-                <div className="cc-grp">Effort</div>
-                {["", ...efforts].map((e) => {
-                  const on = (curSettings.effort ?? "") === e;
-                  return (
-                    <button
-                      key={e || "__default"}
-                      type="button"
-                      aria-pressed={on}
-                      className={on ? "on" : undefined}
-                      onClick={() => {
-                        setMenu(null);
-                        pickBtnRef.current?.focus();
-                        chooseSetting({ effort: e || null });
-                      }}
-                    >
-                      {e ? cap(e) : "Default"}
-                    </button>
-                  );
-                })}
-                {curSettings.effort && !efforts.includes(curSettings.effort) && (
-                  <span className="cc-hint">{cap(curSettings.effort)} (not supported)</span>
-                )}
-              </div>
-            );
-          })()}
-        </div>
+            })()}
+            {tab === providerObj && isReady && (() => {
+              const efforts = effortsFor(caps, curSettings.model);
+              if (!efforts.length) {
+                return (
+                  <div className="cc-hint">
+                    Effort follows the model default.
+                  </div>
+                );
+              }
+              return (
+                <div className="cc-efforts" role="group" aria-label="Reasoning effort">
+                  <div className="cc-grp">Effort</div>
+                  {["", ...efforts].map((e) => {
+                    const on = (curSettings.effort ?? "") === e;
+                    return (
+                      <button
+                        key={e || "__default"}
+                        type="button"
+                        aria-pressed={on}
+                        className={on ? "on" : undefined}
+                        onClick={() => {
+                          setMenu(null);
+                          pickBtnRef.current?.focus();
+                          chooseSetting({ effort: e || null });
+                        }}
+                      >
+                        {e ? cap(e) : "Default"}
+                      </button>
+                    );
+                  })}
+                  {curSettings.effort && !efforts.includes(curSettings.effort) && (
+                    <span className="cc-hint">{cap(curSettings.effort)} (not supported)</span>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
 
-        <div
-          id="cc-slash"
-          ref={smenuRef}
-          className="cc-menu cc-smenu"
-          hidden={!slashRows.length}
-          role="listbox"
-          aria-label="Commands and skills"
-        >
-          {slashRows.map((c, k) => (
-            <button
-              key={c.name}
-              id={"cc-cmd-" + k}
-              type="button"
-              className={`cc-opt cc-cmd${k === safeSlashAt ? " on" : ""}`}
-              role="option"
-              aria-selected={k === safeSlashAt}
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={() => chooseSlash(c)}
-            >
-              <span className="cc-cmd-top">
-                <b>/{c.name}</b>
-                {c.hint && <i>{c.hint}</i>}
-                {c.local && <em>built-in</em>}
-              </span>
-              {c.description && <small>{c.description}</small>}
-            </button>
-          ))}
-        </div>
+          <div
+            id="cc-slash"
+            ref={smenuRef}
+            className="cc-menu cc-smenu"
+            hidden={!slashRows.length}
+            role="listbox"
+            aria-label="Commands and skills"
+          >
+            {slashRows.map((c, k) => (
+              <button
+                key={c.name}
+                id={"cc-cmd-" + k}
+                type="button"
+                className={`cc-opt cc-cmd${k === safeSlashAt ? " on" : ""}`}
+                role="option"
+                aria-selected={k === safeSlashAt}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => chooseSlash(c)}
+              >
+                <span className="cc-cmd-top">
+                  <b>/{c.name}</b>
+                  {c.hint && <i>{c.hint}</i>}
+                  {c.local && <em>built-in</em>}
+                </span>
+                {c.description && <small>{c.description}</small>}
+              </button>
+            ))}
+          </div>
+        </ComposerPrimitive.Root>
       </div>
-    </div>
+    </AssistantRuntimeProvider>
   );
 }
