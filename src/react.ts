@@ -38,9 +38,19 @@ const themeScript = `<script>try{var t=localStorage.getItem('cd-theme');if(t)doc
 
 /** Build Tailwind locally; use complete source tokens (including arbitrary variants), never a CDN runtime. */
 type ReviewBundleReader = (path: string) => Buffer | undefined;
-export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false, readInput?: ReviewBundleReader): Promise<string> {
+const VARIANT_PREFIX = "design/prototype/variants/";
+const VARIANT_DIR = /^design\/prototype\/variants\/[a-f0-9-]{36}\//;
+export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false, readInput?: ReviewBundleReader, captureVariant?: string | null): Promise<string> {
   const readText = (path: string) => readInput?.(path)?.toString("utf8") ?? readFileSync(path, "utf8");
-  const sources = projectFiles(root, join(root, "design")).filter(f => /\.(tsx|ts|html|css)$/.test(f) && (!exporting || !/\/(prototype|prototypes|previews)\//.test(f))).map(f => readText(join(root, f)));
+  const includeSource = (f: string) => {
+    if (!/\.(tsx|ts|html|css)$/.test(f)) return false;
+    if (exporting && /\/(prototype|prototypes|previews)\//.test(f)) return false;
+    if (captureVariant !== undefined && f.startsWith(VARIANT_PREFIX)) {
+      return captureVariant !== null && f.startsWith(captureVariant);
+    }
+    return true;
+  };
+  const sources = projectFiles(root, join(root, "design")).filter(includeSource).map(f => readText(join(root, f)));
   const tokens = loadTokens(root);
   const entry = hasTailwindTokens(root) ? readText(tailwindPath(root)) : null;
   const compiler = await compile((entry ?? `@import "tailwindcss" source(none);\n${tokens ? buildTailwind(tokens) : '@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));'}`) + `\n${extraCss}`, { base: entry !== null ? join(root, "design") : import.meta.dir, customCssResolver: async (id) => id === "tailwindcss" ? Bun.resolveSync("tailwindcss/index.css", import.meta.dir) : undefined, onDependency(path) { readInput?.(path); if (exporting && relative(root, path).split(/[\\/]/).some(p => ["prototype", "prototypes", "previews", ".cdesign"].includes(p))) throw new Error(`Excluded export dependency: ${path}`); } });
@@ -134,7 +144,8 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
   let css = [...assets.keys()].filter(p => p.endsWith(".css")).map(p => `<link rel="stylesheet" href="${p}">`).join("");
   if (config.tailwind) {
     const bundledCss = await Promise.all([...assets].filter(([p]) => p.endsWith(".css")).map(([, b]) => b.text()));
-    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output, review)], { type: "text/css" }));
+    const captureVariant = review ? (file.match(VARIANT_DIR)?.[0] ?? null) : undefined;
+    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output, review, captureVariant)], { type: "text/css" }));
     css = `<link rel="stylesheet" href="${prefix}tailwind.css">`;
   }
   const tokens = !config.tailwind && existsSync(join(root, "design/tokens.css")) ? '<link rel="stylesheet" href="/design/tokens.css">' : "";

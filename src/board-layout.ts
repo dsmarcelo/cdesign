@@ -22,5 +22,8 @@ export function legalPlacement(previous: Rect[], next: Rect[]) {
   return true;
 }
 
-export const placementVersion = (frames: (Rect & { page: string; title?: string })[]) =>
-  JSON.stringify(frames.map(({ id, page, title, x, y, w, h }) => [id, page, title ?? "", x, y, w, h]));
+// An in-place stack addition leaves every rectangle unchanged. A stale drag
+// must still be rejected because the viewer writes the entire frame list.
+export const placementVersion = (frames: (Rect & { page: string; title?: string; stack?: { page: string }[]; originalPage?: string })[]) =>
+  JSON.stringify(frames.map(({ id, page, title, x, y, w, h, stack, originalPage }) =>
+    [id, page, title ?? "", x, y, w, h, ...(stack ? stack.map(item => item.page) : []), ...(originalPage ? [originalPage] : [])]));

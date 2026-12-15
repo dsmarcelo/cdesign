@@ -25,7 +25,7 @@ class ReviewCapture {
   readonly outputs = new Map<string, string>();
   readonly assets = new Map<string, Blob>();
   error?: Error;
-  constructor(readonly root: string) {}
+  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string) {}
 
   fail(error: unknown) {
     this.error ??= error instanceof Error ? error : new Error(String(error));
@@ -72,9 +72,9 @@ class ReviewCapture {
 
 const active = new Map<string, ReviewCapture>();
 
-export function beginReviewCapture(root: string) {
+export function beginReviewCapture(root: string, stagedEntry?: string, variantFolder?: string) {
   const token = randomUUID();
-  const capture = new ReviewCapture(root);
+  const capture = new ReviewCapture(root, stagedEntry, variantFolder);
   active.set(token, capture);
   return { token, capture, close: () => active.delete(token) };
 }

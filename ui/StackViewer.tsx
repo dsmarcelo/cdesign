@@ -8,17 +8,24 @@ export function StackViewer({
   frame,
   onClose,
   onAddToBoard,
+  onIterate,
   onUnstack,
   onFrameLoad,
 }: {
   frame: FlowFrame;
   onClose: () => void;
   onAddToBoard: (item: StackItem) => void;
+  onIterate: (page: string, reference: string, intent: string) => Promise<void>;
   onUnstack?: () => void;
   onFrameLoad?: (iframe: HTMLIFrameElement) => void;
 }) {
   const items = frame.stack && frame.stack.length > 0 ? frame.stack : [{ page: frame.page, title: frame.title }];
-  const [index, setIndex] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const [reference, setReference] = useState("");
+  const [intent, setIntent] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [index, setIndex] = useState(frame.originalPage ? items.length - 1 : 0);
   const [view, setView] = useState<"single" | "grid">("single");
   const [holdingOriginal, setHoldingOriginal] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -40,7 +47,7 @@ export function StackViewer({
   const active = items[safeIdx];
   const stackTitle = frame.title || frame.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
   const activeLabel = itemTitle(active, safeIdx);
-  const canCompareOriginal = !!frame.originalPage;
+  const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -211,6 +218,24 @@ export function StackViewer({
       </div>
 
       <footer className="sv-dock">
+        {active.rationale && <div className="sv-rationale">{active.rationale}</div>}
+        {editing && <form className="sv-iterate" onSubmit={async e => {
+          e.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setError("");
+          try { await onIterate(active.page, reference === active.page ? "" : reference, intent); }
+          catch (e) { setError((e as Error).message); }
+          finally { setBusy(false); }
+        }}>
+          {items.length > 1 && <select aria-label="Combine with" value={reference === active.page ? "" : reference} onChange={e => setReference(e.target.value)}>
+            <option value="">Use this design alone</option>
+            {items.map((item, i) => item.page !== active.page && <option key={i} value={item.page}>Combine with {itemTitle(item, i)}</option>)}
+          </select>}
+          <input aria-label="Design direction" maxLength={4000} placeholder="What should change?" value={intent} onChange={e => setIntent(e.target.value)} />
+          <button type="submit" disabled={busy} className="sv-add-btn">{busy ? "Starting…" : "Create copy"}</button>
+          {error && <span role="alert">{error}</span>}
+        </form>}
         <div className="sv-dock-row">
           <div className="sv-thumbs" role="tablist" aria-label="Designs in stack">
             {items.map((item, i) => {
@@ -256,6 +281,12 @@ export function StackViewer({
               <span>Original</span>
             </button>
           )}
+          <button type="button" className="sv-orig-btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>Iterate</button>
+          {canCompareOriginal && <button type="button" className="sv-orig-btn" title="Draft a request to update the original in Chat" onClick={() => {
+            const text = `Promote the design from ${active.page} to ${frame.originalPage}. Apply the improvements to the original prototype and its canonical components inside design/. Preserve functionality, keep the variant intact, and compare both renders at ${frame.w}×${frame.h} and responsive sizes.`;
+            onClose();
+            dispatchEvent(new CustomEvent("cd-chat-prefill", { detail: { text, append: true } }));
+          }}>Promote in chat</button>}
           <button type="button" className="sv-add-btn" onClick={() => onAddToBoard(active)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <path d="M8 3.5v9M3.5 8h9" />

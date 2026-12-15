@@ -6,6 +6,7 @@ import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite } from "./e
 import { configurePublisher, publishWebsite } from "./publish";
 import { Updater, runtimeFingerprint } from "./updater";
 import { serveDaemon, DEFAULT_PORT } from "./server";
+import { imageFile } from "./chat-images";
 import { screenshot } from "./shot";
 import { previewOf, sourceOfPreview } from "./render";
 import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
@@ -545,6 +546,7 @@ ${now}`);
   case "shot": {
     // cdesign shot [page.html] [--selector css | --selected] [--responsive | --width 1280] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
     const bool = (n: string) => { const i = rest.indexOf(n); if (i >= 0) rest.splice(i, 1); return i >= 0; };
+    const inspect = bool("--inspect"), compare = bool("--compare"), height = +(flag("--height") ?? 900);
     const selected = bool("--selected"), full = bool("--full"), asJson = bool("--json"), responsive = bool("--responsive");
     const selector = flag("--selector"), width = +(flag("--width") ?? 1280), theme = flag("--theme") as "light" | "dark" | undefined;
     const format = (flag("--format") ?? "webp") as "webp" | "jpeg" | "png", y = +(flag("--y") ?? 0), out = flag("--out");
@@ -572,16 +574,30 @@ ${now}`);
     // `page.tsx#venda/cliente` shoots the page with that URL state (a dialog or sheet open), like a flow step does.
     const [base, state] = [file!.split("#")[0], file!.split("#").slice(1).join("#")];
     const url = `http://${reg.id}.localhost:${reg.port}/p/${encodeURI(base)}?raw=1${state ? "#" + state : ""}`;
-    let shot;
+    let shot, inspection;
     try {
-      shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive });
+      if (inspect || compare) {
+        if (sel || responsive || full || y || format !== "webp") fail("Inspection requires a fixed viewport and WebP output.");
+        if (compare && rest.length < 2) fail("Pass two to eight pages to compare.");
+        const response = await fetch(`http://127.0.0.1:${reg.port}/__cd/design-review/inspect?project=${reg.id}`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pages: compare ? rest : [file], w: width, h: height, theme }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Inspection failed.");
+        const image = imageFile(root, result.image);
+        if (!image) throw new Error("Inspection image is missing.");
+        inspection = { width, height, theme: theme ?? "light", frames: result.frames };
+        const note = result.frames.map((f: any, i: number) => `${i+1}. ${f.page} — ${f.issues.join(", ") || "no detected layout issues"}`).join("\n");
+        shot = { data: readFileSync(image.path), mime: image.mime, width: result.width, height: result.height, note };
+      } else shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive });
     } catch (e) { fail((e as Error).message); }
     const dir = join(ensureDataDir(root), "shots");
     mkdirSync(dir, { recursive: true });
     const path = out ? resolve(out) : join(dir, `${Date.now()}.${format === "jpeg" ? "jpg" : format}`);
     writeFileSync(path, shot!.data);
     if (!out) for (const old of readdirSync(dir).sort().slice(0, -20)) rmSync(join(dir, old), { force: true }); // keep the last 20
-    const info = { path, mime: shot!.mime, width: shot!.width, height: shot!.height, bytes: shot!.data.length, note: shot!.note, page: file, selector: sel ?? null, responsive };
+    const info = { path, inspection, mime: shot!.mime, width: shot!.width, height: shot!.height, bytes: shot!.data.length, note: shot!.note, page: file, selector: sel ?? null, responsive };
     console.log(asJson ? JSON.stringify(info) : `${path}\n${info.width}x${info.height} ${info.mime}, ${(info.bytes / 1024).toFixed(1)} KB${info.note ? `\n${info.note}` : ""}`);
     break;
   }
@@ -839,7 +855,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
                                         use a fixed domain; tunnel show | tunnel unset
   close [dir] [--all]                   close the project in the viewer; --all stops the viewer for every project
   page                                  what the user has open in the viewer (page + selected element)
-  shot [page] [--selected|--selector css] [--responsive|--width n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file]
+  shot [page] [--inspect | --compare more-pages...] [--height n] [--selected|--selector css] [--responsive|--width n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file]
                                         screenshot a page or one element (headless Chrome) as a small image file;
                                         --responsive: ONE image with mobile (390), tablet portrait (768) and desktop (1280) side by side
   review                                print the comments the user sent from the viewer
@@ -857,7 +873,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   uninstall [--dry-run] [--yes]       remove a script installation and preserve project data
   update                                check for and install a cdesign update
   skills [get <name>]                    list bundled skills, or read one
-  context [list|find <words>|get <id>|for <path>] [--offset n]
+  context [list|find <words>|get <id>|for <path>|component <name>] [--offset n]
                                         discover guidance/contracts; --full prints legacy inventories
   serve [dir] [--port n]                run the viewer in the foreground (it normally starts by itself)`);
 }

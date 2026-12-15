@@ -115,6 +115,11 @@ body.hl #lside{display:none}
 /* Suggestions follow the last message inside the scrolling list. */
 .cc-suggest:empty{display:none}
 .cc-suggest,.cc-suggest .review-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:100%}
+.review-settings{width:100%;font-size:12px;color:var(--mut);padding:4px 2px}
+.review-settings summary{cursor:pointer}
+.review-settings label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0;color:#ddd}
+.review-settings select{font:inherit;color:inherit;background:#222;border:1px solid var(--line);border-radius:6px;padding:4px;width:104px}
+.review-settings small,.review-kind{font-size:11px;color:var(--mut)}
 .cc-suggest .review-actions button{max-width:100%;height:28px;padding:0 10px;border:1px solid var(--line);border-radius:999px;background:none;color:#d4d4d4;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (hover:hover){.cc-suggest .review-actions button:not(:disabled):hover{background:var(--line);color:#fafafa}}
 .cc-suggest small{padding:0 4px;color:var(--mut);font-size:12px}
@@ -169,7 +174,7 @@ body.hl #lside{display:none}
 .cc-cmd small{color:var(--mut);font-size:11px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cc-cmd.on::after{content:none}
 /* notices: compaction, cleared context */
-.cc-msg.notice{align-self:center;max-width:100%;padding:2px 8px;background:none;color:var(--mut);font-size:12px;text-align:center;white-space:normal}
+.cc-msg.notice{align-self:center;max-width:100%;padding:2px 8px;background:none;color:var(--mut);font-size:12px;text-align:center;white-space:normal;overflow-wrap:anywhere}
 .cc-msg.notice[data-status=inProgress]::after{content:"";display:inline-block;width:6px;height:6px;margin-left:6px;border-radius:50%;background:#38bdf8;vertical-align:middle}
 .cc-msg.notice[data-status=failed]{color:var(--bad)}
 /* headings and tables in agent output (for example /context) */

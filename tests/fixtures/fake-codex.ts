@@ -23,12 +23,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let turn = 0, interrupted = false, ignore = false, decide: ((r: any) => void) | null = null;
 async function run(text: string, id: string) {
   const msg = { id: "m" + id, type: "agentMessage", text: "" };
-  const takesMode = text.startsWith("Design 5 distinct takes on ") && existsSync("takes-test-mode")
+  const takesMode = /^(Design 5 distinct takes on |Improve the isolated copies|Repair only the identified)/.test(text) && existsSync("takes-test-mode")
     ? readFileSync("takes-test-mode", "utf8") : null;
-  if (takesMode) {
+  if (takesMode && (takesMode !== "repair" || text.startsWith("Repair only"))) {
     const entries = [...text.matchAll(/Entry: (design\/prototype\/variants\/[^\n]+\.html)$/gm)];
+    const green = text.startsWith("Repair only") ? 100 : text.includes('"combineWith":"design') ? 140 : 67;
     for (const [i, [, entry]] of entries.entries())
-      writeFileSync(entry, readFileSync(entry, "utf8") + `\n<!-- fixture staged work ${i + 1} -->`);
+      writeFileSync(entry, readFileSync(entry, "utf8") + `\n<!-- fixture staged work ${i + 1} --><style>body{background:rgb(${i * 42},${green},120)}</style>`);
   }
   note("turn/started", { threadId: thr, turn: { id, status: "inProgress", items: [] } });
   if (text.split("\n\n", 1)[0].includes("edit")) writeFileSync("fake-agent-edit.txt", "edited by fake codex " + Date.now());
@@ -84,9 +85,23 @@ async function review(text: string, id: string, sandbox?: { type?: string; netwo
   if (answer?.result?.decision === "accept" || sandbox?.type !== "readOnly" || sandbox.networkAccess !== false)
     writeFileSync("review-should-never-write.txt", "A review unexpectedly had write access");
   let result: any[] = [];
-  if (text.includes("Captured evidence JSON:")) {
+  if (text.startsWith("Compare rendered designs") && existsSync("takes-test-mode")) {
+    const mode = readFileSync("takes-test-mode", "utf8");
+    if (mode === "critique-fail") process.exit(3);
+    if (mode === "repair") result.push("Design 1: increase label contrast");
+  }
+  if (text.startsWith("Plan ")) {
+    result = Array.from({ length: Number(text.split(" ")[1]) }, (_, i) => ({
+      name: "Concept " + (i + 1), hypothesis: "Simplify ordering", layout: "Action first", preserve: "Labels", avoid: "Clutter",
+    }));
+  } else if (text.includes("Captured evidence JSON:")) {
     const raw = JSON.parse(text.split("Captured evidence JSON:\n")[1]);
     for (const f of raw.manifest) {
+      if ((f.id === "html" || f.id === "page") && text.includes("Test structural preview")) {
+        result.push({ frameId: f.id, kind: "structural", evidence: "The action is hard to find.", impact: "Slower ordering.",
+          correction: "Group the order actions", priority: 5, verification: "Check the order controls together.", relatedFrameIds: [] });
+        continue;
+      }
       if (f.id === "html") {
         const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "First");
         if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "First button has weak contrast.", impact: "Hard to read the primary action.",

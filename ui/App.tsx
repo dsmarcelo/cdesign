@@ -1009,7 +1009,8 @@ export function App() {
     const on = () => showChatRef.current();
     addEventListener("cd-apply-comment", on);
     addEventListener(CHAT_PREFILL_EVENT, on);
-    return () => { removeEventListener("cd-apply-comment", on); removeEventListener(CHAT_PREFILL_EVENT, on); };
+    addEventListener("cd-open-chat", on);
+    return () => { removeEventListener("cd-apply-comment", on); removeEventListener(CHAT_PREFILL_EVENT, on); removeEventListener("cd-open-chat", on); };
   }, []);
 
   const setWidth = (w: string) => {
@@ -1426,6 +1427,7 @@ export function App() {
       </aside>
 
       <Canvas
+        generationSettings={{ agent: reviewAgent, theme }}
         visible={inMap}
         flow={activeFlow}
         files={files}

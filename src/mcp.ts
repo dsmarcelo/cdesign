@@ -24,7 +24,31 @@ async function cli(args: string[]) {
 /** split "tokens set color/x --usage 'a b'" like a shell would (quotes only) */
 const split = (s: string) => [...s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 
+const viewport = {
+  width: { type: "integer", minimum: 200, maximum: 4000 },
+  height: { type: "integer", minimum: 200, maximum: 4000 },
+  theme: { type: "string", enum: ["light", "dark"] },
+};
 const tools = [
+  ...[
+    ["inspect_frame", "Inspect a prototype page including its #state, screenshot, source tags, layout warnings and related design context."],
+    ["preview_variant", "Render a staged or published variant page in its own viewport without adding it to the canvas."],
+    ["validate_frame", "Check a rendered page for runtime errors, overflow, broken images, clipping and action visibility. Returns heuristics and a screenshot."],
+  ].map(([name, description]) => ({
+    name, description, inputSchema: { type: "object", properties: { page: { type: "string" }, ...viewport }, required: ["page"] },
+  })),
+  {
+    name: "compare_frames", description: "Render two to eight prototype pages or hash states at a common size in a numbered comparison sheet.",
+    inputSchema: { type: "object", properties: { pages: { type: "array", items: { type: "string" }, minItems: 2, maxItems: 8 }, ...viewport }, required: ["pages"] },
+  },
+  {
+    name: "inspect_component", description: "Get a component contract, preview and usage list with a rendered sample of up to three pages.",
+    inputSchema: { type: "object", properties: { query: { type: "string" }, offset: { type: "integer", minimum: 0 }, ...viewport }, required: ["query"] },
+  },
+  {
+    name: "design_context", description: "Retrieve project identity, page dependencies and relevant guidance and tokens by keyword.",
+    inputSchema: { type: "object", properties: { page: { type: "string" }, query: { type: "string" } } },
+  },
   {
     name: "open",
     description: "Start the viewer (scaffolds design/ if missing); return compact directions and the current page/selection. Call first, then retrieve relevant context.",
@@ -100,12 +124,45 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; title?: string; };
+  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; title?: string; };
   let text: string;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
     case "context": text = await cli(["context", a.action ?? "list", ...(a.query ? [a.query] : []), "--offset", String(a.offset ?? 0)]); break;
     case "page": text = await cli(["page"]); break;
+    case "design_context": {
+      const parts = [await cli(["context", "get", "design-system#overview"])];
+      if (a.page) parts.push(await cli(["context", "for", a.page.split("#")[0]]));
+      if (a.query) parts.push(await cli(["context", "find", a.query]), await cli(["tokens", "search", ...a.query.split(/\s+/)]));
+      text = parts.join("\n\n");
+      break;
+    }
+    case "inspect_component":
+    case "inspect_frame":
+    case "preview_variant":
+    case "validate_frame":
+    case "compare_frames": {
+      let pages = req.params.name === "compare_frames" ? a.pages : [a.page];
+      if (req.params.name === "inspect_component") {
+        text = await cli(["context", "component", a.query ?? "", "--offset", String(a.offset ?? 0)]);
+        let component;
+        try { component = JSON.parse(text); } catch { return { content: [{ type: "text", text }], isError: true }; }
+        pages = [...new Set<string>([component.preview, ...component.usedIn].filter(Boolean))].slice(0, 3);
+        if (!pages.length) break;
+      }
+      if (!Array.isArray(pages) || !pages.length || pages.length > 8 ||
+        pages.some(page => typeof page !== "string" || !page.startsWith("design/")) ||
+        [a.width ?? 1280, a.height ?? 900].some(n => !Number.isInteger(n) || n < 200 || n > 4000) ||
+        !["light", "dark"].includes(a.theme ?? "light")) throw new Error("Invalid preview or dimensions.");
+      const output = await cli(["shot", "--json", pages.length > 1 ? "--compare" : "--inspect", ...pages as string[],
+        "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light"]);
+      try {
+        const shot = JSON.parse(output);
+        if (req.params.name === "inspect_frame") text = await cli(["context", "for", pages[0]!.split("#")[0]]);
+        return { content: [{ type: "image", data: readFileSync(shot.path).toString("base64"), mimeType: shot.mime },
+          { type: "text", text: [text, JSON.stringify(shot.inspection)].filter(Boolean).join("\n") }] };
+      } catch { return { content: [{ type: "text", text: output }], isError: true }; }
+    }
     case "screenshot": {
       const args = ["shot", "--json"];
       if (a.page) args.push(a.page);

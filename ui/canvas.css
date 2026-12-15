@@ -256,7 +256,7 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   background:rgba(14,14,14,.92);border-top:1px solid rgba(255,255,255,.06);
 }
 .sv-dock-row{
-  display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:14px;
+  display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:14px;max-width:100%;overflow-x:auto;
   background:#181818;border:1px solid rgba(255,255,255,.10);box-shadow:0 10px 30px rgba(0,0,0,.5);
 }
 .sv-thumbs{display:flex;align-items:center;gap:6px}
@@ -295,5 +295,10 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
   .sv-dims,.sv-zoom,.sv-stack-title,.sv-unstack{display:none}
   .sv-bar{grid-template-columns:auto 1fr auto;padding:0 10px}
   .sv-stage{padding:12px}
-  .sv-dock-row{max-width:100%;overflow-x:auto}
 }
+.sv-iterate{display:flex;align-items:center;flex-wrap:wrap;gap:8px;width:min(760px,94vw)}
+.sv-iterate input,.sv-iterate select{height:36px;border:1px solid var(--line);border-radius:8px;color:#eee;background:#191919;font-size:13px;padding:0 10px;min-width:0}
+.sv-iterate input{flex:1 1 180px}
+.sv-iterate select{max-width:220px}
+.sv-iterate [role=alert]{width:100%;color:#fca5a5;font-size:12px}
+.sv-rationale{font-size:12px;line-height:1.4;color:#ccc;max-width:min(90vw,720px);overflow:auto;max-height:4.2em}

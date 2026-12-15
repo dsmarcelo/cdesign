@@ -8,7 +8,7 @@ import { insideProject } from "./modes";
  * the canvas at x/y with its own device size w×h. The viewer writes positions and sizes when the user drags or
  * resizes a frame; agents may add frames too. Older files with `steps`/`links` are read as frames (screens only).
  */
-export type StackItem = { page: string; title?: string };
+export type StackItem = { page: string; title?: string; rationale?: string };
 export type FlowFrame = { id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; file: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 
@@ -56,7 +56,8 @@ function parseStack(root: string, raw: unknown, frameId: string, errors: string[
     if (!p) continue;
     checkPage(root, p, frameId, errors);
     const t = str(entry?.title);
-    items.push({ page: p, ...(t ? { title: t } : {}) });
+    const rationale = str(entry?.rationale)?.slice(0, 600);
+    items.push({ page: p, ...(t ? { title: t } : {}), ...(rationale ? { rationale } : {}) });
   }
   return items.length > 1 ? items : undefined;
 }

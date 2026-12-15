@@ -14,6 +14,8 @@ export type ShotOpts = {
   maxHeight: number; // page shots taller than this (CSS px) are cropped from the top; 0 = never crop
   y: number; // page shots: start this many CSS px from the top
   captureReview?: { height: number; inspect: string; inspectOnly?: boolean; token: string };
+  comparison?: { label: string; width: number; shot: ShotResult }[];
+  validate?: boolean;
   responsive?: boolean; // one image with mobile, tablet (portrait) and desktop side by side; `width` is ignored
 };
 /** Device viewports for `responsive` shots: iPhone-size phone, tablet in portrait, desktop. */
@@ -22,7 +24,7 @@ export const RESPONSIVE_SIZES = [
   { label: "Tablet (portrait)", width: 768, height: 1024 },
   { label: "Desktop", width: 1280, height: 800 },
 ] as const;
-export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown };
+export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[] };
 
 const CANDIDATES = [
   process.env.CDESIGN_CHROME,
@@ -107,6 +109,14 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     };
 
     await cmd("Page.enable");
+    const issues: string[] = [];
+    if (o.validate) {
+      events.push((m) => {
+        if (m.sessionId === sessionId && m.method === "Runtime.exceptionThrown" && issues.length < 5)
+          issues.push("Runtime error: " + String(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text).slice(0, 200));
+      });
+      await cmd("Runtime.enable");
+    }
     let responseStatus = 0;
     const inFlight = new Set<string>();
     let networkChange = Date.now();
@@ -173,8 +183,23 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     }
 
     let x = 0, y = 0, w: number, h: number, note = "";
+    if (o.validate) issues.push(...await ev(`(() => {
+      const issues = [];
+      if (!document.body.innerText.trim() && !document.querySelector("img,canvas,svg,video")) issues.push("Empty page");
+      if (document.documentElement.scrollWidth > innerWidth + 2) issues.push("Horizontal overflow");
+      if ([...document.images].some(i => i.complete && i.currentSrc && !i.naturalWidth)) issues.push("Broken image");
+      const controls = [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')]
+        .filter(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+      if (!controls.some(el => el.getBoundingClientRect().top < innerHeight)) issues.push("No action above fold");
+      if (controls.some(el => el.scrollWidth > el.clientWidth + 2 && el.clientWidth && getComputedStyle(el).overflowX === "hidden")) issues.push("Clipped control");
+      if (controls.some(el => {
+        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        return x > 0 && x < innerWidth && y > 0 && y < innerHeight && !el.contains(document.elementFromPoint(x,y));
+      })) issues.push("Possibly obscured control");
+      return issues;
+    })()`));
     const review = o.captureReview ? await ev(o.captureReview.inspect) : undefined;
-    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review };
+    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues };
     if (o.captureReview) { w = o.width; h = height; }
     else if (o.selector) {
       const r = await ev(`(() => {
@@ -207,10 +232,11 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     const { data } = await cmd("Page.captureScreenshot", params);
     if (scale < 1 && !note) note = `scaled to ${Math.round(scale * 100)}% to fit ${o.maxEdge}px`;
     send("Target.closeTarget", { targetId }).catch(() => {});
-    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review };
+    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues };
   };
 
   try {
+    if (o.comparison) return await compose(send, o.comparison, o);
     if (!o.responsive) return await shoot(o, o.captureReview?.height ?? 900);
     // Capture each device at its natural size (lossless, never downscaled), then compose one labelled image.
     const parts: { label: string; width: number; shot: ShotResult }[] = [];
@@ -228,25 +254,30 @@ type Send = (method: string, params?: object, sessionId?: string) => Promise<any
 async function compose(send: Send, parts: { label: string; width: number; shot: ShotResult }[], o: ShotOpts): Promise<ShotResult> {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-  const items = parts.map((p) => ({ label: `${p.label} ${p.width}px`, src: `data:image/png;base64,${p.shot.data.toString("base64")}`, w: p.shot.cssWidth, h: p.shot.cssHeight }));
+  const items = parts.map((p) => ({ label: `${p.label} ${p.width}px`, src: `data:${p.shot.mime};base64,${p.shot.data.toString("base64")}`, w: p.shot.cssWidth, h: p.shot.cssHeight }));
   const r = await send("Runtime.evaluate", {
     expression: `(async () => {
       const items = ${JSON.stringify(items)}, gap = 40, pad = 24, maxEdge = ${o.maxEdge}, mime = ${JSON.stringify(`image/${o.format}`)};
       const imgs = await Promise.all(items.map((it) => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('compose failed')); i.src = it.src; })));
-      const W = pad * 2 + gap * (items.length - 1) + items.reduce((a, it) => a + it.w, 0);
-      const H = pad * 2 + 40 + Math.max(...items.map((it) => it.h));
-      const s = Math.min(1, maxEdge / Math.max(W, H)), f = 1 / s; // f: size labels/borders so they stay readable after downscaling
+      const cols = Math.min(3, items.length), rows = Math.ceil(items.length / cols);
+      const widths = Array.from({length:cols}, (_, i) => Math.max(...items.filter((_, k) => k % cols === i).map(it => it.w)));
+      const rowHeight = Math.max(...items.map(it => it.h));
+      const W = pad * 2 + gap * (cols - 1) + widths.reduce((sum,w) => sum + w, 0);
+      const s = Math.min(1, maxEdge / W, (maxEdge - 34 * rows) / (2 * pad + rows * rowHeight + gap * (rows - 1))), f = 1 / s;
+      const H = 2 * pad + rows * (rowHeight + 34 * f) + gap * (rows - 1);
       const c = document.createElement('canvas'); c.width = Math.round(W * s); c.height = Math.round(H * s);
       const g = c.getContext('2d'); g.scale(s, s); g.imageSmoothingQuality = 'high';
       g.fillStyle = '#e5e7eb'; g.fillRect(0, 0, W, H);
       g.font = 'bold ' + 15 * f + 'px sans-serif'; g.textBaseline = 'alphabetic';
       let x = pad;
       items.forEach((it, k) => {
-        g.fillStyle = '#374151'; g.fillText(it.label, x, pad + 14 * f);
-        const y = pad + 40;
+        const col = k % cols;
+        if (!col) x = pad;
+        const y = pad + Math.floor(k / cols) * (rowHeight + 34 * f + gap) + 34 * f;
+        g.fillStyle = '#374151'; g.fillText(it.label, x, y - 12 * f, widths[col]);
         g.drawImage(imgs[k], x, y, it.w, it.h);
         g.strokeStyle = '#9ca3af'; g.lineWidth = f; g.strokeRect(x - f / 2, y - f / 2, it.w + f, it.h + f);
-        x += it.w + gap;
+        x += widths[col] + gap;
       });
       return { url: c.toDataURL(mime, 0.8), w: c.width, h: c.height };
     })()`,

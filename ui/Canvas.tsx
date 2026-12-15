@@ -173,6 +173,7 @@ const Icon = ({ d, fill }: { d: string; fill?: boolean }) => (
  * hands the pointer to the pages so they scroll and respond like the real app.
  */
 export function Canvas({
+  generationSettings,
   visible,
   flow,
   files,
@@ -193,6 +194,7 @@ export function Canvas({
   runningPages,
   onEmptyClick,
 }: {
+  generationSettings: { agent: { id: string }; theme: string };
   visible: boolean;
   flow: Flow | null;
   files: string[];
@@ -711,7 +713,8 @@ export function Canvas({
       const item = target.stack[i];
       const slot = i === 0 ? { x: target.x, y: target.y } : nextSlot([...others, ...expanded]);
       const nextId = i === 0 ? target.id : uniqueId([...others, ...expanded], item.title || item.page.split("/").pop()!.replace(/\.(tsx|html)$/, ""));
-      expanded.push({ id: nextId, page: item.page, ...(item.title ? { title: item.title } : {}), x: slot.x, y: slot.y, w: target.w, h: target.h });
+      const title = item.page === target.originalPage ? target.title : item.title;
+      expanded.push({ id: nextId, page: item.page, ...(title ? { title } : {}), x: slot.x, y: slot.y, w: target.w, h: target.h });
     }
     const next = [...others, ...expanded];
     setFrames(next);
@@ -726,9 +729,9 @@ export function Canvas({
     const take = list.find((f) => f.id === id);
     if (take && isTake(take) && flowId) {
       // A rejected take also loses its copied sources, so the server removes the frame and the files together.
-      reviewAPI(`/${flowId}/discard`, { frameId: id }).then(() => {
-        setFrames(framesRef.current.filter((f) => f.id !== id));
-        onToast?.(`Discarded ${frameTitle(take)}.`);
+      reviewAPI(`/${flowId}/discard`, { frameId: id }).then(({ frames }) => {
+        setFrames(frames);
+        onToast?.(`Discarded alternatives for ${frameTitle(take)}.`);
       }).catch((e: Error) => onToast?.(e.message));
     } else {
       setFrames(next);
@@ -824,7 +827,7 @@ export function Canvas({
       else if (!modified && key === "enter" && (selected || picked)) {
         const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
         if (f) {
-          if (f.stack && f.stack.length > 1) setOpenStackId(f.id);
+          if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
           else onOpen(f.page);
         }
       } else if (!modified && e.shiftKey && (e.code === "Digit1" || key === "!")) fit();
@@ -1103,14 +1106,14 @@ export function Canvas({
                           </>
                         )}
                         <span className="frame-acts">
-                          <button type="button" title={stacked ? "Open stack viewer" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked ? setOpenStackId(f.id) : onOpen(f.page)}>
+                          <button type="button" title={stacked ? "Open stack viewer" : f.originalPage ? "Compare with original" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked || f.originalPage ? setOpenStackId(f.id) : onOpen(f.page)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
                           <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
                             <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
                           </button>
                           {isTake(f) ? (
-                            <button type="button" title="Discard this take and delete its files (Delete)" aria-label={`Discard ${frameTitle(f)}`} onClick={() => removeFrame(f.id)}>
+                            <button type="button" title={stacked && f.originalPage ? "Discard generated alternatives and keep the original (Delete)" : "Discard this take and delete its files (Delete)"} aria-label={`Discard ${frameTitle(f)}`} onClick={() => removeFrame(f.id)}>
                               <Icon d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5M7 7v3.5M9 7v3.5" />
                             </button>
                           ) : (
@@ -1209,6 +1212,14 @@ export function Canvas({
             return sf ? (
               <StackViewer
                 frame={sf}
+                onIterate={async (page, reference, intent) => {
+                  const result = await reviewAPI(`/${flowId}/action`, {
+                    ...generationSettings, actionId: "duplicate", generate: true, targetId: sf.id, intent,
+                    picks: [{ frameId: sf.id, label: frameTitle(sf) }], iterate: { page, reference },
+                  });
+                  setOpenStackId(null);
+                  dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
+                }}
                 onClose={() => setOpenStackId(null)}
                 onFrameLoad={onFrameLoad}
                 onAddToBoard={(item) => {

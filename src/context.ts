@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { previewOf } from "./render";
-import { components as componentIndex, tsxInfo, directComponents } from "./modes";
+import { componentCatalog } from "./catalog";
+import { listPages, components as componentIndex, tsxInfo, directComponents } from "./modes";
 import { readConfig } from "./project";
 import { componentPreview } from "./previews";
 
@@ -72,6 +73,17 @@ function entries(root: string): Entry[] {
 export function context(root: string, action = "list", query = "", offset = 0): string {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("offset must be a non-negative integer");
   const all = entries(root);
+  if (action === "component") {
+    const entry = all.find(e => e.kind === "component" && [e.id, e.file, e.title].includes(query));
+    if (!entry) throw new Error("Unknown component. Use context find to locate its contract.");
+    const catalog = componentCatalog(root);
+    const component = catalog.groups.flatMap(g => g.components).find(c => c.file === entry.file);
+    const pages = listPages(root);
+    const usedIn = component?.usedIn ?? pages.filter(page => page.endsWith(".html") &&
+      [...read(root, page).matchAll(/<c-([\w-]+)/gi)].some(match => match[1] === entry.title));
+    const preview = component?.previewFile ?? previewOf(entry.file);
+    return JSON.stringify({ contract: entry.body.slice(0, CHARS), preview: pages.includes(preview) ? preview : null, usedIn: usedIn.slice(offset, offset + PAGE), total: usedIn.length });
+  }
   if (action === "get") {
     const entry = all.find(e => e.id === query);
     if (!entry) throw new Error(`Unknown context id: ${query}. Use context find <words>.`);
@@ -87,7 +99,7 @@ export function context(root: string, action = "list", query = "", offset = 0): 
     const rows = [...(own ? [`Contract: ${own.id}`] : []), ...[...names].map(n => `Dependency: component/${n}`), ...related.map(e => `Guidance: ${e.id}`)];
     return `${rel}\nShared setup: ${readConfig(root).mode === "react" ? "design/tailwind.css (Tailwind tokens/themes) or design/styles.css and design/tokens.css (plain CSS)" : "design/_head.html"}\n${list(rows, offset, `context for ${JSON.stringify(query)}`)}\nDependencies are references, not expanded source. Search for task-specific patterns with context find.`;
   }
-  if (action !== "list" && action !== "find") throw new Error("Use context [list|find <words>|get <id>|for <path>] [--offset n]");
+  if (action !== "list" && action !== "find") throw new Error("Use context [list|find <words>|get <id>|for <path>|component <name>] [--offset n]");
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = all.filter(e => action === "list" ? e.kind !== "section" : terms.every(t => `${e.id} ${e.title} ${e.body}`.toLowerCase().includes(t)));
   if (action === "find") {

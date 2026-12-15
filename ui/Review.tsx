@@ -108,6 +108,8 @@ const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
 };
 
 export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
+  const [intensity, setIntensity] = useState("improve");
+  const [exploration, setExploration] = useState("mixed");
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => ssGet(storage) || "");
@@ -223,17 +225,31 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setStarting(true);
     setError("");
     try {
-      const result = await reviewAPI(`/${flowId}/action`, { ...action, picks, agent, theme, liveStates, intent: getIntent?.() });
+      const result = await reviewAPI(`/${flowId}/action`, { ...action, picks, agent, theme, liveStates, intent: getIntent?.(),
+        generate: true, mode: action.actionId === "takes" ? exploration : intensity });
       if (result.added) onNewFrames(result.added);
       if (result.review) openReview(result.review);
       if (result.conversationId) {
         dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
-        setNotice("The takes will appear on the board when the agent finishes. Follow progress in Chat.");
+        setNotice("Follow progress in Chat. Verified designs will appear on the board.");
       }
       if (result.focus) onFocus({ frameId: result.focus, page: result.focusPage, original: true, turn: Date.now() });
       if (result.matches) { setMatch(result); setSelectedMatches(result.matches.map((_: Compatible, i: number) => i)); }
     } catch (e) { setError((e as Error).message); }
     finally { actionRunning.current = false; setStarting(false); }
+  }
+
+  async function previewFinding() {
+    if (!finding || !frame || starting) return;
+    setStarting(true);
+    setError("");
+    try {
+      const result = await reviewAPI(`/${id}/preview`, { findingId: finding.id, revision: finding.revision, agent });
+      exitStepping();
+      if (!flowId) location.hash = "flow:" + result.flowId;
+      dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
+    } catch (e) { setError((e as Error).message); }
+    finally { setStarting(false); }
   }
 
   async function applyMatches() {
@@ -273,7 +289,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setStarting(true);
     sequence.current++;
     try {
-      const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, picks, agent, liveStates: getFrameStates?.() });
+      const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, picks, agent, brief: getIntent?.(), liveStates: getFrameStates?.() });
       openReview(next);
     } catch (e) { setError((e as Error).message); }
     finally { setStarting(false); }
@@ -541,6 +557,20 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
           {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
         </button>
         {ranked.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
+        {actions.some(a => a.actionId === "duplicate") && <details className="review-settings">
+          <summary>Design options</summary>
+          <label>Duplicate and improve
+            <select value={intensity} onChange={e => setIntensity(e.target.value)}>
+              <option value="polish">Polish</option><option value="improve">Improve</option><option value="reimagine">Reimagine</option>
+            </select>
+          </label>
+          {actions.some(a => a.actionId === "takes") && <label>5 takes
+            <select value={exploration} onChange={e => setExploration(e.target.value)}>
+              <option value="mixed">Mixed</option><option value="visual">Visual</option><option value="ux">UX</option>
+            </select>
+          </label>}
+          <small>Type a focus or direction in the composer before choosing an action.</small>
+        </details>}
         {more.length > 0 && <button type="button" role="listitem" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)}>More…</button>}
         {showMore && more.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
       </div> : <small>Add a page to a flow to start reviewing.</small>}
@@ -608,6 +638,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
           {session.status === "complete" && !finding && <p role="status" className="review-desc">No actionable findings in the captured screens.</p>}
 
           {finding && frame && <>
+            {finding.kind && <small className="review-kind">{finding.kind === "experience" ? "Task flow" : finding.kind === "structural" ? "Structure" : "Visual detail"}</small>}
             <h2>{finding.correction}</h2>
             <p className="review-desc">{finding.evidence}</p>
             {finding.limitation && <small className="review-limit">{finding.limitation}</small>}
@@ -622,6 +653,10 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
 
             <div className="review-foot">
               <div className="review-foot-left">
+                {!canPreview && finding.decision !== "applied" &&
+                  <button type="button" className="review-orig" disabled={starting || sending || finding.refining} onClick={previewFinding}>
+                    {starting ? "Starting…" : flowId ? "Generate preview" : "Preview in new flow"}
+                  </button>}
                 {canPreview && <button type="button" className="review-orig" aria-pressed={original} title="Hold O to see the original"
                   onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true); }}
                   onLostPointerCapture={() => setOriginal(false)} onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)}

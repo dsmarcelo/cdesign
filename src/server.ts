@@ -493,6 +493,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           let body: any;
           try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
           const origin = `http://${project.id}.localhost:${server.port}`;
+          if (id === "inspect" && !action) return json(await review.inspect(origin, body));
           if (!id) return json(review.start(origin, body), 202);
           if (action === "options") return json({ actions: review.actions(id, body) });
           if (action === "rank") return json({ actions: await review.rankActions(id, body) });
@@ -500,6 +501,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "discard") return json(review.discard(id, body));
           if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
           if (action === "decide") return json(review.decide(id, body));
+          if (action === "preview") return json(await review.previewFinding(origin, id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
           if (action === "apply") return json(await review.apply(origin, id, body));
         }
@@ -578,7 +580,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (p.endsWith("/send") || p.endsWith("/retry")) {
             if (updating) return json({ error: "Wait for cdesign to finish updating." }, 409);
             pendingChatStarts++;
-            try { return json(await (p.endsWith("/retry") ? reviewOf(project).retryChat(body) : chat.send(body)), 202); }
+            try { return json(await (p.endsWith("/retry") ? reviewOf(project).retryChat(`http://${project.id}.localhost:${server.port}`, body) : chat.send(body)), 202); }
             finally { pendingChatStarts--; }
           }
           if (p.endsWith("/settings")) return json(await chat.setSettings(body));
@@ -681,7 +683,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
     if (p === "/__cd/tailwind.css") {
       try {
-        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput);
+        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput, capture ? (capture.variantFolder ?? null) : undefined);
         capture?.generated(p, css);
         return capture ? captureBody(css, "text/css") : new Response(css, { headers: { "content-type": "text/css", "cache-control": "no-store" } });
       } catch (e) { return capture ? captureFailure(e) : new Response(String(e), { status: 500 }); }
@@ -822,7 +824,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
     if (isPreview) {
-      if (!listPages(root).includes(rel)) return new Response("not a preview entry for this mode", { status: 404 });
+      if (capture?.stagedEntry !== rel && !listPages(root).includes(rel)) return new Response("not a preview entry for this mode", { status: 404 });
       let html: string;
       try {
         if (capture && rel.endsWith(".tsx")) {

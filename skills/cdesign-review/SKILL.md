@@ -4,6 +4,11 @@ description: Review cdesign prototypes for design-system alignment, responsive b
 ---
 # Review a cdesign surface
 
+Use `cdesign shot <page>#state --inspect --width 390 --height 844 --json` for a fixed-size screenshot, source tags and layout warnings. Compare two to eight screens at the same viewport with `cdesign shot --compare <page> <alternative> --width 390 --height 844`. Use `cdesign context component <name>` to locate contracts, previews and uses. MCP equivalents include `inspect_frame`, `compare_frames`, `validate_frame`, `preview_variant`, `inspect_component` and `design_context`.
+
+For isolated generation tasks, work only in the assigned variant folders, including their local component copies. Keep original screens, shared sources outside the copies, flow files and ownership metadata unchanged. The viewer appends completed designs to the source stack and records warnings or recovery paths in chat. Check the generation notice before reporting publication. Treat each direction as a distinct product hypothesis. Compare the renders against the brief, then verify primary tasks and responsive layouts. Apply canonical component edits only during an authorized implementation or promotion.
+
+
 Scope the review to the requested target. Use `cdesign page` for a vague location, `context for <path>` to map direct dependencies, and `context find`/`get` for relevant rules and contracts. Do not load the entire library or imported reference bundles by default.
 
 Read `design/cdesign.json` to identify React TSX versus HTML mode and Tailwind versus plain CSS. React entries must use TSX; component contracts use JSDoc and typed props. Component previews preferably use a same-file named `Preview` export; separate default-export `previews/Name.preview.tsx` entries remain supported. Verify the effective preview (inline takes precedence when opening a component) and supported variants/states. HTML contracts/previews retain their existing conventions.

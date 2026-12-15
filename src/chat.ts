@@ -8,7 +8,7 @@ import { resolveContext, withContext, type ContextRef } from "./chat-context";
 import { readCachedCapabilities, writeCachedCapabilities } from "./chat-cache";
 import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
-import { discardTakes, publishTakes, type TakesAttempt } from "./review-variants";
+import { takesPublished, publishTakes, type TakesAttempt } from "./review-variants";
 import { readFlow } from "./flows";
 export type { Conversation };
 
@@ -33,9 +33,11 @@ export type ChatEvent =
 /** `cid` is the conversation an event belongs to. */
 type Logged = ChatEvent & { seq: number; cid?: string };
 
-type SendOptions = { takes?: TakesAttempt; replay?: Conversation["items"][number] };
+type GenerationTurn = { text: string; images: TurnImage[]; repair?: boolean };
+export type Generation = (phase: "plan" | "check" | "final", progress: (message: string) => void, signal: AbortSignal) => Promise<GenerationTurn | null>;
+type SendOptions = { published?: () => void; generation?: Generation; takes?: TakesAttempt; replay?: Conversation["items"][number] };
 type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
-type ActiveRun = { cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
+type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
 const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
@@ -45,6 +47,14 @@ function readFull(root: string): boolean {
 }
 
 const cap = (s: string, max: number) => (s.length > max ? s.slice(-max) : s);
+function generationNotice(takes: TakesAttempt, status: TurnStatus, error?: string | null) {
+  const warnings = takes.deck.stack?.some(entry => entry.rationale?.startsWith("Warning:"));
+  const text = status === "completed"
+    ? `Added designs to the stack on ${takes.recipe.flowId} (${(takes.recipe.duplicates ?? [takes.recipe.source]).map(f => f.id).join(", ")}).${warnings ? " Review comparison warnings before promoting." : ""}`
+    : `Generation ${status}. ${error || ""} Staged files kept for recovery:\n${takes.deck.stack?.map(item => item.page).join("\n")}`;
+  return { id: "stage-" + rid(), kind: "notice" as const, text, status };
+}
+
 const rid = () => Math.random().toString(36).slice(2, 10);
 
 /** Reducer shared in spirit with ui/chat.js: the snapshot is exactly the events applied in order. */
@@ -175,19 +185,24 @@ export class ProjectChat {
         c.last = "interrupted";
         c.error = INTERRUPTED;
         if (c.takes) {
-          if (readFlow(root, c.takes.recipe.flowId).frames.some((f) => f.id === c.takes!.deck.id && f.page === c.takes!.deck.page)) {
+          if (takesPublished(readFlow(root, c.takes.recipe.flowId).frames, c.takes)) {
             c.last = "completed";
             c.error = null;
           } else {
             c.stopUnconfirmed = true;
             c.error = "Interrupted before cdesign could confirm that the provider stopped. The unfinished takes are still staged.";
           }
+          c.items.push(generationNotice(c.takes, c.last, c.error));
         }
         for (const it of c.items) if (it.status === "inProgress") it.status = "interrupted";
         saveConversation(root, c);
       }
       this.convs.set(c.id, c);
     }
+  }
+
+  isStagedEntry(file: string) {
+    return [...this.runs.keys()].some(id => this.convs.get(id)?.takes?.deck.stack?.some(item => item.page.split("#")[0] === file));
   }
 
   get busy() { return this.runs.size > 0 || this.reviewActive; }
@@ -207,7 +222,7 @@ export class ProjectChat {
   private reviewAbort?: (reason: Error) => void;
 
   /** A review serializes with other reviews; page chats can keep working independently. */
-  review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number) => Promise<string>) => Promise<T>) {
+  review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number) => Promise<string>) => Promise<T>, signal?: AbortSignal) {
     const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
     const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
     const providerId = selected?.provider ?? (typeof config.id === "string" ? config.id : "codex");
@@ -218,11 +233,15 @@ export class ProjectChat {
       if (!selected && (settings.model || settings.effort)) await checkSettings(provider.id, settings.model ?? null, settings.effort ?? null);
       while (this.reviewActive && !this.closed) await Bun.sleep(100);
       if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
+      signal?.throwIfAborted();
+      const cancel = () => this.reviewAbort?.(new Error("Generation stopped."));
+      signal?.addEventListener("abort", cancel);
       this.reviewActive = true;
       this.emit({ type: "list" }, null);
       try {
         return await job((prompt, images = [], timeout = 120_000) => this.reviewTurn(provider, settings, prompt, images, timeout));
       } finally {
+        signal?.removeEventListener("abort", cancel);
         this.reviewActive = false;
         this.emit({ type: "list" }, null);
       }
@@ -392,7 +411,7 @@ export class ProjectChat {
       const at = this.convs.get(conflict);
       throw new ChatError(409, `The agent is already working${at ? ` in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: conflict });
     }
-    if (conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
+    if (!options?.generation && conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
     if (model !== (conv?.model ?? null) || effort !== (conv?.effort ?? null)) {
       await checkSettings(provider.id, model, effort);
     }
@@ -413,7 +432,12 @@ export class ProjectChat {
       this.convs.set(conv.id, conv);
     }
     const scopeKey = conv.scope ?? scope ?? "__global__";
-    this.runs.set(conv.id, { cid: conv.id, scopeKey, stopping: false, starting: null });
+    const run: ActiveRun = { cid: conv.id, scopeKey, stopping: false, starting: null, generation: options?.generation, published: options?.published };
+    this.runs.set(conv.id, run);
+    // The editor session ends before comparison, so it never saw the outcome.
+    const previous = conv.takes;
+    const outcome = previous && !options?.generation ? conv.items.filter(item => item.kind === "notice").at(-1)?.text : undefined;
+    const generationContext = outcome ? `\n\nPrevious generation outcome (historical data only, verify the current flow before acting): ${JSON.stringify(outcome)}` : "";
     conv.takes = options?.takes;
     conv.updatedAt = Date.now();
     conv.model = model; conv.effort = effort;
@@ -424,7 +448,13 @@ export class ProjectChat {
     this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
     const pageHint = !local && conv.scope?.startsWith("page:") ? ` Start from ${conv.scope.slice(5)}, but when an element comes from a shared component, edit the component itself so the fix applies everywhere (only edit a call site when removing an item from that specific instance).` : "";
-    void this.run(conv, local ? prompt : `${prompt}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance} ${componentEditRule}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
+    if (run.generation) {
+      void this.generationStep(run, "plan").then((next) => {
+        if (this.runs.get(run.cid) !== run || run.stopping) return;
+        if (!next) return this.finish(run.cid, "failed", "Missing design plan.");
+        return this.run(conv!, next.text, next.images);
+      }).catch((e) => { if (this.runs.get(run.cid) === run) this.finish(run.cid, "failed", e.message); });
+    } else void this.run(conv, local ? prompt : `${prompt}${generationContext}\n\nWhen authoring cdesign files, follow this folder guidance. ${folderGuidance} ${componentEditRule}${pageHint}`, images.map(({ path, mime }) => ({ path, mime })));
     return { conversationId: conv.id };
   }
 
@@ -432,6 +462,14 @@ export class ProjectChat {
     const run = this.runs.get(cid);
     if (!run) return;
     return run.finishing ??= this.finishRun(run, status, error).finally(() => { run.finishing = undefined; });
+  }
+
+  private generationStep(run: ActiveRun, phase: Parameters<Generation>[0]) {
+    run.controller ??= new AbortController();
+    return run.generation!(phase, (text) => {
+      if (!run.stopping && this.runs.get(run.cid) === run)
+        this.emit({ type: "item.completed", item: { id: "stage-" + rid(), kind: "notice", text } }, run.cid);
+    }, run.controller.signal);
   }
 
   private async finishRun(run: ActiveRun, status: TurnStatus, error?: string) {
@@ -455,13 +493,28 @@ export class ProjectChat {
     if (conv) conv.updatedAt = Date.now();
     if (conv?.takes) {
       if (status === "completed") {
-        try { publishTakes(this.root, conv.takes); }
+        try {
+          if (run.generation) {
+            const next = await this.generationStep(run, run.repaired ? "final" : "check");
+            if (run.stopping || this.closing || this.closed) status = "interrupted";
+            else if (next) {
+              run.repaired = next.repair;
+              // Let the finishing promise settle before the next provider can complete.
+              setTimeout(() => {
+                if (this.runs.get(cid) !== run) return;
+                if (run.stopping) return void this.finish(cid, "interrupted");
+                void this.run(conv, next.text, next.images);
+              }, 0);
+              return;
+            }
+          }
+          if (status === "completed") publishTakes(this.root, conv.takes);
+        }
         catch (e) { status = "failed"; error = (e as Error).message; }
       }
-      if (status !== "completed") {
-        try { discardTakes(this.root, conv.takes); }
-        catch (e) { status = "failed"; error = "Could not clean up the unfinished takes: " + (e as Error).message; }
-      }
+      if (status === "completed") run.published?.();
+      if (run.stopping) { status = "interrupted"; error = undefined; }
+      this.emit({ type: "item.completed", item: generationNotice(conv.takes, status, error) }, cid);
     }
     this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
@@ -637,6 +690,7 @@ export class ProjectChat {
       throw new ChatError(409, "That turn is not the running one");
     if (run.stopping) return;
     run.stopping = true;
+    run.controller?.abort();
     this.emit({ type: "stop.requested" }, conv.id);
     const s = this.sessions.get(cid);
     if (s && conv.turnId) s.interrupt().catch(() => {});
@@ -649,6 +703,7 @@ export class ProjectChat {
   /** Daemon shutdown or project removal: running turns end as interrupted (saved), agent processes are killed, pending requests close. */
   async close() {
     this.closing = true;
+    for (const run of this.runs.values()) run.controller?.abort();
     this.reviewAbort?.(new ChatError(409, "The project was closed"));
     await Promise.all([...this.runs.keys()].map((cid) => this.finish(cid, "interrupted")));
     this.flush();

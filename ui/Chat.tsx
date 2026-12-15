@@ -925,8 +925,9 @@ export function ChatPane({
     const onPrefill = (e: Event) => {
       const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
       if (typeof text !== "string" || !boxRef.current) return;
-      boxRef.current.value = text;
-      setDraftText(text);
+      const value = (e as CustomEvent).detail.append && boxRef.current.value ? text + "\n" + boxRef.current.value : text;
+      boxRef.current.value = value;
+      setDraftText(value);
       requestAnimationFrame(() => boxRef.current?.focus());
     };
     addEventListener("cd-apply-comment", onApply);

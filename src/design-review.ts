@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { linkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, linkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { placementVersion } from "./board-layout";
 import { beginReviewCapture, inputVersion, type EvidenceInputs } from "./review-capture";
@@ -7,23 +7,17 @@ import { readReviewedSource, sourceDigest } from "./review-sources";
 import { ChatError, ProjectChat, type Conversation } from "./chat";
 import { imageFile, saveImage } from "./chat-images";
 import { editInfo, planEdits, PROPS, type Change, type EditRequest } from "./edit";
-import { baseFile, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
+import { baseFile, createFlow, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject, listPages, sourceSnippet } from "./modes";
 import { projectFiles } from "./project";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
-import { createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget, discardTakes, takesInputsCurrent, type TakesRecipe } from "./review-variants";
+import { designGeneration } from "./design-generation";
+import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, sourceTagMapping, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
 import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
-const TAKES: [string, string][] = [
-  ["Compact", "denser and more efficient: tighter spacing, a smaller type scale, more of the key content above the fold"],
-  ["Editorial", "typography-led: large expressive headings, generous whitespace, few borders and boxes"],
-  ["Visual", "media-first: imagery or product visuals dominate, with full-bleed or overlaid treatments"],
-  ["Structured", "grouped into clear cards or panels with a strong hierarchy and explicit sections"],
-  ["Bold", "high contrast: strong color blocks, an unmistakable primary action, assertive accents"],
-];
 const BATCH_SIZE = 5;
 const MAX_FINDINGS = 30;
 const MAX_SESSIONS = 20;
@@ -39,7 +33,7 @@ const urlOf = (origin: string, page: string, theme: string) => {
   return `${origin}/p/${file.split("/").map(encodeURIComponent).join("/")}?raw&cd-capture=${theme}${hash.length ? "#" + hash.join("#") : ""}`;
 };
 
-type ReviewEvidence = CapturedFrame & { inputs?: EvidenceInputs; outputs?: Map<string, string> };
+type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; inputs?: EvidenceInputs; outputs?: Map<string, string> };
 
 function inputsUnchanged(root: string, inputs: EvidenceInputs, revisions?: Map<string, string>) {
   try {
@@ -67,6 +61,7 @@ type Session = ReviewSession & {
   evidence: ReviewEvidence[];
   picks: ReviewPick[];
   applying: boolean;
+  brief?: string | null;
   intent?: "compare" | "improve" | "takes";
   layout?: FlowFrame[];
 };
@@ -212,13 +207,14 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
   const componentSource = target && !isInstanceOp && !picks.some((p) => p.elementId) && allSameSource && expanded.length >= framePeersCount
     ? { file: target.file, cdId: target.cdId }
     : undefined;
-  const finding: ReviewFinding = { id: randomUUID(), revision: 1, frameId: frame.id,
+  const kind = v.kind === "structural" || v.kind === "experience" ? v.kind : !v.operation && !preview ? "structural" : "direct";
+  const finding: ReviewFinding = { kind, id: randomUUID(), revision: 1, frameId: frame.id,
     ...(target ? { elementId: target.id, before: target.styles } : {}),
     ...(expanded.length > 1 ? { elementIds: expanded.map((t) => t.id) } : {}),
     ...(componentSource ? { componentSource } : {}),
-    ...(preview ? { preview } : {}),
+    ...(preview && kind === "direct" ? { preview } : {}),
     evidence, impact, correction, verification, priority: v.priority, relatedFrameIds: [...new Set<string>(v.relatedFrameIds)].filter((id) => id !== frame.id) };
-  if (v.operation === undefined || v.operation === null) return finding;
+  if (kind !== "direct" || v.operation === undefined || v.operation === null) return finding;
   const { scope, changes } = v.operation;
   if (!target || !["element", "instance"].includes(scope) || !Array.isArray(changes) || !changes.length || changes.length > PROPS.length) {
     finding.limitation = "Apply this recommendation in the design/ prototype files.";
@@ -364,17 +360,50 @@ export class DesignReview {
     return { id, scopeLabel, frames, status, error, findings, warnings };
   }
 
-  private async capture(origin: string, frame: ReviewFrame, inspectOnly = false): Promise<ReviewEvidence> {
-    const { token, capture, close } = beginReviewCapture(this.root);
+  /** Inspection accepts registered previews and entries of the running generation only. */
+  async inspect(origin: string, body: any) {
+    const pages = body?.pages;
+    const { w, h } = body ?? {};
+    const allowed = new Set(listPages(this.root));
+    if (!Array.isArray(pages) || !pages.length || pages.length > 8 ||
+      !pages.every(page => short(page, 2000) && (allowed.has(baseFile(page)) || this.chat.isStagedEntry(baseFile(page)))) ||
+      ![w, h].every(n => Number.isInteger(n) && n >= 200 && n <= 4000)) throw bad("Invalid preview or viewport.");
+    const frames: ReviewEvidence[] = [];
+    for (const page of pages) {
+      const frame = await this.capture(origin, { id: String(frames.length + 1), page, w, h, theme: body.theme === "dark" ? "dark" : "light" }, false, true);
+      if (!frame.image || frame.error) throw bad(frame.error || "Missing screenshot.");
+      frames.push(frame);
+    }
+    const { image, width, height } = frames.length === 1
+      ? { image: frames[0].image, ...frames[0].dimensions } : await this.contactSheet(frames);
+    return { image, width, height, frames: frames.map(({ page, issues, nodes }) => ({
+      page, issues, nodes: nodes.slice(0, frames.length === 1 ? 60 : 8).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 60) })),
+    })) };
+  }
+
+  private async contactSheet(frames: ReviewEvidence[]) {
+    const comparison = frames.map((frame, i) => {
+      const file = imageFile(this.root, frame.image!)!;
+      return { label: String(i + 1), width: frame.w, shot: {
+        data: readFileSync(file.path), mime: file.mime, width: frame.w, height: frame.h, cssWidth: frame.w, cssHeight: frame.h, note: "",
+      } };
+    });
+    const result = await screenshot({ url: "about:blank", comparison, width: 1568, format: "webp", maxEdge: 1568, maxHeight: 0, y: 0 });
+    return { image: saveImage(this.root, result.data, new Set()).id, width: result.width, height: result.height };
+  }
+
+  private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false): Promise<ReviewEvidence> {
+    const variant = variantDir(frame.page);
+    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant);
     try {
-      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme,
+      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate,
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
         format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
       const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => s.frames.flatMap((f) => f.image ?? [])))).id;
-      return { ...frame, image, inputs: capture.inputs, outputs: capture.outputs, nodes: result.review as ReviewEvidence["nodes"] };
+      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, nodes: result.review as ReviewEvidence["nodes"] };
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
     } finally { close(); }
@@ -392,11 +421,12 @@ export class DesignReview {
       frames = [{ id: "page", page, theme, w: dimension(body.w, 1280), h: dimension(body.h, 900) }];
     }
     if (!frames.length) throw bad("Add a page to this flow before running a review.");
+    if (typeof body?.brief === "string" && body.brief.trim().length > 4000) throw bad("Use up to 4,000 characters for the design brief.");
     const picks = this.picks(body?.picks, frames);
     const id = randomUUID();
     const scopeLabel = picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
     const s: Session = { id, scopeLabel, frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
-      status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined };
+      status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, brief: short(body.brief, 4000), agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined };
     for (const [key, previous] of this.sessions) {
       if (this.sessions.size < MAX_SESSIONS) break;
       if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining)) this.sessions.delete(key);
@@ -479,7 +509,7 @@ export class DesignReview {
       const allowed = new Set(batch.map((f) => f.id));
       const evidence = this.evidenceText(s, batch);
       try {
-        const output = await turn(`${REVIEW_PROMPT}\n${task}\nImage order: ${batch.map((f) => f.id).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images);
+        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order: ${batch.map((f) => f.id).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images);
         const list = parseList(output);
         for (const item of list) {
           const finding = normalization(this.root, item, available, s.picks, allowed, s.warnings);
@@ -540,7 +570,7 @@ export class DesignReview {
     try {
       void this.chat.review(s.agent, async (turn) => {
         if (!unchanged(this.root, s.sources)) throw stale("The source changed. Run a fresh review.");
-        const output = await turn(`${REVIEW_PROMPT}\n${REFINE_PROMPT}\nFinding: ${JSON.stringify(f)}\nFeedback: ${JSON.stringify(feedback)}\nOriginal evidence: ${this.evidenceText(s, [frame])}`, image ? [image] : []);
+        const output = await turn(`${REVIEW_PROMPT}\n${REFINE_PROMPT}\nDesign brief: ${JSON.stringify(s.brief)}\nFinding: ${JSON.stringify(f)}\nFeedback: ${JSON.stringify(feedback)}\nOriginal evidence: ${this.evidenceText(s, [frame])}`, image ? [image] : []);
         const values = parseList(output);
         const raw = values[0] as ReviewFinding;
         const revised = values.length === 1 && raw?.id === f.id
@@ -724,6 +754,30 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     finally { this.ranking = false; }
   }
 
+  async previewFinding(origin: string, id: string, body: any) {
+    const s = this.get(id);
+    const finding = s.findings.find(f => f.id === body?.findingId && f.revision === body.revision);
+    const frame = s.frames.find(f => f.id === finding?.frameId);
+    if (!frame || !finding || finding.refining || finding.decision === "applied" || s.applying || this.chat.busy)
+      throw stale("The finding is no longer ready to preview.");
+    this.assertFrames(s);
+    if (!unchanged(this.root, s.sources) || !inputsUnchanged(this.root, evidenceInputs(s.evidence)))
+      throw stale("The reviewed design changed. Start a fresh review.");
+    const intent = [s.brief, "Implement only this finding in the copy.", finding.correction, finding.impact, finding.verification].filter(Boolean).join("\n");
+    const targets = (finding.elementIds ?? [finding.elementId]).map(elementId => ({ frameId: frame.id, elementId, label: finding.correction }));
+    let flowId = s.key;
+    if (!s.layout) {
+      // Standalone previews need a board for comparison, discard and retries.
+      flowId = createFlow(this.root, "Preview · " + baseFile(frame.page).split("/").pop()).id;
+      updateFlow(this.root, flowId, { frames: [{ id: frame.id, page: frame.page, w: frame.w, h: frame.h }] });
+    }
+    const flow = readFlow(this.root, flowId);
+    const source = { ...flow.frames.find(f => f.id === frame.id)!, page: frame.page };
+    const result = await this.takes(origin, { flowId, source, targets, intent, theme: frame.theme, mode: "improve",
+      duplicates: [source], previewSession: id }, flow.frames, body.agent ?? s.agent);
+    return { ...result, flowId };
+  }
+
   async action(origin: string, flowId: string, body: any) {
     if (body?.actionId === "cross-frame" && this.lastChange && !unchanged(this.root, this.lastChange.sources))
       throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
@@ -734,14 +788,35 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const selected = [...new Set(picks.map((p) => p.frameId))];
     if (choice.actionId === "state") return { focus: choice.targetId, focusPage: frames.find((f) => f.id === choice.targetId)!.page };
     if (choice.actionId === "compare") {
-      return { review: this.start(origin, { ...body, flowId, intent: "compare", picks: selected.includes(choice.targetId) ? picks
+      return { review: this.start(origin, { ...body, flowId, brief: body.intent, intent: "compare", picks: selected.includes(choice.targetId) ? picks
         : [...picks, { frameId: choice.targetId }] }) };
     }
     if (choice.actionId === "cross-frame") return this.crossMatches(origin, flowId, flow.frames, live, theme);
     if (this.chat.busy && !this.ranking) throw stale("Wait for the current project turn before creating variants.");
     const sources = selected.map((id) => ({ ...flow.frames.find((f) => f.id === id)! }));
     for (const source of sources) source.page = live.get(source.id) ?? source.page;
-    if (choice.actionId === "takes") return this.takes({ flowId, source: sources[0], intent: short(body?.intent, 500) }, flow.frames, body?.agent);
+    if (choice.actionId === "takes" || body.generate === true) {
+      const duplicate = choice.actionId === "duplicate";
+      const intent = short(body.intent, 4000);
+      if (typeof body.intent === "string" && body.intent.trim() && !intent) throw bad("Use up to 4,000 characters for the design brief.");
+      let reference: string | undefined;
+      if (body.iterate) {
+        const [source] = sources;
+        const items = source.stack ?? [{ page: source.page, title: source.title }];
+        const active = items.find(item => item.page === body.iterate.page);
+        if (!duplicate || sources.length !== 1 || !active) throw stale("The selected design changed.");
+        if (body.iterate.reference) {
+          reference = items.find(item => item !== active && item.page === body.iterate.reference)?.page;
+          if (!reference) throw stale("The second design is no longer in the stack.");
+        }
+        source.page = active.page;
+        source.title = active.title;
+      }
+      const modes = duplicate ? ["polish", "improve", "reimagine"] : ["visual", "ux", "mixed"];
+      const mode = modes.includes(body.mode) ? body.mode : duplicate ? "improve" : "mixed";
+      return this.takes(origin, { flowId, source: sources[0], theme, mode, targets: picks, reference,
+        duplicates: duplicate ? sources : undefined, intent }, flow.frames, body.agent);
+    }
     const variants = createReviewVariants(this.root, flow.frames, sources, ["Improved"]);
     const { added } = variants;
     let published = false;
@@ -763,7 +838,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       if (!unchanged(this.root, versions)) throw stale("Source changed while checking the selected variants. Try again.");
       updateFlow(this.root, flowId, { frames: [...flow.frames, ...added], placementVersion: placementVersion(flow.frames) });
       published = true;
-      const review = this.start(origin, { ...body, flowId, picks: variantPicks, intent: "improve" }, { evidence: prepared, sources: versions });
+      const review = this.start(origin, { ...body, flowId, brief: body.intent, picks: variantPicks, intent: "improve" }, { evidence: prepared, sources: versions });
       return { added: variantPicks, review };
     } catch (error) {
       if (published) updateFlow(this.root, flowId, { frames: flow.frames, placementVersion: placementVersion([...flow.frames, ...added]) });
@@ -772,26 +847,24 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     }
   }
 
-  async retryChat(body: unknown) {
+  async retryChat(origin: string, body: unknown) {
     const { conv, item } = this.chat.retryInput(body);
     if (!conv.takes) return this.chat.retry(body);
     const { recipe } = conv.takes;
     const flow = readFlow(this.root, recipe.flowId);
-    if (!takesInputsCurrent(this.root, recipe) || flow.errors.length || !flow.frames.some((f) => f.id === recipe.source.id && baseFile(f.page) === baseFile(recipe.source.page)))
+    if (!takesInputsCurrent(this.root, recipe) || flow.errors.length || !sourceFramesCurrent(flow.frames, recipe))
       throw stale("The original frame or its files changed. Start a new generation from the board.");
-    if (flow.frames.some((f) => f.id === conv.takes!.deck.id))
+    if (takesPublished(flow.frames, conv.takes))
       throw stale("The takes are already on the board.");
-    try { discardTakes(this.root, conv.takes); }
-    catch (e) { throw stale("Could not clean up the unfinished takes: " + (e as Error).message); }
-    try { return await this.takes(recipe, flow.frames, { id: conv.id }, conv.id, item); }
+    try { return await this.takes(origin, recipe, flow.frames, { id: conv.id }, conv.id, item); }
     catch (e) { throw e instanceof ChatError ? e : stale((e as Error).message); }
   }
 
   /** Each attempt owns fresh variant folders. Only a completed run adds its deck to the board. */
-  private async takes(recipe: TakesRecipe, layout: FlowFrame[], agent: unknown, conversationId?: string, replay?: Conversation["items"][number]) {
-    const { flowId, source, intent } = recipe;
+  private async takes(origin: string, recipe: TakesRecipe, layout: FlowFrame[], agent: unknown, conversationId?: string, replay?: Conversation["items"][number]) {
+    const { flowId, source, duplicates } = recipe;
     const owner = randomUUID();
-    const variants = createReviewVariants(this.root, layout, [source], TAKES.map(([name], i) => `Take ${i + 1} · ${name}`), owner);
+    const variants = createReviewVariants(this.root, layout, duplicates ?? [source], duplicates ? ["Improved"] : Array.from({ length: 5 }, (_, i) => `Take ${i + 1}`), owner);
     const { added } = variants;
     const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || source.id;
     const deck: FlowFrame = {
@@ -806,24 +879,31 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       stack: added.map((f) => ({ page: f.page, title: f.title })),
     };
     try {
-      const list = added.map((frame, i) => {
-        const folder = variantDir(baseFile(frame.page))!;
-        return `- ${frame.title}: ${TAKES[i][1]}.\n  Folder: ${folder}  Entry: ${baseFile(frame.page)}`;
-      });
-      const text = `Design ${added.length} distinct takes on ${baseFile(source.page)}. Each take below is an untouched copy of that screen in its own folder, staged for a stacked deck on the cdesign canvas.
-Redesign every take in its direction so each one looks clearly different from the original and from the other takes. Keep the same content, data and product purpose; change layout, hierarchy, spacing, typography, color and component treatment.
-Edit only files inside each take's folder (never the original screen, shared files outside the folders, or _variant.json), and keep each entry rendering without errors.${intent ? `\nUser request: ${intent}` : ""}
-${list.join("\n")}`;
-      return await this.chat.task(agent, text, "flow:" + flowId, {
-        conversationId, takes: { recipe: { ...recipe, inputs: variants.inputs }, deck, owner }, replay,
-      });
+      const takes = { recipe: { ...recipe, inputs: variants.inputs }, deck, owner };
+      const text = (duplicates ? "Duplicate and improve " : "Design 5 distinct takes on ") + baseTitle +
+        " (" + (recipe.mode ?? "mixed") + ")" + (recipe.intent ? "\n" + recipe.intent : "");
+      const generation = designGeneration(this.root, this.chat, agent, takes,
+        (frame, inspectOnly) => this.capture(origin, frame, inspectOnly, true), async frames => (await this.contactSheet(frames)).image);
+      const published = () => {
+        const session = recipe.previewSession && this.sessions.get(recipe.previewSession);
+        if (!session) return;
+        // The preview appends to the existing frame without changing its cover.
+        // Keep all previously reviewed inputs pinned to their original revisions.
+        try {
+          const folder = variantDir(deck.page)!;
+          for (const file of projectFiles(this.root, join(this.root, folder))) {
+            if (SOURCE_EXTENSION.test(file)) session.sources.set(file, readReviewedSource(this.root, file).revision);
+          }
+        } catch { session.warnings.push("Could not verify the new preview. Review again before applying changes."); }
+      };
+      return await this.chat.task(agent, text, "flow:" + flowId, { conversationId, takes, replay, generation, published });
     } catch (error) {
       variants.discard();
       throw error;
     }
   }
 
-  /** Rejects a take (or a whole stacked deck of takes): its frame leaves the flow and its copied sources are deleted when nothing else shows them. */
+  /** Keep the source frame when discarding an in-place stack. Only delete unreferenced copies. */
   discard(flowId: string, body: any) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(flowId)) throw bad("Unknown flow.");
     const flow = readFlow(this.root, flowId);
@@ -832,8 +912,16 @@ ${list.join("\n")}`;
     const folders = [...new Set([frame.page, ...(frame.stack ?? []).map((s) => s.page)].map((p) => variantDir(baseFile(p))).filter((d): d is string => Boolean(d)))];
     if (!folders.length) throw bad("Only takes and duplicates can be discarded.");
     if (this.chat.busy) throw stale("Wait for the agent to finish before discarding a take.");
-    const next = updateFlow(this.root, flowId, { frames: flow.frames.filter((f) => f.id !== frame.id), placementVersion: placementVersion(flow.frames) });
-    const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page }))]));
+    // Discard generated alternatives without removing the source or other board pages.
+    const frames = flow.frames.filter(f => f !== frame);
+    if (frame.originalPage && frame.stack?.some(item => item.page === frame.originalPage)) {
+      const keep = frame.stack.filter(item => !variantDir(item.page) || item.page === frame.originalPage);
+      frames.splice(flow.frames.indexOf(frame), 0, { ...frame, originalPage: undefined,
+        page: !variantDir(frame.page) || keep.some(item => item.page === frame.page) ? frame.page : keep[0].page,
+        stack: keep.length > 1 ? keep : undefined });
+    }
+    const next = updateFlow(this.root, flowId, { frames, placementVersion: placementVersion(flow.frames) });
+    const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page })), ...(fr.originalPage ? [{ ...fr, page: fr.originalPage }] : [])]));
     for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
     return { frames: next.frames };

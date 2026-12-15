@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
-import { baseFile, listFlows, nextSlot, readFlow, updateFlow, type FlowFrame } from "./flows";
+import { baseFile, nextSlot, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject } from "./modes";
 import { componentPreview, isReactComponent } from "./previews";
 import { componentIndex, htmlSourceTags } from "./render";
@@ -244,7 +244,15 @@ export function discardVariant(root: string, folder: string, frames: FlowFrame[]
   return true;
 }
 
-export type TakesRecipe = { flowId: string; source: FlowFrame; intent: string | null; inputs?: [string, string][] };
+export type TakesRecipe = {
+  mode?: "visual" | "ux" | "mixed" | "polish" | "improve" | "reimagine";
+  theme?: "light" | "dark";
+  duplicates?: FlowFrame[];
+  reference?: string;
+  previewSession?: string;
+  targets?: { frameId: string; elementId?: string; label: string }[];
+  flowId: string; source: FlowFrame; intent: string | null; inputs?: [string, string][];
+};
 export type TakesAttempt = { recipe: TakesRecipe; deck: FlowFrame; owner: string };
 
 export function takesInputsCurrent(root: string, recipe: TakesRecipe) {
@@ -265,32 +273,58 @@ function ownedTake(root: string, page: string, owner: string) {
   return { file, folder, meta };
 }
 
+export function sourceFramesCurrent(frames: FlowFrame[], recipe: TakesRecipe) {
+  return (recipe.duplicates ?? [recipe.source]).every((source) => frames.some((f) =>
+    f.id === source.id && (baseFile(f.page) === baseFile(source.page) || f.stack?.some(item => item.page === source.page)) &&
+    (!recipe.reference || f.stack?.some(item => item.page === recipe.reference)) && f.w === source.w && f.h === source.h));
+}
+
 export function publishTakes(root: string, { recipe, deck, owner }: TakesAttempt) {
   const flow = readFlow(root, recipe.flowId);
-  if (!takesInputsCurrent(root, recipe) || flow.errors.length || !flow.frames.some((f) => f.id === recipe.source.id && baseFile(f.page) === baseFile(recipe.source.page)))
+  if (!takesInputsCurrent(root, recipe) || flow.errors.length || !sourceFramesCurrent(flow.frames, recipe))
     throw new Error("The source frame changed while the takes were running.");
-  const takes = (deck.stack ?? []).map((entry) => {
+  const entries = deck.stack ?? [];
+  const takes = entries.map((entry) => {
     const take = ownedTake(root, entry.page, owner);
     if (!take?.meta.staged) throw new Error("The staged takes are incomplete.");
     return take;
   });
-  if (takes.length !== 5) throw new Error("The staged takes are incomplete.");
-  for (const { file, meta } of takes) {
-    delete meta.staged;
-    writeFileSync(join(root, file), JSON.stringify(meta, null, 2));
+  if (takes.length !== (recipe.duplicates?.length ?? 5)) throw new Error("The staged takes are incomplete.");
+  // An unchanged member should never hide the completed work in a batch.
+  const unchanged = takes.map(({ folder, meta }) => Object.entries(meta.files).every(([file, copy]) =>
+    file.startsWith(folder) && insideProject(root, file) && stamp(readFileSync(join(root, file))) === copy.revision));
+  if (unchanged.every(Boolean)) throw new Error("No edits found in the generated copies.");
+  const designs = entries.map((entry, i) => unchanged[i] ? { ...entry, rationale: "Warning: No edits detected in this copy." } : entry);
+  const sources = recipe.duplicates ?? [recipe.source];
+  const frames = flow.frames.map(frame => {
+    const index = sources.findIndex(source => source.id === frame.id);
+    if (index < 0) return frame;
+    const source = sources[index];
+    const originalPage = frame.originalPage ?? source.page;
+    // The selected live hash may differ from the saved cover. Include that
+    // state once, and leave the saved frame URL alone.
+    const stack = [...(frame.stack ?? [])];
+    if (!stack.some(item => item.page === originalPage)) stack.unshift({ page: originalPage, title: "Original" });
+    if (!stack.some(item => item.page === source.page)) stack.push({ page: source.page, title: source.title });
+    stack.push(...(recipe.duplicates ? [designs[index]] : designs));
+    return { ...frame, originalPage, stack };
+  });
+
+  // A rejected board update must leave the copies staged and recoverable.
+  try {
+    for (const { file, meta } of takes) {
+      delete meta.staged;
+      writeFileSync(join(root, file), JSON.stringify(meta, null, 2));
+    }
+    updateFlow(root, flow.id, { frames });
+  } catch (error) {
+    for (const { file, meta } of takes)
+      writeFileSync(join(root, file), JSON.stringify({ ...meta, staged: true }, null, 2));
+    throw error;
   }
-  updateFlow(root, flow.id, { frames: [...flow.frames, { ...deck, ...nextSlot(flow.frames) }] });
 }
 
-export function discardTakes(root: string, { deck, owner }: TakesAttempt) {
-  const references = listFlows(root).flatMap((flow) => flow.frames.flatMap((f) =>
-    [f, ...(f.stack ?? []).map((s) => ({ ...f, page: s.page })), ...(f.originalPage ? [{ ...f, page: f.originalPage }] : [])]));
-  const failures: string[] = [];
-  for (const entry of deck.stack ?? []) {
-    try {
-      const take = ownedTake(root, entry.page, owner);
-      if (take) discardVariant(root, take.folder, references);
-    } catch (error) { failures.push((error as Error).message); }
-  }
-  if (failures.length) throw new Error([...new Set(failures)].join(" "));
+export function takesPublished(frames: FlowFrame[], { deck }: TakesAttempt) {
+  return !!deck.stack?.length && deck.stack.every(entry =>
+    frames.some(f => f.page === entry.page || f.stack?.some(item => item.page === entry.page)));
 }
