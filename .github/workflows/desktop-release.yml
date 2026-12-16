@@ -17,24 +17,40 @@ permissions:
   contents: read
 
 jobs:
+  # The test files are split across three runners. Each shard runs its files one at a time, as before:
+  # parallel workers on one runner starve the browser and daemon tests of CPU and make them time out.
   verify:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: ${{ github.event_name != 'pull_request' }}
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
+      - if: matrix.shard == 1
+        run: bun run typecheck
+      - run: bun test --shard=${{ matrix.shard }}/3
+
+  # Builds start with the tests instead of after them; publish still waits for verify, so a failing test never releases.
+  version:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
       - name: Set the desktop version
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         id: version
         run: |
-          bun -e '
+          node -e '
             const [major, minor, patch] = require("./package.json").version.split(".").map(Number);
             const releasePatch = patch + Number(process.env.GITHUB_RUN_NUMBER) - 1;
             console.log(`version=${major}.${minor}.${releasePatch}`);
@@ -52,11 +68,11 @@ jobs:
       - run: bun test tests/windows-safety.test.ts
 
   build-linux:
-    needs: verify
+    needs: version
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     env:
-      CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      CDESIGN_RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -74,12 +90,12 @@ jobs:
 
   # Include Windows assets when the build succeeds, and publish Linux even if it fails.
   build-windows:
-    needs: verify
+    needs: version
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     continue-on-error: true
     env:
-      CDESIGN_RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      CDESIGN_RELEASE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -95,14 +111,14 @@ jobs:
             release/latest*.yml
 
   publish:
-    needs: [verify, build-linux, build-windows]
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.build-linux.result == 'success' }}
+    needs: [verify, version, build-linux, build-windows]
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.verify.result == 'success' && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: v${{ needs.verify.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
       KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
     steps:
       - uses: actions/download-artifact@v4
