@@ -160,6 +160,8 @@ export function ChatPane({
     providers: [] as Provider[],
     fresh: { model: null as string | null, effort: null as string | null },
     es: null as EventSource | null,
+    /** Reopens the event stream from `seq`; set by the stream effect. */
+    connect: null as (() => void) | null,
     armedTimer: 0 as unknown as ReturnType<typeof setTimeout>,
   });
   stateRef.current.conv = conv;
@@ -289,12 +291,17 @@ export function ChatPane({
     const st = stateRef.current;
     const scopeKey = st.scopeKey;
     const q = cid || (st.draft ? "" : st.conv?.id || (scopeKey ? lsGet("cd-conv:" + scopeKey) : "") || lsGet("cd-conv") || "");
-    let s = await snapshot(q);
+    /** True when the open stream already applied events this snapshot predates (a reply that streamed in while it was fetched). */
+    const isBehind = (snap: { epoch: string; seq: number }) => st.loaded && st.epoch === snap.epoch && st.seq > snap.seq;
+    /** A snapshot behind the stream would hide what is already on screen until the replay catches up: fetch a newer one first. */
+    const current = async (id: string) => {
+      let snap = await snapshot(id);
+      for (let i = 0; i < 2 && isBehind(snap) && seq === loadSeqRef.current; i++) snap = await snapshot(id);
+      return snap;
+    };
+    let s = await current(q);
     if (seq !== loadSeqRef.current) return;
     if (cid && s.conversation?.id !== cid) throw new Error("That chat is no longer available");
-    st.seq = s.seq;
-    st.epoch = s.epoch;
-    st.loaded = true;
     const nextActive = idsOf(s);
     let nextConv: Conv | null = cid || !st.draft ? s.conversation : null;
     // On scoped views without an explicit cid, select the conversation belonging to this page/board (or start fresh).
@@ -304,10 +311,8 @@ export function ChatPane({
         nextConv = null;
         st.draft = true;
       } else if (nextConv?.id !== target.id) {
-        s = await snapshot(target.id);
+        s = await current(target.id);
         if (seq !== loadSeqRef.current) return;
-        st.seq = s.seq;
-        st.epoch = s.epoch;
         nextConv = s.conversation;
       }
     }
@@ -317,9 +322,16 @@ export function ChatPane({
       rememberScopeConv(nextConv.scope ?? scopeKey, nextConv.id);
       if (rememberView) rememberScopeConv(st.scopeKey, nextConv.id);
     }
+    /** Still behind (a busy stream): the events it predates must be replayed on top of it, or they are lost. */
+    const behind = isBehind(s);
+    st.seq = s.seq;
+    st.epoch = s.epoch;
+    st.loaded = true;
+    st.conv = nextConv; // replayed events are matched against it before the next render
     setConvs(s.conversations);
     setActiveIds(nextActive);
     setConv(nextConv);
+    if (behind && st.es) st.connect?.();
     if (nextConv) setSelectedProvider(nextConv.provider);
     refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
@@ -557,6 +569,8 @@ export function ChatPane({
         reduce(ev);
       };
     };
+
+    st.connect = connect;
 
     const discover = async () => {
       let list: Provider[] = [];

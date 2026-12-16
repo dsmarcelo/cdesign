@@ -71,11 +71,14 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     await key("Escape");
     expect(await menuOpen()).toBe(false);
     await key("Enter");
-    await until(() => ev("!!document.querySelector('.cc-msg.message')"));
+    // the whole rendered reply, which must stay: a snapshot loaded after the first send once replaced it with an older transcript
+    await until(() => ev("!!document.querySelector('.cc-msg.message table.cc-table th') && !!document.querySelector('.cc-msg.message .cc-h')"));
     expect(await ev("document.querySelector('.cc-msg.message table.cc-table th').textContent")).toBe("Category");
     expect(await ev("document.querySelector('.cc-msg.message .cc-h').textContent")).toBe("Context Usage");
 
     await type("/compact");
+    // Enter is ignored until the previous send has settled, as for a user: wait for Send to be enabled
+    await until(() => ev("!document.querySelector('#chat [aria-label=Send]').disabled"));
     await key("Enter");
     await until(() => ev("!!document.querySelector('.cc-msg.notice[data-status=completed]')"));
     expect(await ev("document.querySelector('.cc-msg.notice').textContent")).toBe("Conversation compacted (41.9k → 11.9k tokens).");
