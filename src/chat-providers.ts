@@ -63,6 +63,8 @@ export type StartOptions = {
   resume?: string;
   onEvent: (e: ProviderEvent) => void;
   onExit: (message: string) => void;
+  /** Called for every protocol message, reasoning included: the proof that the agent is still working. */
+  onActivity?: () => void;
   /** Called as soon as the child process exists (before initialization finishes) so the caller can kill it while it is still starting. */
   onSpawn?: (child: Pick<ProviderSession, "close" | "terminate">) => void;
 };
@@ -299,6 +301,7 @@ class CodexSession implements ProviderSession {
     let m: Record<string, any> | null = null;
     try { m = rec(JSON.parse(line)); } catch { /* not protocol output */ }
     if (!m) return;
+    this.o.onActivity?.();
     const method = str(m.method);
     if (method === undefined) { // response to one of our requests
       const p = typeof m.id === "number" ? this.pending.get(m.id) : undefined;

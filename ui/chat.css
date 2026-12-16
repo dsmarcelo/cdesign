@@ -158,6 +158,11 @@ body.hl #lside{display:none}
 @media (hover:hover){.review-ready-dismiss:hover{background:rgba(255,255,255,.07);color:#fafafa}}
 .review-ready-start{height:28px;padding:0 10px;border:0;border-radius:8px;background:#fafafa;color:#0a0a0a;font-size:12px;font-weight:600;white-space:nowrap}
 @media (hover:hover){.review-ready-start:hover{background:#e5e5e5}}
+.review-activity{width:100%;display:flex;flex-direction:column;gap:3px;padding:8px 10px;font-size:12px;color:var(--mut)}
+.review-activity p{margin:0;color:#d4d4d4}
+.review-activity.is-stalled p{color:#fcd34d}
+.review-activity ul{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;line-height:1.35;overflow-wrap:anywhere}
+.review-activity li b{display:block;font-weight:600;color:#d4d4d4}
 .review-dot{width:6px;height:6px;border-radius:50%;background:#38bdf8;flex:none;animation:cc-pulse 1s infinite}
 /* Review complete card inside chat (Image #3) */
 .review-complete{width:100%;border-radius:14px;overflow:hidden;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10)}

@@ -117,6 +117,7 @@ class ClaudeSession implements ProviderSession {
     let m: Record<string, any> | null = null;
     try { m = rec(JSON.parse(line)); } catch { /* not protocol output */ }
     if (!m) return;
+    this.o.onActivity?.();
     const emit = this.o.onEvent;
     switch (m.type) {
       case "system":

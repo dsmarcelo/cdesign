@@ -17,7 +17,7 @@ import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
-import { IMPLEMENT_PROMPT, previewPending, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewPreview, type ReviewSession } from "./review-contract";
+import { IMPLEMENT_PROMPT, previewPending, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const BATCH_SIZE = 5;
@@ -94,6 +94,7 @@ type Session = ReviewSession & {
   /** Last viewer read. Generated previews run only for reviews a viewer still shows. */
   seen: number;
   closed?: boolean;
+  live: Omit<ReviewProgress, "elapsedMs" | "quietMs"> & { startedAt: number; activityAt: number };
 };
 
 /** Inline previews show CSS or copy on the reviewed element. Everything else gets an isolated generated copy. */
@@ -177,6 +178,31 @@ function parseList(output: string): unknown[] {
   const value: unknown = JSON.parse(output.trim().replace(/^\s*```(?:json)?\s*|\s*```\s*$/gi, ""));
   if (!Array.isArray(value) || value.length > 12) throw new Error("The agent did not return a bounded findings array.");
   return value;
+}
+
+/** The complete objects of a JSON array that may still be streaming. */
+export function partialObjects(text: string): any[] {
+  const out: any[] = [];
+  let depth = 0, start = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; }
+    else if (c === '"') quoted = depth > 0;
+    else if (c === "{") { if (!depth++) start = i; }
+    else if (c === "}" && depth && !--depth) try { out.push(JSON.parse(text.slice(start, i + 1))); } catch { /* not a finding */ }
+  }
+  return out;
+}
+
+/** A suggestion as the progress card shows it: which frame, which element, what is proposed. */
+function progressNotes(output: string, frames: ReviewEvidence[]): ReviewProgress["notes"] {
+  return partialObjects(output).flatMap((v) => {
+    const frame = frames.find((f) => f.id === v?.frameId), text = typeof v?.correction === "string" && v.correction.slice(0, 200);
+    if (!frame || !text) return [];
+    const node = frame.nodes.find((n) => n.id === v.elementId);
+    const label = node?.text.trim().replace(/\s+/g, " ").slice(0, 40);
+    return [{ frameId: frame.id, ...(node ? { target: `<${node.tag}>${label ? ` “${label}”` : ""}` } : {}), text }];
+  });
 }
 
 const safeValue = (prop: string, value: string) => {
@@ -403,7 +429,10 @@ export class DesignReview {
   view(id: string): ReviewSession {
     const s = this.get(id);
     const { scopeLabel, frames, status, error, findings, warnings } = s;
-    return { id, scopeLabel, frames, status, error, findings, warnings };
+    const { startedAt, activityAt, ...live } = s.live;
+    const running = status === "capturing" || status === "reviewing";
+    return { id, scopeLabel, frames, status, error, findings, warnings,
+      ...(running ? { progress: { ...live, elapsedMs: Date.now() - startedAt, quietMs: Date.now() - activityAt } } : {}) };
   }
 
   /** A viewer read keeps the review active, so its queued previews continue. */
@@ -508,7 +537,7 @@ export class DesignReview {
     const scopeLabel = picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
     const s: Session = { id, scopeLabel, frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
       status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, brief: short(body.brief, 4000), agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined,
-      origin, seen: Date.now() };
+      origin, seen: Date.now(), live: { startedAt: Date.now(), activityAt: Date.now(), batch: 0, batches: 0, frameIds: [], notes: [] } };
     for (const [key, previous] of this.sessions) {
       if (this.sessions.size < MAX_SESSIONS) break;
       if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.generated?.status === "running")) this.sessions.delete(key);
@@ -586,12 +615,26 @@ export class DesignReview {
       : s.intent === "improve" ? "Suggest a practical visual improvement for each selected duplicate while preserving its product intent."
       : "";
     let validBatches = 0;
-    for (const batch of chunks(relevant, BATCH_SIZE)) {
+    const batches = chunks(relevant, BATCH_SIZE);
+    for (const [index, batch] of batches.entries()) {
       const images = batch.flatMap((f) => (f.image && imageFile(this.root, f.image)) || []);
       const allowed = new Set(batch.map((f) => f.id));
       const evidence = this.evidenceText(s, batch);
+      const done = s.live.notes;
+      Object.assign(s.live, { batch: index + 1, batches: batches.length, frameIds: [...allowed], activityAt: Date.now() });
+      let closed = 0;
+      const watch = {
+        activity: () => { s.live.activityAt = Date.now(); },
+        text: (partial: string) => {
+          const braces = partial.lastIndexOf("}");
+          if (braces === closed) return;
+          closed = braces;
+          s.live.notes = [...done, ...progressNotes(partial, batch)];
+        },
+      };
       try {
-        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order: ${batch.map((f) => f.id).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images);
+        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order: ${batch.map((f) => f.id).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
+        s.live.notes = [...done, ...progressNotes(output, batch)];
         const list = parseList(output);
         for (const item of list) {
           const finding = normalization(this.root, item, available, s.picks, allowed, s.warnings);
@@ -601,7 +644,7 @@ export class DesignReview {
         validBatches++;
       } catch (e) { s.warnings.push(`Batch ${[...allowed].join(", ")}: ${errorText(e)}`); }
     }
-    if (!validBatches) throw new ChatError(502, "The agent returned no valid review batches.");
+    if (!validBatches) throw new ChatError(502, `The agent returned no valid review batches. ${s.warnings.at(-1) ?? ""}`.trim());
     if (!unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
       throw stale("Prototype source or rendered evidence changed during the review. Start a fresh review.");
     const seen = new Map<string, ReviewFinding>();

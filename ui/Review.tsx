@@ -124,6 +124,34 @@ type ReviewProps = {
 
 const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.(html|tsx)/, "") || f.id;
 
+/** Silence after which a running review is flagged as possibly stuck. */
+const STALL_MS = 60_000;
+const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+function ReviewActivity({ session, offline }: { session: ReviewSession; offline: boolean }) {
+  const progress = session.progress;
+  if (!progress) return null;
+  const reviewing = session.status === "reviewing";
+  const stalled = reviewing && progress.quietMs >= STALL_MS;
+  const name = (id: string) => { const f = session.frames.find((x) => x.id === id); return f ? titleOf(f) : id; };
+  return <div className={`review-activity${offline || stalled ? " is-stalled" : ""}`}>
+    <p role="status">
+      {offline ? "Lost contact with cdesign. This status is out of date."
+        : stalled ? `Possibly stuck: nothing from the agent for ${clock(progress.quietMs)}.`
+        : reviewing ? "Agent is working." : "Preparing screenshots."}
+    </p>
+    <small>
+      {clock(progress.elapsedMs)} elapsed
+      {reviewing && !stalled && ` · last signal ${Math.floor(progress.quietMs / 1000)}s ago`}
+      {progress.batches > 1 && ` · part ${progress.batch} of ${progress.batches}`}
+    </small>
+    {!!progress.frameIds.length && <small>Looking at: {progress.frameIds.map(name).join(", ")}</small>}
+    {!!progress.notes.length && <ul>
+      {progress.notes.map((n, i) => <li key={i}><b>{name(n.frameId)}{n.target && ` · ${n.target}`}</b> {n.text}</li>)}
+    </ul>}
+  </div>;
+}
+
 const PINNED_ACTIONS = new Set(["duplicate", "takes"]);
 const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
   const pinned = all.filter((a) => PINNED_ACTIONS.has(a.actionId));
@@ -141,6 +169,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [index, setIndex] = useState(() => Number(ssGet(storage + ":index")) || 0);
   const [started, setStarted] = useState(() => ssGet(storage + ":started") === "1");
   const [session, setSession] = useState<ReviewSession | null>(null);
+  const [offline, setOffline] = useState(false);
+  const failedReads = useRef(0);
   const [starting, setStarting] = useState(false);
   const actionRunning = useRef(false);
   const [sending, setSending] = useState(false);
@@ -178,8 +208,12 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       const version = sequence.current;
       try {
         const next: ReviewSession = await reviewAPI("/" + id);
+        failedReads.current = 0;
+        if (current) setOffline(false);
         if (current && version === sequence.current) setSession((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
       } catch (e) {
+        // A few misses in a row, so one aborted request does not raise the alarm.
+        if (current && (e as { status?: number }).status !== 404 && ++failedReads.current >= 4) setOffline(true);
         // Only a review the server no longer has is forgotten. A failed or aborted request (a page reload) keeps the stored id.
         if (current && version === sequence.current && (e as { status?: number }).status === 404) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
       } finally { request = false; }
@@ -308,7 +342,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     if (!inStepper && session && suggestSlot) {
       requestAnimationFrame(() => suggestSlot.scrollIntoView({ block: "end", behavior: "instant" }));
     }
-  }, [inStepper, session?.status, session?.findings.length, suggestSlot]);
+  }, [inStepper, session?.status, session?.findings.length, session?.progress?.notes.length, suggestSlot]);
 
   const hasPreview = !!(finding?.operation?.changes?.length || (finding?.preview?.styles && Object.keys(finding.preview.styles).length) || finding?.preview?.text !== undefined);
   const generated = finding?.generated?.revision === finding?.revision ? finding?.generated : undefined;
@@ -459,6 +493,15 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     return () => { removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", release); };
   }, [live]);
 
+  // Frames under review are outlined on the board.
+  const reviewingKey = session?.progress?.frameIds.join(" ") ?? "";
+  useEffect(() => {
+    const marked = reviewingKey.split(" ").filter(Boolean).flatMap((frameId) =>
+      Array.from(document.querySelectorAll(`#map [data-frame="${CSS.escape(frameId)}"]`)));
+    for (const el of marked) el.setAttribute("data-reviewing", "");
+    return () => { for (const el of marked) el.removeAttribute("data-reviewing"); };
+  }, [reviewingKey]);
+
   if (!visible) return null;
   const running = session?.status === "capturing" || session?.status === "reviewing";
   const accepted = session?.findings.filter((f) => !f.refining && (f.decision === "accepted" || f.decision === "applied")) ?? [];
@@ -585,6 +628,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
             : count > 0
               ? `${count} ${count === 1 ? "change" : "changes"} ready`
               : "No actionable changes found";
+      const previews = session.findings.filter((f) => f.generated);
+      const previewsLeft = previews.filter(previewPending).length;
       return createPortal(<>
         <div className={`review-ready${running ? " is-running" : ""}${failedStatus ? " is-error" : ""}`} role="region" aria-label="Suggested changes">
           <span className="review-ready-ic" aria-hidden="true">
@@ -605,6 +650,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
             {done && count > 0 && <button type="button" className="review-ready-start" onClick={startStepping}>{partial ? "Resume review" : "Start review"}</button>}
           </div>
         </div>
+        {running && <ReviewActivity session={session} offline={offline} />}
+        {done && previewsLeft > 0 && <small role="status">{offline ? "Lost contact with cdesign." : `Generating previews: ${previews.length - previewsLeft} of ${previews.length} finished…`}</small>}
+        {done && session.warnings.length > 0 && <small className="review-error">{session.warnings.length} {session.warnings.length === 1 ? "problem" : "problems"} during the review: {session.warnings.at(-1)}</small>}
         {error && <p role="alert" className="review-error">{error}</p>}
         {notice && <small role="status">{notice}</small>}
       </>, suggestSlot);

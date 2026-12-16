@@ -277,6 +277,7 @@ export class AcpSession implements ProviderSession {
     let m: Record<string, any> | null = null;
     try { m = rec(JSON.parse(line)); } catch { /* ignore non-JSON output */ }
     if (!m) return;
+    this.o.onActivity?.();
 
     // Response to one of our JSON-RPC requests
     if (m.id !== undefined && !m.method) {

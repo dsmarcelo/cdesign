@@ -33,6 +33,8 @@ export type ChatEvent =
 /** `cid` is the conversation an event belongs to. */
 type Logged = ChatEvent & { seq: number; cid?: string };
 
+/** Live signals from a running review turn: any provider activity, and the answer text written so far. */
+export type TurnWatch = { activity(): void; text(partial: string): void };
 type GenerationTurn = { text: string; images: TurnImage[]; repair?: boolean };
 export type Generation = (phase: "plan" | "check" | "final", progress: (message: string) => void, signal: AbortSignal) => Promise<GenerationTurn | null>;
 type SendOptions = { published?: () => void; generation?: Generation; takes?: TakesAttempt; replay?: Conversation["items"][number] };
@@ -263,7 +265,7 @@ export class ProjectChat {
   private reviewAbort?: (reason: Error) => void;
 
   /** A review serializes with other reviews; page chats can keep working independently. */
-  review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number) => Promise<string>) => Promise<T>, signal?: AbortSignal) {
+  review<T>(agent: unknown, job: (turn: (prompt: string, images?: TurnImage[], timeout?: number, watch?: TurnWatch) => Promise<string>) => Promise<T>, signal?: AbortSignal) {
     const config = agent && typeof agent === "object" ? agent as { id?: unknown; model?: unknown; effort?: unknown } : { id: agent };
     const selected = typeof config.id === "string" ? this.convs.get(config.id) : undefined;
     const providerId = selected?.provider ?? (typeof config.id === "string" ? config.id : "codex");
@@ -280,7 +282,7 @@ export class ProjectChat {
       this.reviewActive = true;
       this.emit({ type: "list" }, null);
       try {
-        return await job((prompt, images = [], timeout = 120_000) => this.reviewTurn(provider, settings, prompt, images, timeout));
+        return await job((prompt, images = [], timeout = 120_000, watch) => this.reviewTurn(provider, settings, prompt, images, timeout, watch));
       } finally {
         signal?.removeEventListener("abort", cancel);
         this.reviewActive = false;
@@ -304,7 +306,7 @@ export class ProjectChat {
     }, options);
   }
 
-  private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number) {
+  private reviewTurn(provider: typeof PROVIDERS[string], settings: TurnSettings, prompt: string, images: TurnImage[], maxTime: number, watch?: TurnWatch) {
     if (this.closing || this.closed) throw new ChatError(409, "The project was closed");
     let child: { close(): void } | undefined;
     let done = false;
@@ -312,11 +314,16 @@ export class ProjectChat {
       const abort = (error: Error) => { done = true; child?.close(); reject(error); };
       this.reviewAbort = abort;
       const messages: string[] = [];
+      let partial = "";
       void provider.start({
         root: this.root, ...settings, fullAccess: false, reviewOnly: true,
         onSpawn: (spawned) => { child = spawned; if (done) child.close(); },
         onExit: (error) => abort(new ChatError(502, error)),
+        onActivity: watch?.activity,
         onEvent: (event) => {
+          // Review turns run no tools, so the only streamed text is the answer.
+          if (watch && event.type === "item.started" && event.item.kind === "message") partial = "";
+          if (watch && event.type === "item.delta") watch.text(partial += event.text);
           if (event.type === "item.completed" && event.item.kind === "message" && event.item.text)
             messages.push(event.item.text);
           if (event.type === "turn.completed") {
