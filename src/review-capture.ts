@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { readReviewedSource, sourceDigest } from "./review-sources";
+import { blocked } from "./generated-guard";
 
 export const REVIEW_CAPTURE_HEADER = "x-cdesign-review-capture";
 
@@ -10,7 +12,33 @@ export function reviewResource(path: string, method: string) {
 }
 
 export type EvidenceInputs = Map<string, string | null>;
+
+/** Owner prefix in `_variant.json` that marks a folder as a private review preview copy. */
+export const PREVIEW_OWNER = "review-preview:";
+const VARIANT_FOLDER = /^design\/prototype\/variants\/[a-f0-9-]{36}\//i;
+
+/**
+ * The private review-preview folder (lower case, with trailing slash) that holds this project file, or
+ * undefined. The path is normalized and also resolved through links, and the folder test ignores case,
+ * so `..` segments, `./`, backslashes, case variants and symlinks name the same folder. A variant folder
+ * whose metadata cannot be read counts as private (fail closed while a copy is being created). Only the
+ * matching generated capture may read such a file; every other route, bundle and inspection refuses it.
+ */
+export function privatePreviewFolder(root: string, file: string): string | undefined {
+  const paths = [posix.normalize(file.split("\\").join("/")).replace(/^(?:\.\/)+/, "")];
+  try { paths.push(relative(realpathSync(root), realpathSync(resolve(root, file))).split(sep).join("/")); } catch { /* missing: the normalized path decides */ }
+  for (const path of paths) {
+    const folder = path.match(VARIANT_FOLDER)?.[0];
+    if (!folder) continue;
+    try {
+      const owner = JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8"))?.owner;
+      if (typeof owner === "string" && owner.startsWith(PREVIEW_OWNER)) return folder.toLowerCase();
+    } catch { return folder.toLowerCase(); }
+  }
+}
 const runtimeDependencies = resolve(import.meta.dir, "../node_modules") + sep;
+/** The only installed packages a generated preview may load: the viewer's React and Tailwind runtime. */
+const generatedRuntime = ["react", "react-dom", "scheduler", "tailwindcss"].map((name) => runtimeDependencies + name + sep);
 
 export function inputVersion(root: string, file: string) {
   try { return readReviewedSource(root, file).revision; }
@@ -25,7 +53,13 @@ class ReviewCapture {
   readonly outputs = new Map<string, string>();
   readonly assets = new Map<string, Blob>();
   error?: Error;
-  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string) {}
+  /**
+   * `allow` marks a generated-preview capture: HTTP assets and bundler inputs are limited to the design
+   * dependencies it names, and the compilers run with module loading disabled.
+   */
+  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string, readonly allow?: (file: string) => boolean) {}
+
+  get generatedPreview() { return !!this.allow; }
 
   fail(error: unknown) {
     this.error ??= error instanceof Error ? error : new Error(String(error));
@@ -39,6 +73,9 @@ class ReviewCapture {
 
   /** Serve these exact bytes, and use the same revision verifier before and after applying edits. */
   read(file: string) {
+    const folder = privatePreviewFolder(this.root, file);
+    if (folder && !(this.allow && this.variantFolder?.toLowerCase() === folder)) throw blocked("a private review preview copy.");
+    if (this.allow && !this.allow(file)) throw blocked(`${file.slice(0, 200)} is not a dependency of the reviewed design.`);
     try {
       const source = readReviewedSource(this.root, file);
       this.record(this.inputs, file, source.revision);
@@ -57,7 +94,8 @@ class ReviewCapture {
     const file = relative(this.root, path).split(sep).join("/");
     if (!file || isAbsolute(file) || file === ".." || file.startsWith("../")) {
       // The viewer supplies React and Tailwind as installed runtime dependencies.
-      if (path.startsWith(runtimeDependencies)) return;
+      if (path.startsWith(runtimeDependencies) && (!this.allow || generatedRuntime.some((dir) => path.startsWith(dir)))) return;
+      if (this.allow) throw blocked("a file outside the reviewed design.");
       throw new Error(`Cannot verify a review bundle dependency outside the project: ${file}.`);
     }
     const bytes = this.read(file);
@@ -72,9 +110,9 @@ class ReviewCapture {
 
 const active = new Map<string, ReviewCapture>();
 
-export function beginReviewCapture(root: string, stagedEntry?: string, variantFolder?: string) {
+export function beginReviewCapture(root: string, stagedEntry?: string, variantFolder?: string, allow?: (file: string) => boolean) {
   const token = randomUUID();
-  const capture = new ReviewCapture(root, stagedEntry, variantFolder);
+  const capture = new ReviewCapture(root, stagedEntry, variantFolder, allow);
   active.set(token, capture);
   return { token, capture, close: () => active.delete(token) };
 }

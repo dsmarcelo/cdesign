@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { legalPlacement, placementVersion } from "./board-layout";
 import { insideProject } from "./modes";
+import { privatePreviewFolder } from "./review-capture";
 import { pruneUnreferencedVariants, unstageVariant, variantFoldersInFrames } from "./review-variants";
 
 /**
@@ -31,6 +32,8 @@ export const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").to
 function checkPage(root: string, ref: string, frame: string, errors: string[]) {
   const path = baseFile(ref);
   if (!path.startsWith("design/") || !PREVIEWABLE.test(path)) errors.push(`frame "${frame}": page must be a project-relative design/… .tsx or .html file, got "${path}"`);
+  // A review preview copy belongs to its batch alone: no board or stack may show it, in any spelling.
+  else if (privatePreviewFolder(root, path)) errors.push(`frame "${frame}": page is a private review preview copy: ${path}`);
   else if (!existsSync(join(root, path)) || !insideProject(root, path)) errors.push(`frame "${frame}": page file not found: ${path}`);
 }
 

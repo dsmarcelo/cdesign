@@ -162,6 +162,9 @@ test("review capture tailwind scan ignores unrelated staged variants", async () 
     mkdirSync(join(root, "design/prototype/variants/22222222-2222-4222-8222-222222222222/design/pages"), { recursive: true });
     writeFileSync(join(root, v1), 'export default function Home() { return <main className="p-8 bg-emerald-500">V1</main>; }');
     writeFileSync(join(root, v2), 'export default function Home() { return <main className="p-2 bg-rose-500">V2</main>; }');
+    // Real ordinary takes always carry metadata; a folder without it is treated as a private preview copy in creation.
+    for (const v of [v1, v2]) writeFileSync(join(root, v.split("/").slice(0, 4).join("/"), "_variant.json"),
+      JSON.stringify({ entry: v, source: page, direction: "Take", files: {}, staged: true, owner: "ordinary-owner" }));
 
     const orig = beginReviewCapture(root);
     try {

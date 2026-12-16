@@ -305,3 +305,4 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .sv-iterate select{max-width:220px}
 .sv-iterate [role=alert],.sv-error{width:100%;color:#fca5a5;font-size:12px;text-align:center}
 .sv-rationale{font-size:12px;line-height:1.4;color:#ccc;max-width:min(90vw,720px);overflow:auto;max-height:4.2em}
+.cv-review-variant{position:absolute;inset:0;overflow:auto;background:#fff} .cv-review-variant[hidden]{display:none} .cv-review-variant img{display:block;width:100%;height:auto}

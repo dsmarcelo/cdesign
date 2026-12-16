@@ -11,6 +11,22 @@ export type ReviewPreview = {
   text?: string;
 };
 
+/** An isolated generated copy that shows one finding revision. The original frame is never changed. */
+export type ReviewGenerated = {
+  revision: number;
+  status: "queued" | "running" | "ready" | "failed";
+  /** Automatic plus user-requested attempts for this revision. */
+  attempts: number;
+  /**
+   * Screenshot of the verified copy, the only thing a preview leaves behind. Copies never join a board or
+   * stack and are deleted after rendering, so generated code runs only in cdesign's isolated capture browser.
+   */
+  image?: string;
+  error?: string;
+  /** False when retrying cannot help (the page is beyond what a preview prompt can carry): the viewer offers no Retry. */
+  retryable?: false;
+};
+
 export type ReviewFinding = {
   kind?: "direct" | "structural" | "experience";
   id: string;
@@ -34,7 +50,16 @@ export type ReviewFinding = {
   limitation?: string;
   decision?: "accepted" | "dismissed" | "applied";
   refining?: boolean;
+  generated?: ReviewGenerated;
 };
+
+/**
+ * A generated preview the queue will still run, or is running. A queued preview of a dismissed or applied
+ * finding, an outdated revision or a finding being refined is not, so the viewer stops polling for it;
+ * resetting a dismissal makes it eligible again.
+ */
+export const previewPending = (f: ReviewFinding) => f.generated?.status === "running" ||
+  (f.generated?.status === "queued" && f.generated.revision === f.revision && !f.refining && f.decision !== "applied" && f.decision !== "dismissed");
 
 export type ReviewSession = { id: string; scopeLabel: string; frames: ReviewFrame[]; findings: ReviewFinding[]; status: "capturing" | "reviewing" | "complete" | "failed"; error?: string; warnings: string[] };
 

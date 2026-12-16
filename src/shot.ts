@@ -16,6 +16,10 @@ export type ShotOpts = {
   captureReview?: { height: number; inspect: string; inspectOnly?: boolean; token: string };
   comparison?: { label: string; width: number; shot: ShotResult }[];
   validate?: boolean;
+  /** Stops the capture: Chrome is killed and its profile removed. */
+  signal?: AbortSignal;
+  /** Hard limit in ms for the whole capture, Chrome start included. */
+  deadline?: number;
   responsive?: boolean; // one image with mobile, tablet (portrait) and desktop side by side; `width` is ignored
 };
 /** Device viewports for `responsive` shots: iPhone-size phone, tablet in portrait, desktop. */
@@ -26,7 +30,8 @@ export const RESPONSIVE_SIZES = [
 ] as const;
 export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[] };
 
-const CANDIDATES = [
+/** Read lazily so a test or caller can set CDESIGN_CHROME after this module loads. */
+const candidates = () => [
   process.env.CDESIGN_CHROME,
   "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -38,22 +43,41 @@ const CANDIDATES = [
 ].filter(Boolean) as string[];
 
 function findChrome() {
-  for (const c of CANDIDATES) {
-    const p = c.includes("/") || c.includes("\\") ? (existsSync(c) ? c : null) : Bun.which(c);
+  for (const c of candidates()) {
+    const p = c.includes("/") || c.includes("\\") ? (existsSync(c) ? c : null) : Bun.which(c, { PATH: process.env.PATH ?? "" });
     if (p) return p;
   }
   throw new Error("Chrome/Chromium not found. Install Google Chrome or Chromium, or set CDESIGN_CHROME to its executable.");
 }
 
 export async function screenshot(o: ShotOpts): Promise<ShotResult> {
+  o.signal?.throwIfAborted();
+  const stops = [...(o.signal ? [o.signal] : []), ...(o.deadline ? [AbortSignal.timeout(o.deadline)] : [])];
+  const stop = stops.length ? AbortSignal.any(stops) : undefined;
+  /** Rejects when the capture is stopped, so a page or Chrome that never answers cannot hold the caller. */
+  const stopped = new Promise<never>((_, fail) => {
+    if (!stop) return;
+    const reject = () => fail(stop.reason instanceof DOMException && stop.reason.name === "TimeoutError"
+      ? new Error(`The capture did not finish within ${Math.round(o.deadline! / 1000)}s.`) : stop.reason ?? new Error("The capture was stopped."));
+    if (stop.aborted) reject(); else stop.addEventListener("abort", reject, { once: true });
+  });
+  stopped.catch(() => {});
+  /** Resolve Chrome first: a missing browser must not leave a profile behind. */
+  const chromePath = findChrome();
   const dir = mkdtempSync(join(tmpdir(), "cdesign-chrome-"));
-  const proc = Bun.spawn(
-    [findChrome(), "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--disable-extensions",
-      "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
-    { stdout: "ignore", stderr: "pipe", stdin: "ignore" },
-  );
+  let proc: ReturnType<typeof Bun.spawn>;
   try {
-    const ws = await new Promise<string>((ok, fail) => {
+    proc = Bun.spawn(
+      [chromePath, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--disable-extensions",
+        "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
+      { stdout: "ignore", stderr: "pipe", stdin: "ignore" },
+    );
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  try {
+    const ws = await Promise.race([stopped, new Promise<string>((ok, fail) => {
       const t = setTimeout(() => fail(new Error("Chrome did not start within 15s")), 15000);
       proc.exited.then(() => fail(new Error("Chrome exited before it was ready")));
       (async () => {
@@ -65,20 +89,36 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
           seen = seen.slice(-2000);
         }
       })().catch(() => {});
-    });
-    return await capture(ws, o);
+    })]);
+    return await Promise.race([stopped, capture(ws, o, stop)]);
   } finally {
     try { proc.kill(); } catch { /* gone */ }
     await Promise.race([proc.exited, Bun.sleep(2000)]);
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* chrome may still hold files */ }
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try { proc.kill("SIGKILL"); } catch { /* gone */ }
+      await Promise.race([proc.exited, Bun.sleep(2000)]);
+    }
+    // Chrome's helper processes can still write for a moment after the browser exits and recreate parts of the
+    // profile, so remove it with retries, then once more shortly after.
+    const sweep = () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* chrome may still hold files */ } };
+    sweep();
+    await Bun.sleep(300);
+    sweep();
   }
 }
 
-async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
+async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {
   const sock = new WebSocket(wsUrl);
+  // A stopped capture closes the connection, which fails every pending command so this function settles too.
+  const onStop = () => sock.close();
+  stop?.addEventListener("abort", onStop, { once: true });
   await new Promise<void>((ok, fail) => { sock.onopen = () => ok(); sock.onerror = () => fail(new Error("cannot connect to Chrome")); });
   let n = 0;
   const waiting = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  sock.onclose = () => {
+    for (const w of waiting.values()) w.fail(new Error("The connection to Chrome closed."));
+    waiting.clear();
+  };
   const events: ((m: any) => void)[] = [];
   sock.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
@@ -89,7 +129,10 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
     } else events.forEach((f) => f(m));
   };
   const send = (method: string, params: object = {}, sessionId?: string) =>
-    new Promise<any>((ok, fail) => { const id = ++n; waiting.set(id, { ok, fail }); sock.send(JSON.stringify({ id, method, params, sessionId })); });
+    new Promise<any>((ok, fail) => {
+      if (sock.readyState !== WebSocket.OPEN) return fail(new Error("The connection to Chrome closed."));
+      const id = ++n; waiting.set(id, { ok, fail }); sock.send(JSON.stringify({ id, method, params, sessionId }));
+    });
   const until = (method: string, ms: number, id: string) => new Promise<void>((ok) => {
     const done = () => { clearTimeout(t); events.splice(events.indexOf(listener), 1); ok(); };
     const listener = (m: any) => { if (m.method === method && m.sessionId === id) done(); };
@@ -244,6 +287,7 @@ async function capture(wsUrl: string, o: ShotOpts): Promise<ShotResult> {
       parts.push({ label: d.label, width: d.width, shot: await shoot({ ...o, width: d.width, format: "png", maxEdge: Infinity }, d.height) });
     return await compose(send, parts, o);
   } finally {
+    stop?.removeEventListener("abort", onStop);
     sock.close();
   }
 }

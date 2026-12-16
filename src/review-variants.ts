@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { baseFile, nextSlot, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject } from "./modes";
+import { privatePreviewFolder } from "./review-capture";
 import { componentPreview, isReactComponent } from "./previews";
 import { projectFiles } from "./project";
 import { componentIndex, htmlSourceTags } from "./render";
@@ -143,7 +144,7 @@ export function variantFoldersInFrames(frames: FlowFrame[]) {
 export function unstageVariant(root: string, page: string) {
   const file = baseFile(page);
   const folder = variantDir(file);
-  if (!folder) return false;
+  if (!folder || privatePreviewFolder(root, file)) return false;
   const metaFile = join(folder, "_variant.json");
   if (!insideProject(root, metaFile)) return false;
   try {
@@ -289,8 +290,9 @@ export function createReviewVariants(root: string, layout: FlowFrame[], sources:
   }
 }
 
-/** Removes a take's copied sources once no flow frame shows it any more. */
+/** Removes a take's copied sources once no flow frame shows it any more. A review preview copy is left to its own batch. */
 export function discardVariant(root: string, folder: string, frames: FlowFrame[]) {
+  if (privatePreviewFolder(root, folder)) return false;
   const referenced = frames.some((f) =>
     baseFile(f.page).startsWith(folder)
     || (!!f.originalPage && baseFile(f.originalPage).startsWith(folder))
@@ -326,7 +328,7 @@ function readVariantMeta(root: string, folder: string | undefined): Variant | nu
 export function promoteVariant(root: string, variantPage: string): string[] {
   const file = baseFile(variantPage);
   const folder = variantDir(file);
-  if (!folder || !insideProject(root, folder)) throw new Error("Only generated variants can replace the original.");
+  if (!folder || !insideProject(root, folder) || privatePreviewFolder(root, file)) throw new Error("Only generated variants can replace the original.");
   const meta = readVariantMeta(root, folder);
   if (!meta || meta.entry !== file) throw new Error("Could not read variant metadata.");
 

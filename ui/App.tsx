@@ -329,6 +329,7 @@ export function App() {
       const matched = doc ? matchReviewElements(doc, reviewFocus, true) : [];
       if (matched.length) {
         const restore = showProposals(matched, reviewFocus);
+        if (!reviewFocus.original && (reviewFocus.changes?.length || reviewFocus.preview)) reviewFocus.onInline?.(!!restore);
         const flash = reviewFlashTurnRef.current !== reviewFocus.turn;
         if (flash) {
           for (const el of matched) {
@@ -348,7 +349,9 @@ export function App() {
       return false;
     };
     const retry = () => {
-      if (!attach() && ++attempts < 40) timer = window.setTimeout(retry, 75);
+      if (attach()) return;
+      if (++attempts < 40) timer = window.setTimeout(retry, 75);
+      else if (!reviewFocus.original && (reviewFocus.changes?.length || reviewFocus.preview)) reviewFocus.onInline?.(false);
     };
     retry();
     iframe.addEventListener("load", attach);
@@ -625,12 +628,12 @@ export function App() {
 
   // Preview sizing
   const applySize = useCallback(() => {
-    const d = d1Ref.current, f = fr1Ref.current;
+    const d = d1Ref.current, f = fr1Ref.current; // device-size vars live on #d1 so #fr and a review preview overlay share them
     if (!d || !f) return;
     if (innerWidth <= 480) {
-      f.style.removeProperty("--dw");
-      f.style.removeProperty("--dh");
-      f.style.removeProperty("--ds");
+      d.style.removeProperty("--dw");
+      d.style.removeProperty("--dh");
+      d.style.removeProperty("--ds");
       d.style.width = "100%";
       d.style.height = "100%";
       return;
@@ -642,9 +645,9 @@ export function App() {
       const sw = Math.min(1, availW / w);
       const sh = fit ? Math.min(1, availH / h) : 1;
       const s = Math.min(sw, sh);
-      f.style.setProperty("--dw", w + "px");
-      f.style.setProperty("--dh", h + "px");
-      f.style.setProperty("--ds", String(s));
+      d.style.setProperty("--dw", w + "px");
+      d.style.setProperty("--dh", h + "px");
+      d.style.setProperty("--ds", String(s));
       d.style.width = Math.round(w * s) + "px";
       d.style.height = Math.round(h * s) + "px";
       return;
@@ -652,23 +655,23 @@ export function App() {
     if (view === "768px") {
       if (availW < 768) {
         const s = availW / 768;
-        f.style.setProperty("--dw", "768px");
-        f.style.setProperty("--dh", Math.round(availH / s) + "px");
-        f.style.setProperty("--ds", String(s));
+        d.style.setProperty("--dw", "768px");
+        d.style.setProperty("--dh", Math.round(availH / s) + "px");
+        d.style.setProperty("--ds", String(s));
         d.style.width = Math.round(768 * s) + "px";
         d.style.height = availH + "px";
       } else {
-        f.style.removeProperty("--dw");
-        f.style.removeProperty("--dh");
-        f.style.removeProperty("--ds");
+        d.style.removeProperty("--dw");
+        d.style.removeProperty("--dh");
+        d.style.removeProperty("--ds");
         d.style.width = "768px";
         d.style.height = "";
       }
       return;
     }
-    f.style.removeProperty("--dw");
-    f.style.removeProperty("--dh");
-    f.style.removeProperty("--ds");
+    d.style.removeProperty("--dw");
+    d.style.removeProperty("--dh");
+    d.style.removeProperty("--ds");
     d.style.width = view === "resp" ? rsRef.current.w + "px" : view === "split" ? "" : view;
     d.style.height = view === "resp" ? rsRef.current.h + "px" : "";
     setDimText(`${Math.round(rsRef.current.w)} × ${Math.round(rsRef.current.h)}`);
@@ -1606,6 +1609,11 @@ export function App() {
         <div id="stage" ref={stageRef}>
           <div className="dev" id="d1" ref={d1Ref}>
             <iframe id="fr" ref={fr1Ref} onLoad={(e) => onFrameLoad(e.currentTarget)} />
+            {reviewFocus?.variantImage && !inMap && (
+              <div className="review-variant" hidden={reviewFocus.original}>
+                <img src={`/__cd/chat/image/${reviewFocus.variantImage}`} alt="Page with the suggested change" draggable={false} />
+              </div>
+            )}
             <i className="rh" id="rx" onPointerDown={startResize(1, 0)} />
             <i className="rh" id="ry" onPointerDown={startResize(0, 1)} />
             <i className="rh" id="rxy" onPointerDown={startResize(1, 1)} />

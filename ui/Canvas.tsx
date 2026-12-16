@@ -1,6 +1,6 @@
 import { legalPlacement } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
-import { matchReviewElements, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -967,16 +967,26 @@ export function Canvas({
       if (!iframe.getAttribute("src")) iframe.src = wanted.href;
       else if (iframe.contentWindow?.location.href !== wanted.href) iframe.contentWindow?.location.replace(wanted.href);
     } catch { iframe.src = wanted.href; }
-    const center = reviewCamera.current !== reviewFocus.turn;
+    let center = reviewCamera.current !== reviewFocus.turn;
     if (center) setReviewBoxes([]);
+    const simulated = !reviewFocus.original && !!(reviewFocus.changes?.length || reviewFocus.preview);
     const ids = reviewTargetIds(reviewFocus);
     let preview: (() => void) | undefined;
     let attempts = 0;
     let timer: ReturnType<typeof setTimeout>;
+    /** The frame shows the reviewed page and it has finished rendering (React pages set __cdReady). */
+    const rendered = () => {
+      try {
+        return iframe.contentWindow?.location.href === wanted.href && iframe.contentDocument?.readyState === "complete" &&
+          (iframe.contentWindow as Window & { __cdReady?: boolean }).__cdReady !== false;
+      } catch { return false; }
+    };
+    let waited = 0;
     const focus = () => {
       const doc = iframe.contentDocument;
       const matched = doc ? matchReviewElements(doc, reviewFocus, true) : [];
-      if (!matched.length && (ids.length || reviewFocus.componentSource) && ++attempts < 50) {
+      // A large or slow page is not missing the element: wait for it to render (up to 30s), then retry briefly.
+      if (!matched.length && (ids.length || reviewFocus.componentSource) && (rendered() ? ++attempts < 20 : ++waited < 300)) {
         timer = setTimeout(focus, 100);
         return;
       }
@@ -985,6 +995,7 @@ export function Canvas({
       if (matched.length) {
         const r = showProposals(matched, reviewFocus);
         if (r) restores.push(r);
+        if (simulated) reviewFocus.onInline?.(!!r);
         if (center) matched[0].scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const primaryBoxes = matched.map((el) => boxOf(frame.id, el));
         boxes.push(...primaryBoxes);
@@ -1013,13 +1024,24 @@ export function Canvas({
           setReviewBoxes([{ frame: frame.id, x: 0, y: 0, w: frame.w, h: frame.h, tag: "" }]);
           fitRect(frame.x, frame.y, frame.w, frame.h, 1.25, false, true);
         }
-        if (ids.length) onToast?.("The reviewed element is no longer visible in this frame.");
+        if (reportMissingElement(reviewFocus, ids, rendered())) onToast?.("The reviewed element is no longer visible in this frame.");
+        if (simulated && (ids.length || reviewFocus.componentSource)) reviewFocus.onInline?.(false);
       }
       if (restores.length) preview = () => { for (const fn of restores) fn(); };
       reviewCamera.current = reviewFocus.turn;
+      center = false;
     };
+    // A reload (live edit or navigation) replaces the document: show the proposal again on the new one.
+    const reloaded = () => {
+      preview = undefined;
+      attempts = 0;
+      waited = 0;
+      clearTimeout(timer);
+      timer = setTimeout(focus, 35);
+    };
+    iframe.addEventListener("load", reloaded);
     timer = setTimeout(focus, 35);
-    return () => { clearTimeout(timer); preview?.(); };
+    return () => { clearTimeout(timer); iframe.removeEventListener("load", reloaded); preview?.(); };
   }, [visible, flowId, reviewFocus]);
 
   const boxStyle = (b: Box, f: FlowFrame) => {
@@ -1136,6 +1158,12 @@ export function Canvas({
                           data-file={splitState(f.page)[0]}
                           onLoad={(e) => frameLoaded(e.currentTarget)}
                         />
+                        {/* A screenshot of the generated copy covers the original frame, which stays loaded and unchanged underneath. */}
+                        {reviewFocus?.variantImage && reviewFocus.frameId === f.id && (
+                          <div className="cv-review-variant" hidden={reviewFocus.original}>
+                            <img src={`/__cd/chat/image/${reviewFocus.variantImage}`} alt={`${frameTitle(f)} with the suggested change`} draggable={false} />
+                          </div>
+                        )}
                       </div>
                       {!interact && hover?.frame === f.id && !sameBox(hover, picked) && <i className="cv-hover" style={boxStyle(hover, f)} />}
                       {!interact && !reviewFocus && pickedBoxes.filter((box) => box.frame === f.id).map((box, i) => (
@@ -1143,7 +1171,7 @@ export function Canvas({
                           <span className="cv-pick-tag">{box.tag} · {Math.round(box.w)} × {Math.round(box.h)}</span>
                         </i>
                       ))}
-                      {reviewFocus && reviewBoxes.filter((box) => box.frame === f.id).map((box, i) => (
+                      {reviewFocus && !(reviewFocus.variantImage && !reviewFocus.original && reviewFocus.frameId === f.id) && reviewBoxes.filter((box) => box.frame === f.id).map((box, i) => (
                         <i key={`${reviewFocus.turn}-${i}`} className="cv-pick cv-review-target" style={boxStyle(box, f)} />
                       ))}
                       {comment && (comment.box?.frame ?? comment.page) === (comment.box ? f.id : f.page) && (

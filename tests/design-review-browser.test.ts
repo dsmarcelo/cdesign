@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { projectId } from "../src/store";
@@ -26,7 +26,7 @@ async function until<T>(fn: () => T | Promise<T>, message: string, timeout = 30_
 
 test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occurrences and applies accepted decisions safely", () => runChecks("review"), 120_000);
 test.skipIf(!chrome)("Chromium generates, cancels, retries, compares and combines staged takes", () => runChecks("takes"), 120_000);
-test.skipIf(!chrome)("Chromium repairs structural previews and rejects persistently unchanged results", () => runChecks("preview"), 120_000);
+test.skipIf(!chrome)("Chromium previews every review suggestion automatically, compares it with the original and retries failures", () => runChecks("preview"), 300_000);
 
 async function runChecks(scenario: "review" | "takes" | "preview") {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-guided-review-"));
@@ -168,75 +168,222 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
     const stagedFolders = (run: { takes: { deck: { stack: { page: string }[] } } }) => run.takes.deck.stack.map((s: { page: string }) => s.page.split("/").slice(0, 4).join("/")) as string[];
 
     if (scenario === "preview") {
+      const before = readFileSync(join(root, first), "utf8");
+      const key = async (code: string, keyName: string, extra: object = {}) => {
+        await cmd("Input.dispatchKeyEvent", { type: "keyDown", code, key: keyName, ...extra });
+        await cmd("Input.dispatchKeyEvent", { type: "keyUp", code, key: keyName });
+      };
+      const settled = (f: any) => f?.generated && ["ready", "failed"].includes(f.generated.status);
+      /** Open the stepper on a review the API started, as the viewer restores one after a reload. */
+      const openStepper = async (scope: string, id: string, index: number) => {
+        await ev(`sessionStorage.setItem("cd-flow-chat", "1"); sessionStorage.setItem(${JSON.stringify("cd-review:" + scope)}, ${JSON.stringify(id)});
+          sessionStorage.setItem(${JSON.stringify("cd-review:" + scope + ":started")}, "1");
+          sessionStorage.setItem(${JSON.stringify("cd-review:" + scope + ":index")}, ${JSON.stringify(String(index))})`);
+        await cmd("Page.reload");
+        try { await until(() => ev(`!!document.querySelector('.review-card')`), "Review stepper did not reopen"); }
+        catch { throw new Error("Review stepper did not reopen for " + scope + ": " + JSON.stringify(await ev(`({ss:{...sessionStorage}, hash:location.hash, map:document.querySelector("#map")?.hidden, lside:document.querySelector("#lside")?.className, tab:document.querySelector("#lside")?.dataset.tab, shell:document.querySelector(".review-shell")?.outerHTML.slice(0,600), chat:document.querySelector("#chat")?.innerText.slice(0,400)})`))); }
+      };
+      const compare = (label: string) => `[...document.querySelectorAll(".review-compare button")].find(b=>b.textContent.trim().startsWith(${JSON.stringify(label)}))`;
+      const pressed = (label: string) => ev(`${compare(label)}?.getAttribute("aria-pressed")`);
+
+      // A structural suggestion is previewed automatically, with no click, on the read-only review channel.
+      const chats = (await snapshot("")).conversations.length;
+      const flowsBefore = readdirSync(join(root, "design/flows")).sort();
+      const framesBefore = readFrames();
+      const variantsDir = join(root, "design/prototype/variants");
+      const variantFolders = () => existsSync(variantsDir) ? readdirSync(variantsDir) : [];
+      const status = async (path: string) => (await fetch(base + path)).status;
+      /** No regular viewer, preview, raw or asset route serves a review preview copy. */
+      const unreachable = async (file: string) => {
+        for (const path of ["/p/" + file, "/p/" + file + "?raw", "/p/" + file + "?full", "/" + file]) expect(await status(path), path).toBe(404);
+      };
+      put("takes-test-mode", "repair");
+      put("takes-test-hold", "");
       const structural = await api("", { flowId: "main", picks: selection, brief: "Test structural preview" }, 202);
+      // While the copy exists (it holds the agent's first answer), it is on no board or stack and no route serves it.
+      await until(() => existsSync(join(root, "takes-test-held")), "The preview repair turn did not start", 60_000);
+      const [live] = variantFolders();
+      const meta = JSON.parse(readFileSync(join(variantsDir, live, "_variant.json"), "utf8"));
+      expect(meta.owner).toStartWith("review-preview:");
+      expect(readFileSync(join(root, meta.entry), "utf8")).toContain("fixture invisible edit");
+      await unreachable(meta.entry);
+      // Other spellings of the same copy: a case variant of its folder and a link to it from a regular folder.
+      const liveFolder = "design/prototype/variants/" + live + "/";
+      await unreachable(meta.entry.replace(live, live.toUpperCase()));
+      symlinkSync(join(root, liveFolder), join(root, "design/pages/linked-copy"));
+      await unreachable("design/pages/linked-copy/" + meta.entry.slice(liveFolder.length));
+      rmSync(join(root, "design/pages/linked-copy"));
+      // The viewer's flow save refuses the live copy as a frame or a stack item, in any spelling.
+      for (const ref of [meta.entry, meta.entry.replace(live, live.toUpperCase()), `design/prototype/variants/${live}/../${live}/${meta.entry.slice(liveFolder.length)}`]) {
+        for (const frames of [[...framesBefore, { id: "copy", page: ref, x: 40_000, y: 0, w: 430, h: 700 }],
+          framesBefore.map((f: { id: string; page: string }) => f.id === "html" ? { ...f, originalPage: f.page, stack: [{ page: f.page }, { page: ref }] } : f)]) {
+          const r = await fetch(base + "/__cd/flows/main", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames }) });
+          expect(r.status).toBe(400);
+          expect((await r.json()).error).toContain("private review preview copy");
+        }
+      }
+      expect(readFrames()).toEqual(framesBefore);
+      expect(await ev(`[...document.querySelectorAll("iframe")].filter((f) => (f.getAttribute("src") ?? "").includes("prototype/variants/")).length`)).toBe(0);
+      // A variant folder whose metadata is not written yet is refused too (fail closed).
+      const pending = "design/prototype/variants/00000000-0000-4000-8000-000000000000/Pending.html";
+      put(pending, "<main>pending</main>");
+      await unreachable(pending);
+      rmSync(join(root, "design/prototype/variants/00000000-0000-4000-8000-000000000000"), { recursive: true });
+      rmSync(join(root, "takes-test-hold"));
       const report = await until(async () => {
         const result = await api("/" + structural.id);
-        return result.status === "complete" && result;
-      }, "Structural review did not finish");
+        return result.status === "complete" && settled(result.findings[0]) && result;
+      }, "Structural preview was not generated automatically", 60_000);
       const finding = report.findings[0];
       expect(finding.kind).toBe("structural");
       expect(finding.elementId).toBeUndefined();
-      const before = readFileSync(join(root, first), "utf8");
-      put("takes-test-mode", "repair");
-      const generated = await api("/" + report.id + "/preview", { findingId: finding.id, revision: finding.revision });
-      const improved = await until(async () => {
-        const { conversation } = await snapshot(generated.conversationId);
-        return conversation.last && conversation;
-      }, "Generated preview did not finish");
-      expect(improved.error).toBeNull();
-      expect(improved.last).toBe("completed");
-      expect(improved.items.some((item: any) => item.text?.includes("Refining the affected designs"))).toBe(true);
-      const copy = readFrames().find((f: any) => f.id === "html");
-      expect(copy.originalPage).toBe(first);
-      expect(copy.stack.map((item: any) => item.page)).toEqual([first, improved.takes.deck.page]);
-      expect(readFileSync(join(root, copy.stack[1].page), "utf8")).toContain("fixture staged work");
+      expect(finding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: finding.generated.image });
+      expect(finding.generated.image).toMatch(/^[\w-]+\.webp$/);
+      // Every preview turn ran read-only without network, and its invisible first edit got one repair turn.
+      const previewTurns = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+        .filter((m) => m.method === "turn/start" && m.params.input[0].text.startsWith("Edit review preview copies"));
+      expect(previewTurns.map((m) => m.params.input[0].text.includes("\nRepair:"))).toEqual([false, true]);
+      for (const m of previewTurns) expect(m.params.sandboxPolicy).toMatchObject({ type: "readOnly", networkAccess: false });
+      expect(existsSync(join(root, "review-should-never-write.txt"))).toBe(false);
+      expect((await snapshot("")).conversations).toHaveLength(chats); // no editing chat, so no chat retry route
+      // Only the screenshot remains: no board, stack or flow entry, and the copy folder is gone.
+      expect(readFrames()).toEqual(framesBefore);
+      expect(readdirSync(join(root, "design/flows")).sort()).toEqual(flowsBefore);
+      expect(variantFolders()).toEqual([]);
+      await unreachable(meta.entry);
       expect(readFileSync(join(root, first), "utf8")).toBe(before);
-      await until(() => ev(`!!document.querySelector('[data-frame="${copy.id}"] [title="Open stack viewer"]')`), "Copy missing from canvas");
-      await ev(`document.querySelector('[data-frame="${copy.id}"] [title="Open stack viewer"]').click()`);
-      await ready("Replace original");
-      await ready("Discard stack");
-      expect(await ev("document.querySelector('.sv-rationale').textContent")).toContain("increase label contrast");
-      await ev("document.querySelectorAll('.sv-thumb')[0].click()");
-      await until(() => ev(`!(${button("Replace original")})`), "Original cannot replace itself");
-      await ev("document.querySelectorAll('.sv-thumb')[1].click()");
-      await ready("Replace original");
-      const variantFolder = copy.stack[1].page.match(/^design\/prototype\/variants\/[a-f0-9-]{36}\//)![0];
-      await click("Discard stack");
-      await until(() => ev("!document.querySelector('.sv-overlay')"), "Discard stack did not close the stack viewer");
-      await until(() => !existsSync(join(root, variantFolder)), "Discard stack did not delete the variant folder");
-      expect(readFrames().find((f: any) => f.id === "html")?.stack).toBeUndefined();
+
+      // The stepper shows the copy over the frame; Preview/Original is a persistent choice by click, keyboard and touch.
+      await openStepper("flow:main", report.id, 0);
+      // A poll that fails without an answer (a reload aborts it) must not forget the review the next page restores.
+      await ev(`window.__cdFetch = window.fetch; window.__cdPollFailures = 0;
+        window.fetch = (input, init) => String(input).includes(${JSON.stringify("/__cd/design-review/" + report.id)}) && !init?.method
+          ? (window.__cdPollFailures++, Promise.reject(new TypeError("Failed to fetch"))) : window.__cdFetch(input, init)`);
+      await until(() => ev(`window.__cdPollFailures >= 1`), "The review was not polled");
+      await Bun.sleep(1_600);
+      expect(await ev(`sessionStorage.getItem("cd-review:flow:main")`)).toBe(report.id);
+      expect(await ev(`!!document.querySelector('.review-card')`)).toBe(true);
+      expect(await ev(`window.__cdPollFailures`)).toBeGreaterThanOrEqual(2);
+      await ev(`window.fetch = window.__cdFetch`);
+      const variant = `document.querySelector('[data-frame="html"] .cv-review-variant')`;
+      /** The verified screenshot is shown. Generated code never runs in a viewer frame. */
+      const shows = (overlay: string, image: string) => `(() => { const o = ${overlay}, img = o?.querySelector("img");
+        return !!img && !o.hidden && img.getAttribute("src") === "/__cd/chat/image/" + ${JSON.stringify(image)} && img.complete && img.naturalWidth > 0; })()`;
+      const generatedFrames = `[...document.querySelectorAll("iframe")].filter((f) => (f.getAttribute("src") ?? "").includes("prototype/variants/")).length`;
+      await until(() => ev(shows(variant, finding.generated.image)), "Generated preview did not cover the frame");
+      expect(await ev(generatedFrames)).toBe(0);
+      expect(await pressed("Preview copy")).toBe("true");
+      await ev(`${compare("Original")}.click()`);
+      await until(async () => await ev(`${variant}.hidden`) && await pressed("Original") === "true", "Original click did not show the original");
+      await Bun.sleep(300);
+      expect(await ev(`${variant}.hidden`)).toBe(true);
+      await ev(`${compare("Preview copy")}.focus()`);
+      await key("Enter", "Enter", { windowsVirtualKeyCode: 13, text: "\r" });
+      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview copy") === "true", "Keyboard did not switch to the preview");
+      expect((await api("/" + report.id)).findings[0].decision).toBeUndefined(); // Enter on the switch is not Accept
+      await cmd("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      const tap = await ev(`(() => { const r = ${compare("Original")}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      await cmd("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [tap] });
+      await cmd("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await until(async () => await ev(`${variant}.hidden`) && await pressed("Original") === "true", "Tap did not show the original");
+      await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await ev(`${compare("Preview copy")}.click()`);
+      await until(() => ev(`!${variant}.hidden`), "Preview click did not restore the copy");
+      await cmd("Input.dispatchKeyEvent", { type: "keyDown", code: "KeyO", key: "o" });
+      await until(() => ev(`${variant}.hidden`), "Hold O did not show the original");
+      await cmd("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyO", key: "o" });
+      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview copy") === "true", "Releasing O did not return to the preview");
+      await key("Escape", "Escape");
+      await until(() => ev(`!document.querySelector('.review-card') && !document.querySelector('.cv-review-variant')`), "Escape did not close the stepper");
+
+      expect(await ev(`!!document.querySelector('[data-frame="html"] [title="Open stack viewer"]')`)).toBe(false);
+      expect(await ev(generatedFrames)).toBe(0);
+
+      // Two suggestions share one turn. The copy without edits fails on its own and is retried from the stepper.
+      put("takes-test-mode", "first");
+      const pair = await api("", { flowId: "main", picks: selection, brief: "Test two previews" }, 202);
+      const both = await until(async () => {
+        const result = await api("/" + pair.id);
+        return result.status === "complete" && result.findings.length === 2 && result.findings.every(settled) && result;
+      }, "Two previews did not settle", 60_000);
+      const [one, two] = both.findings;
+      expect(one.generated).toMatchObject({ status: "ready", attempts: 1 });
+      expect(two.generated).toMatchObject({ status: "failed", attempts: 1, error: "The agent made no edits for this suggestion." });
+      expect(readFrames()).toEqual(framesBefore);
+      expect(variantFolders()).toEqual([]);
       expect(readFileSync(join(root, first), "utf8")).toBe(before);
-      // A standalone preview creates a comparison board. Two no-op edits must leave only the original.
+      await openStepper("flow:main", pair.id, 1);
+      await until(() => ev(`document.querySelector('.review-gen-error')?.textContent.includes("no edits")`), "Failed preview was not reported in the stepper");
+      expect(await ev(`!!document.querySelector('.cv-review-variant')`)).toBe(false);
+      put("takes-test-mode", "all");
+      await click("Retry preview");
+      const retried = await until(async () => {
+        const f = (await api("/" + pair.id)).findings[1];
+        return f.generated.status === "ready" && f;
+      }, "Retry did not produce a preview", 60_000);
+      expect(retried.generated.attempts).toBe(2);
+      await until(async () => !(await ev(`!!document.querySelector('.review-gen-error')`)) && await ev(shows(variant, retried.generated.image)), "Retried preview was not shown");
+      expect(await ev(generatedFrames)).toBe(0);
+      await key("Escape", "Escape");
+      expect(readFrames()).toEqual(framesBefore);
+      expect(readFileSync(join(root, first), "utf8")).toBe(before);
+
+      // A standalone page: a copy without edits fails with an actionable message, then is retried. No board is created.
       rmSync(join(root, "takes-test-mode"));
       const standalone = await api("", { page: first, w: 430, h: 700, brief: "Test structural preview" }, 202);
       const single = await until(async () => {
         const result = await api("/" + standalone.id);
-        return result.status === "complete" && result.findings[0];
-      }, "Standalone review did not produce a finding");
-      const attempt = await api("/" + standalone.id + "/preview", { findingId: single.id, revision: single.revision });
-      const rejected = await until(async () => {
-        const { conversation } = await snapshot(attempt.conversationId);
-        return conversation.last && conversation;
-      }, "Unchanged copy did not finish verification");
-      expect(rejected.last).toBe("failed");
-      expect(rejected.error).toContain("No edits");
-      expect(JSON.stringify(rejected.items)).toContain("visually identical");
-      expect(rejected.items.filter((item: any) => item.text?.includes("Refining the affected designs"))).toHaveLength(1);
-      for (const folder of stagedFolders(rejected)) expect(existsSync(join(root, folder))).toBe(true);
-      const followUp = await fetch(base + "/__cd/chat/send", { method: "POST", body: JSON.stringify({
-        conversationId: attempt.conversationId, text: "Where is the copy?",
-      }) });
-      expect(followUp.ok).toBe(true);
-      const resumed = await until(async () => {
-        const { conversation } = await snapshot(attempt.conversationId);
-        return conversation.last === "completed" && conversation;
-      }, "Follow-up did not complete");
-      const recovery = resumed.items.find((item: any) => item.kind === "notice" && item.status === "failed");
-      expect(recovery.text).toContain(rejected.error);
-      expect(recovery.text).toContain(rejected.takes.deck.page);
-      expect(readFileSync(log, "utf8")).toContain("Previous generation outcome");
-      const comparison = JSON.parse(readFileSync(join(root, "design/flows/" + attempt.flowId + ".json"), "utf8"));
-      expect(comparison.frames.map((f: { page: string }) => f.page)).toEqual([first]);
+        return result.status === "complete" && settled(result.findings[0]) && result.findings[0];
+      }, "Standalone preview did not settle", 60_000);
+      expect(single.generated).toMatchObject({ status: "failed", error: "The agent made no edits for this suggestion." });
+      expect((await snapshot("")).conversations).toHaveLength(chats);
+      expect(readdirSync(join(root, "design/flows")).sort()).toEqual(flowsBefore);
+
+      await cmd("Page.navigate", { url: base + "/#" + first });
+      await until(() => ev(`document.querySelector("#map").hidden && !!document.querySelector("#fr")?.contentDocument?.querySelector("main")`), "Page view did not load");
+      await openStepper("page:" + first + "#", standalone.id, 0);
+      await until(() => ev(`document.querySelector('.review-gen-error')?.textContent.includes("no edits")`), "Standalone failure was not reported");
+      put("takes-test-mode", "all");
+      await click("Retry preview");
+      const fixed = await until(async () => {
+        const f = (await api("/" + standalone.id)).findings[0];
+        return f.generated.status === "ready" && f;
+      }, "Standalone retry did not produce a preview", 60_000);
+      expect(fixed.generated).toEqual({ status: "ready", revision: 1, attempts: 2, image: fixed.generated.image });
+      const overlay = `document.querySelector('#d1 .review-variant')`;
+      await until(() => ev(shows(overlay, fixed.generated.image)), "Standalone preview did not cover the page");
+      expect(await ev(generatedFrames)).toBe(0);
+      await ev(`${compare("Original")}.click()`);
+      await until(() => ev(`${overlay}.hidden`), "Original did not uncover the page");
+      expect(await ev(`!!document.querySelector("#fr").contentDocument.querySelector("main")`)).toBe(true);
+      expect(readdirSync(join(root, "design/flows")).sort()).toEqual(flowsBefore);
+      expect(readFrames()).toEqual(framesBefore);
+      expect(variantFolders()).toEqual([]);
+      expect(await ev(generatedFrames)).toBe(0);
+      expect(readFileSync(join(root, first), "utf8")).toBe(before);
+
+      // A React component with a named Preview export renders through a generated wrapper. The wrapper stays
+      // read-only; the agent gets the cloned component as the editable file, and the screenshot is generated.
+      const badge = "design/components/Badge.tsx";
+      put(badge, 'export function Badge() { return <span style={{ padding: 8 }}>Badge</span>; }\nexport function Preview() { return <main><Badge /></main>; }\n');
+      const badgeBefore = readFileSync(join(root, badge), "utf8");
+      const turnsBefore = readFileSync(log, "utf8").trim().split("\n").length;
+      const badgeReview = await api("", { page: badge, w: 430, h: 400, brief: "Test structural preview" }, 202);
+      const badgeFinding = await until(async () => {
+        const result = await api("/" + badgeReview.id);
+        return result.status === "complete" && settled(result.findings[0]) && result.findings[0];
+      }, "Component preview did not settle", 60_000);
+      expect(badgeFinding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: badgeFinding.generated.image });
+      expect(badgeFinding.generated.image).toMatch(/^[\w-]+\.webp$/);
+      const badgeTurns = readFileSync(log, "utf8").trim().split("\n").slice(turnsBefore).map((line) => JSON.parse(line))
+        .filter((m) => m.method === "turn/start" && m.params.input[0].text.startsWith("Edit review preview copies"));
+      expect(badgeTurns).toHaveLength(1);
+      const [badgeCopy] = JSON.parse(badgeTurns[0].params.input[0].text.split("Copies JSON:\n")[1]);
+      expect(badgeCopy.files[0].path).toEndWith("/" + badge);
+      expect(badgeCopy.files.some((f: { path: string }) => f.path.endsWith("/Preview.tsx"))).toBe(false);
+      expect(readFileSync(join(root, badge), "utf8")).toBe(badgeBefore);
+      expect(variantFolders()).toEqual([]);
+      expect(readdirSync(join(root, "design/flows")).sort()).toEqual(flowsBefore);
       return;
     }
 
@@ -309,6 +456,8 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       expect(JSON.stringify((await snapshot(cid)).conversation.items)).not.toContain("Late output");
       expect(readFrames()).toEqual(changed);
       for (const folder of stagedFolders(interrupted)) expect(existsSync(join(root, folder))).toBe(true);
+      // Ordinary staged takes stay reachable for agent screenshots (?raw), unlike review preview copies.
+      for (const entry of interrupted.takes.deck.stack) expect((await fetch(base + "/p/" + entry.page.split("#")[0] + "?raw")).status).toBe(200);
 
       // Reload the board, retry explicitly, and reject another request for the same old attempt.
       await cmd("Page.navigate", { url: base + "/?fixtureReload=takes#flow:main" });
@@ -364,6 +513,8 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       const folders = deck.stack!.slice(1).map((s) => s.page.split("/").slice(0, 4).join("/"));
       expect(new Set(folders).size).toBe(5);
       expect(new Set(deck.stack!.slice(1).map((s) => s.title)).size).toBe(5);
+      // Published ordinary takes are still served live to the board and stack viewer.
+      for (const entry of deck.stack!.slice(1)) expect((await fetch(base + "/p/" + entry.page.split("#")[0])).status).toBe(200);
       await until(async () => !(await (await fetch(base + "/__cd/chat")).json()).busy, "Takes turn did not finish");
       const takesPrompt = readFileSync(log, "utf8");
       for (const folder of folders) expect(takesPrompt).toContain(folder);

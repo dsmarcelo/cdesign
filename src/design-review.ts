@@ -2,27 +2,53 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, linkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { placementVersion } from "./board-layout";
-import { beginReviewCapture, inputVersion, type EvidenceInputs } from "./review-capture";
+import { beginReviewCapture, inputVersion, PREVIEW_OWNER, privatePreviewFolder, type EvidenceInputs } from "./review-capture";
 import { readReviewedSource, sourceDigest } from "./review-sources";
 import { ChatError, ProjectChat, type Conversation } from "./chat";
 import { imageFile, saveImage } from "./chat-images";
 import { editInfo, planEdits, PROPS, type Change, type EditRequest } from "./edit";
-import { baseFile, createFlow, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
+import { baseFile, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject, listPages, sourceSnippet } from "./modes";
 import { projectFiles } from "./project";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
+import { GENERATED_BLOCKED } from "./generated-guard";
+import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
-import { IMPLEMENT_PROMPT, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewPreview, type ReviewSession } from "./review-contract";
+import { IMPLEMENT_PROMPT, previewPending, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewPreview, type ReviewSession } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const BATCH_SIZE = 5;
 const MAX_FINDINGS = 30;
 const MAX_SESSIONS = 20;
+/** Generated review previews: copies per agent turn (half the image limit, like designGeneration) and attempts per finding revision. */
+const PREVIEW_BATCH = 4;
+const PREVIEW_ATTEMPTS = 3;
+/** A review stays active while a viewer polls it. Closed or abandoned reviews stop generating previews. */
+const PREVIEW_IDLE_MS = 120_000;
 const SOURCE_EXTENSION = /\.(?:[mc]?[jt]sx?|html|css|json|svg)$/i;
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
+/**
+ * Fixed preview failure categories. Repair prompts and the viewer get these, never raw browser or
+ * compiler output, which can carry page content or paths back to the provider.
+ */
+const PREVIEW_PROBLEM = {
+  noEdits: "The agent made no edits for this suggestion.",
+  unchanged: "The preview copy looks the same as the original.",
+  build: "The preview copy could not be built or loaded.",
+  runtime: "The preview copy threw an error while rendering.",
+  empty: "The preview copy rendered an empty page.",
+  blocked: "The preview copy used a file, module or stylesheet feature that generated previews cannot load.",
+  timeout: "The preview copy did not finish rendering in time.",
+  save: "The edits could not be saved into the preview copy.",
+  repair: "The repair attempt for this preview failed.",
+} as const;
+const renderProblem = (error?: string) => error?.includes(GENERATED_BLOCKED) ? PREVIEW_PROBLEM.blocked
+  : error?.includes("did not finish within") ? PREVIEW_PROBLEM.timeout : PREVIEW_PROBLEM.build;
+/** Hard limit for rendering one generated copy, Chrome start included. */
+const PREVIEW_CAPTURE_MS = 60_000;
 const bad = (s: string) => new ChatError(400, s);
 const stale = (s: string) => new ChatError(409, s);
 const chunks = <T,>(list: T[], n: number) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
@@ -64,22 +90,36 @@ type Session = ReviewSession & {
   brief?: string | null;
   intent?: "compare" | "improve" | "takes";
   layout?: FlowFrame[];
+  origin: string;
+  /** Last viewer read. Generated previews run only for reviews a viewer still shows. */
+  seen: number;
+  closed?: boolean;
 };
+
+/** Inline previews show CSS or copy on the reviewed element. Everything else gets an isolated generated copy. */
+const inlinePreview = (f: ReviewFinding) => !!(f.elementId && (f.operation?.changes.length ||
+  (f.preview?.styles && Object.keys(f.preview.styles).length) || f.preview?.text !== undefined));
+const needsGenerated = (f: ReviewFinding) => f.kind !== "direct" || !inlinePreview(f);
+const previewQueued = (f: ReviewFinding) => f.generated?.status === "queued" && previewPending(f);
 
 export type Compatible = { frameId: string; elementId: string; title: string; callSite: string };
 type LastReviewChange = { id: string; sessionId: string; file: string; cdId: string; nodeFile: string; callSite?: string;
   prior?: { file: string; revision: string; cdId: string };
-  tag: string; nodeId: string; changes: Change[]; title: string; frame: ReviewFrame; sources: Map<string, string> };
+  tag: string; nodeId: string; changes: Change[]; title: string; frame: ReviewFrame; sources: Map<string, string>;
+  /** Review-owned preview output that may appear after `sources` was taken. */
+  ignore: (file: string) => boolean };
 
 function sourceVersions(root: string) {
   return new Map(projectFiles(root).filter((f) => !/^design\/flows\/[^/]+\.json$/.test(f) && SOURCE_EXTENSION.test(f))
     .map((f) => [f, readReviewedSource(root, f).revision]));
 }
 
-function unchanged(root: string, versions: Map<string, string>) {
+/** `ignore` skips trusted review-owned output (generated preview copies). Every other added, removed or changed file counts. */
+function unchanged(root: string, versions: Map<string, string>, ignore?: (file: string) => boolean) {
   try {
     const current = sourceVersions(root);
-    return current.size === versions.size && [...current].every(([file, revision]) => versions.get(file) === revision);
+    for (const file of versions.keys()) if (!current.has(file) && !ignore?.(file)) return false;
+    return [...current].every(([file, revision]) => versions.get(file) === revision || ignore?.(file));
   } catch { return false; }
 }
 
@@ -276,7 +316,7 @@ function normalization(root: string, value: unknown, frames: ReviewEvidence[], p
 }
 
 /** Stage every result before moving an original. A no-clobber link preserves any concurrent file at the destination. */
-export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdits>, expected?: Map<string, string>, inputs?: EvidenceInputs) {
+export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdits>, expected?: Map<string, string>, inputs?: EvidenceInputs, ignore?: (file: string) => boolean) {
   const revisions = new Map<string, string>();
   const entries = plans.filter((p) => p.before !== p.after).map((p) => {
     const stageFile = `${p.file}.cdesign-${randomUUID()}`;
@@ -295,7 +335,7 @@ export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdi
       if (!staged.bytes.equals(Buffer.from(e.after))) throw stale(`${e.file} changed while staging the edit.`);
       e.afterRevision = staged.revision;
     }
-    if (expected && !unchanged(root, expected)) throw stale("Prototype source changed before the batch could be applied.");
+    if (expected && !unchanged(root, expected, ignore)) throw stale("Prototype source changed before the batch could be applied.");
     if (inputs && !inputsUnchanged(root, inputs)) throw stale("Rendered evidence changed before the batch could be applied.");
     for (const e of entries) {
       verifiedSource(root, e.file, e.beforeRevision);
@@ -309,7 +349,7 @@ export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdi
       verifiedSource(root, e.stageFile + ".bak", e.beforeRevision);
       revisions.set(e.file, e.afterRevision);
     }
-    if (expected && !unchanged(root, new Map([...expected, ...revisions])))
+    if (expected && !unchanged(root, new Map([...expected, ...revisions]), ignore))
       throw stale("Prototype source changed while applying the batch.");
     if (inputs && !inputsUnchanged(root, inputs, revisions)) throw stale("Rendered evidence changed while applying the batch.");
     return revisions;
@@ -343,7 +383,12 @@ export class DesignReview {
   private sessions = new Map<string, Session>();
   private lastChange?: LastReviewChange;
   private ranking = false;
-  private matches = new Map<string, { flowId: string; layout: FlowFrame[]; frames: ReviewEvidence[]; source: Map<string, string>; changeId: string; matches: Compatible[] }>();
+  /** Variant folders created by review previews in this daemon. Only these may change without staling a review. */
+  private owned = new Set<string>();
+  /** The running preview batch, so closing its review stops it. */
+  private generating: { session: string; abort: AbortController } | null = null;
+  private timer?: ReturnType<typeof setTimeout>;
+  private matches = new Map<string, { flowId: string; layout: FlowFrame[]; frames: ReviewEvidence[]; source: Map<string, string>; ignore: (file: string) => boolean; changeId: string; matches: Compatible[] }>();
 
   get changeVersion() { return this.lastChange?.id ?? ""; }
 
@@ -356,17 +401,50 @@ export class DesignReview {
   }
 
   view(id: string): ReviewSession {
-    const { scopeLabel, frames, status, error, findings, warnings } = this.get(id);
+    const s = this.get(id);
+    const { scopeLabel, frames, status, error, findings, warnings } = s;
     return { id, scopeLabel, frames, status, error, findings, warnings };
   }
 
-  /** Inspection accepts registered previews and entries of the running generation only. */
+  /** A viewer read keeps the review active, so its queued previews continue. */
+  read(id: string) {
+    const s = this.get(id);
+    s.seen = Date.now();
+    if (s.findings.some(previewQueued)) this.schedule();
+    return this.view(id);
+  }
+
+  close(id: string) {
+    const s = this.get(id);
+    s.closed = true;
+    if (this.generating?.session === id) this.generating.abort.abort();
+    return this.view(id);
+  }
+
+  /** Review-owned preview output, except files the given evidence actually rendered. */
+  private ignore(s?: Session) {
+    return this.ownedOutput(s?.evidence ?? []);
+  }
+
+  private ownedOutput(frames: ReviewEvidence[], also: (file: string) => boolean = () => true) {
+    const inputs = new Set(frames.flatMap((f) => [...f.inputs?.keys() ?? []]));
+    return (file: string) => {
+      const folder = variantDir(file);
+      return !!folder && this.owned.has(folder) && !inputs.has(file) && also(file);
+    };
+  }
+
+  private current(s: Session) {
+    return unchanged(this.root, s.sources, this.ignore(s)) && inputsUnchanged(this.root, evidenceInputs(s.evidence));
+  }
+
+  /** Inspection accepts registered previews and entries of the running generation only, never a private review preview copy. */
   async inspect(origin: string, body: any) {
     const pages = body?.pages;
     const { w, h } = body ?? {};
     const allowed = new Set(listPages(this.root));
     if (!Array.isArray(pages) || !pages.length || pages.length > 8 ||
-      !pages.every(page => short(page, 2000) && (allowed.has(baseFile(page)) || this.chat.isStagedEntry(baseFile(page)) || stagedVariantEntry(this.root, baseFile(page)))) ||
+      !pages.every(page => short(page, 2000) && !privatePreviewFolder(this.root, baseFile(page)) && (allowed.has(baseFile(page)) || this.chat.isStagedEntry(baseFile(page)) || stagedVariantEntry(this.root, baseFile(page)))) ||
       ![w, h].every(n => Number.isInteger(n) && n >= 200 && n <= 4000)) throw bad("Invalid preview or viewport.");
     const frames: ReviewEvidence[] = [];
     for (const page of pages) {
@@ -392,17 +470,20 @@ export class DesignReview {
     return { image: saveImage(this.root, result.data, new Set()).id, width: result.width, height: result.height };
   }
 
-  private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false): Promise<ReviewEvidence> {
+  /** `generated` renders a review preview copy: abortable, under a hard deadline, reading only `allow`ed design files. */
+  private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false,
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
     const variant = variantDir(frame.page);
-    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant);
+    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow);
     try {
       const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate,
+        ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : {}),
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
         format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
-      const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => s.frames.flatMap((f) => f.image ?? [])))).id;
+      const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
       return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, nodes: result.review as ReviewEvidence["nodes"] };
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
@@ -426,10 +507,11 @@ export class DesignReview {
     const id = randomUUID();
     const scopeLabel = picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
     const s: Session = { id, scopeLabel, frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
-      status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, brief: short(body.brief, 4000), agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined };
+      status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, brief: short(body.brief, 4000), agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined,
+      origin, seen: Date.now() };
     for (const [key, previous] of this.sessions) {
       if (this.sessions.size < MAX_SESSIONS) break;
-      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining)) this.sessions.delete(key);
+      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.generated?.status === "running")) this.sessions.delete(key);
     }
     if (this.sessions.size >= MAX_SESSIONS) throw new ChatError(429, "Too many reviews are running.");
     this.sessions.set(id, s);
@@ -488,7 +570,7 @@ export class DesignReview {
       });
     }
     const inputs = evidenceInputs(s.evidence);
-    if (!unchanged(this.root, s.sources) || !inputsUnchanged(this.root, inputs))
+    if (!unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
       throw stale("Prototype source or rendered evidence changed during capture. Start a fresh review.");
     s.status = "reviewing";
     const available = s.evidence.filter((f) => !f.error);
@@ -520,7 +602,7 @@ export class DesignReview {
       } catch (e) { s.warnings.push(`Batch ${[...allowed].join(", ")}: ${errorText(e)}`); }
     }
     if (!validBatches) throw new ChatError(502, "The agent returned no valid review batches.");
-    if (!unchanged(this.root, s.sources) || !inputsUnchanged(this.root, inputs))
+    if (!unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
       throw stale("Prototype source or rendered evidence changed during the review. Start a fresh review.");
     const seen = new Map<string, ReviewFinding>();
     for (const f of results.sort((a, b) => b.priority - a.priority)) {
@@ -539,7 +621,9 @@ export class DesignReview {
       else seen.set(key, f);
     }
     s.findings = [...seen.values()].slice(0, MAX_FINDINGS);
+    for (const f of s.findings) if (needsGenerated(f)) f.generated = { revision: f.revision, status: "queued", attempts: 0 };
     s.status = "complete";
+    this.schedule();
   }
 
   decide(id: string, body: any) {
@@ -550,6 +634,8 @@ export class DesignReview {
     if (s.applying || f.refining || f.decision === "applied") throw stale("This finding cannot change while applying or refining it.");
     if (!["accepted", "dismissed", "pending"].includes(body.decision)) throw bad("Choose accept, dismiss or reset.");
     f.decision = body.decision === "pending" ? undefined : body.decision;
+    // A reset makes a dismissed finding's queued preview eligible again.
+    if (previewQueued(f)) this.schedule();
     return this.view(id);
   }
 
@@ -569,17 +655,20 @@ export class DesignReview {
     };
     try {
       void this.chat.review(s.agent, async (turn) => {
-        if (!unchanged(this.root, s.sources)) throw stale("The source changed. Run a fresh review.");
-        const output = await turn(`${REVIEW_PROMPT}\n${REFINE_PROMPT}\nDesign brief: ${JSON.stringify(s.brief)}\nFinding: ${JSON.stringify(f)}\nFeedback: ${JSON.stringify(feedback)}\nOriginal evidence: ${this.evidenceText(s, [frame])}`, image ? [image] : []);
+        if (!unchanged(this.root, s.sources, this.ignore(s))) throw stale("The source changed. Run a fresh review.");
+        const output = await turn(`${REVIEW_PROMPT}\n${REFINE_PROMPT}\nDesign brief: ${JSON.stringify(s.brief)}\nFinding: ${JSON.stringify({ ...f, generated: undefined })}\nFeedback: ${JSON.stringify(feedback)}\nOriginal evidence: ${this.evidenceText(s, [frame])}`, image ? [image] : []);
         const values = parseList(output);
         const raw = values[0] as ReviewFinding;
         const revised = values.length === 1 && raw?.id === f.id
           ? normalization(this.root, raw, s.evidence, s.picks, new Set([f.frameId]), s.warnings) : null;
         if (!revised || revised.elementId !== f.elementId || (revised.operation && f.operation && revised.operation.scope !== f.operation.scope))
           throw bad("The agent did not preserve the finding's ID or target.");
-        if (!unchanged(this.root, s.sources)) throw stale("The source changed while refining this finding.");
+        if (!unchanged(this.root, s.sources, this.ignore(s))) throw stale("The source changed while refining this finding.");
         Object.assign(f, { elementIds: undefined, componentSource: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
+        // A revision gets its own preview. Earlier generated copies stay on the board.
+        f.generated = needsGenerated(f) ? { revision: f.revision, status: "queued", attempts: 0 } : undefined;
         finish();
+        this.schedule();
       }).catch(finish);
     } catch (e) { finish(e); }
     return this.view(id);
@@ -602,7 +691,7 @@ export class DesignReview {
       throw stale("Accepted decisions changed. Check the current review before applying.");
     if (accepted.some((f) => f.sharedFrames?.length) && (!body?.findings || body.confirmShared !== true))
       throw stale("Confirm the affected shared source first.");
-    if (!unchanged(this.root, s.sources)) throw stale("Prototype source changed. Start a fresh review before applying.");
+    if (!unchanged(this.root, s.sources, this.ignore(s))) throw stale("Prototype source changed. Start a fresh review before applying.");
     this.assertFrames(s);
     s.applying = true;
     try {
@@ -641,7 +730,7 @@ export class DesignReview {
           throw stale("Rendered evidence changed after the review. Start a fresh review.");
         return out;
       });
-      if (this.chat.busy || !unchanged(this.root, s.sources) || !inputsUnchanged(this.root, inputs))
+      if (this.chat.busy || !unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
         throw stale("Prototype source or rendered evidence changed during revalidation. Start a fresh review.");
       this.assertFrames(s);
       const plans = planReviewEdits(this.root, requests, s.sources);
@@ -651,7 +740,7 @@ export class DesignReview {
       // HTML component normalization changes columns as well. Use the renderer's source tags for rebasing.
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
-      const revisions = commitReviewEdits(this.root, plans, s.sources, inputs);
+      const revisions = commitReviewEdits(this.root, plans, s.sources, inputs, this.ignore(s));
       for (const f of accepted) f.decision = "applied";
       this.rebase(s, locations);
       for (const [file, next] of revisions) {
@@ -662,7 +751,7 @@ export class DesignReview {
         id: randomUUID(), sessionId: id, nodeFile: req.file, file: sourceTarget.file, cdId: sourceTarget.file === node.file ? node.cdId : sourceTarget.cdId,
         prior: originalPlan && { file: sourceTarget.file, cdId: sourceTarget.cdId, revision: sourceDigest(originalPlan.before) },
         tag: node.tag, nodeId: node.id, changes: req.changes, callSite: req.scope === "instance" ? node.uses[0] : undefined,
-        title: last.correction, frame: s.frames.find((f) => f.id === last.frameId)!, sources: new Map(s.sources),
+        title: last.correction, frame: s.frames.find((f) => f.id === last.frameId)!, sources: new Map(s.sources), ignore: this.ignore(s),
       };
       this.matches.clear();
       return this.view(id);
@@ -733,7 +822,8 @@ export class DesignReview {
 
   async rankActions(flowId: string, body: any) {
     const options = this.actions(flowId, body);
-    if (options.length <= 3 || this.chat.busy) return options.slice(0, 3);
+    // Ranking is optional: never wait behind a preview batch on the shared review channel.
+    if (options.length <= 3 || this.chat.busy || this.generating) return options.slice(0, 3);
     // Rankings are suggestions only. The action handler recomputes eligibility before any mutation.
     try {
       return await this.chat.review(body.agent, async (turn) => {
@@ -754,32 +844,176 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     finally { this.ranking = false; }
   }
 
-  async previewFinding(origin: string, id: string, body: any) {
+  /**
+   * Queue a generated preview for one finding revision. Idempotent: a queued, running or ready
+   * preview is kept. `reason: "retry"` re-queues a failed one, up to PREVIEW_ATTEMPTS in total.
+   */
+  previewFinding(id: string, body: any) {
     const s = this.get(id);
-    const finding = s.findings.find(f => f.id === body?.findingId && f.revision === body.revision);
-    const frame = s.frames.find(f => f.id === finding?.frameId);
-    if (!frame || !finding || finding.refining || finding.decision === "applied" || s.applying || this.chat.busy)
-      throw stale("The finding is no longer ready to preview.");
+    const f = s.findings.find((x) => x.id === body?.findingId);
+    if (!f || s.status !== "complete") throw bad("Finding not found.");
+    if (f.revision !== body.revision) throw stale("This finding was revised. Review the current changes first.");
+    if (f.refining || f.decision === "applied" || s.applying) throw stale("The finding is no longer ready to preview.");
+    const previous = f.generated?.revision === f.revision ? f.generated : undefined;
+    if (previous && (previous.status !== "failed" || body.reason !== "retry")) return this.read(id);
+    if (previous?.retryable === false) throw stale(previous.error ?? "This preview cannot be generated automatically.");
+    if (previous && previous.attempts >= PREVIEW_ATTEMPTS)
+      throw new ChatError(429, `The preview failed ${previous.attempts} times. Refine the suggestion with feedback or implement it from the chat.`);
     this.assertFrames(s);
-    if (!unchanged(this.root, s.sources) || !inputsUnchanged(this.root, evidenceInputs(s.evidence)))
-      throw stale("The reviewed design changed. Start a fresh review.");
-    const intent = [s.brief, "Implement only this finding in the copy.", finding.correction, finding.impact, finding.verification].filter(Boolean).join("\n");
-    const targets = (finding.elementIds ?? [finding.elementId]).map(elementId => ({ frameId: frame.id, elementId, label: finding.correction }));
-    let flowId = s.key;
-    if (!s.layout) {
-      // Standalone previews need a board for comparison, discard and retries.
-      flowId = createFlow(this.root, "Preview · " + baseFile(frame.page).split("/").pop()).id;
-      updateFlow(this.root, flowId, { frames: [{ id: frame.id, page: frame.page, w: frame.w, h: frame.h }] });
+    if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
+    s.closed = false;
+    f.generated = { revision: f.revision, status: "queued", attempts: previous?.attempts ?? 0 };
+    return this.read(id);
+  }
+
+  private schedule(delay = 0) {
+    if (this.timer) return;
+    this.timer = setTimeout(() => { this.timer = undefined; void this.pump(); }, delay);
+  }
+
+  /**
+   * One preview batch per project at a time, up to PREVIEW_BATCH findings of one review. Each attempt is
+   * its own object: a retry or revision replaces it, so a late result never overwrites a newer attempt.
+   */
+  private async pump() {
+    if (this.generating) return;
+    const s = [...this.sessions.values()].find((x) => !x.closed && !x.applying && x.status === "complete" &&
+      Date.now() - x.seen < PREVIEW_IDLE_MS && x.findings.some(previewQueued));
+    if (!s) return;
+    const batch = s.findings.filter(previewQueued).slice(0, PREVIEW_BATCH);
+    const attempts = batch.map((f) => (f.generated = { revision: f.revision, status: "running", attempts: f.generated!.attempts + 1 }));
+    const abort = new AbortController();
+    this.generating = { session: s.id, abort };
+    try {
+      const results = await this.generate(s, batch, abort.signal);
+      batch.forEach((f, i) => { if (f.generated === attempts[i]) Object.assign(attempts[i], results[i]); });
+    } catch (e) {
+      batch.forEach((f, i) => { if (f.generated === attempts[i]) Object.assign(attempts[i], { status: "failed", error: `Preview generation failed: ${errorText(e)}` }); });
+    } finally {
+      this.generating = null;
+      this.schedule();
     }
-    const flow = readFlow(this.root, flowId);
-    const source = { ...flow.frames.find(f => f.id === frame.id)!, page: frame.page };
-    const result = await this.takes(origin, { flowId, source, targets, intent, theme: frame.theme, mode: "improve",
-      duplicates: [source], previewSession: id }, flow.frames, body.agent ?? s.agent);
-    return { ...result, flowId };
+  }
+
+  /**
+   * Previews run on the read-only review channel: the agent has no tools and returns whole files for
+   * each copy, which cdesign validates and writes into that copy's own folder. Each copy is then rendered
+   * and checked on its own, with one repair round. A copy that passes is kept only as its screenshot;
+   * failures affect only their own finding. Copies never join a board or stack, and every copy folder is
+   * deleted when the batch ends, so generated code runs only in the isolated capture browser.
+   */
+  private async generate(s: Session, findings: ReviewFinding[], signal: AbortSignal): Promise<Partial<ReviewGenerated>[]> {
+    // Feedback can revise a finding while its preview runs: the copy shows the revision it started with.
+    const batch = findings.map((f) => ({ ...f }));
+    this.assertFrames(s);
+    if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
+    const layout: FlowFrame[] = s.layout ? readFlow(this.root, s.key).frames : s.frames.map(({ id, page, w, h }) => ({ id, page, x: 0, y: 0, w, h }));
+    const frames = batch.map((f) => {
+      const frame = s.frames.find((x) => x.id === f.frameId);
+      const placed = layout.find((x) => x.id === f.frameId);
+      if (!frame || !placed) throw stale("The reviewed frame is no longer on the board. Start a fresh review.");
+      return { frame, source: { ...placed, page: frame.page } };
+    });
+    const variants = createReviewVariants(this.root, layout, frames.map((x) => x.source), ["Preview"], PREVIEW_OWNER + randomUUID());
+    const folders = variants.added.map((f) => variantDir(baseFile(f.page))!);
+    for (const folder of folders) this.owned.add(folder);
+    const results: Partial<ReviewGenerated>[] = batch.map(() => ({}));
+    const issues = new Map<number, string>();
+    const changed = new Set<number>();
+    const images = new Map<number, string>();
+    /** Copies whose first turn failed: they get no repair turn, and keep that turn's error. */
+    const failed = new Map<number, string>();
+    try {
+      const originals = batch.map((f) => s.evidence.find((x) => x.id === f.frameId && !x.error));
+      /** The finding's elements, as rendered in the original. */
+      const targetNodes = (i: number) => (batch[i].elementIds ?? (batch[i].elementId ? [batch[i].elementId!] : []))
+        .flatMap((id) => originals[i]?.nodes.find((x) => x.id === id) ?? []);
+      const copies = variants.added.map((f, i) => {
+        const relevant = [...targetNodes(i).flatMap((n) => [n.file, ...(n.uses ?? [])]), ...(batch[i].componentSource ? [batch[i].componentSource!.file] : [])];
+        try { return previewCopy(this.root, baseFile(f.page), relevant); }
+        catch (e) {
+          // A page beyond the prompt budget stays so on retry: say why, and do not offer a retry.
+          results[i] = errorText(e).startsWith(PREVIEW_TOO_LARGE) ? { status: "failed", error: errorText(e), retryable: false as const } : { status: "failed", error: PREVIEW_PROBLEM.save };
+          return null;
+        }
+      });
+      const digest = (image?: string) => {
+        const file = image && imageFile(this.root, image);
+        return file ? sourceDigest(readFileSync(file.path)) : null;
+      };
+      const open = batch.flatMap((_, i) => copies[i] ? [i] : []);
+      // A generated copy may read only what its original render looked up (present or absent), plus its own folder.
+      const allow = (i: number) => {
+        const inputs = new Set((originals[i]?.inputs ?? new Map()).keys());
+        return (file: string) => file.startsWith(folders[i]) || inputs.has(file);
+      };
+      if (open.length) await this.chat.review(s.agent, async (turn) => {
+        for (const repair of [false, true]) {
+          signal.throwIfAborted();
+          const pending = open.filter((i) => !failed.has(i) && (!repair || issues.has(i)));
+          if (!pending.length) break;
+          // Large copies get their own turns, so each prompt stays bounded.
+          for (const todo of previewTurns(copies as { size: number }[], pending)) {
+            const payload = todo.map((i, n) => {
+              const f = batch[i];
+              const targets = targetNodes(i).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 80) }));
+              return { copy: n + 1, suggestion: f.correction, why: f.impact, doneWhen: f.verification, ...(targets.length ? { targets } : {}),
+                ...(repair ? { problem: issues.get(i) } : {}), files: [...copies[i]!.files].map(([path, content]) => ({ path, content })) };
+            });
+            const shots = todo.flatMap((i) => (originals[i]?.image && imageFile(this.root, originals[i]!.image!)) || []);
+            let edits: ReturnType<typeof parsePreviewEdits>;
+            try {
+              const output = await turn(`${PREVIEW_EDIT_PROMPT}${repair ? "\nRepair: the earlier edits for these copies did not produce a visible, working change. Fix each copy's problem." : ""}
+  Design brief: ${JSON.stringify(s.brief)}
+  Images: the originals, in copy order.
+  Copies JSON:
+  ${JSON.stringify(payload)}`, shots, 300_000);
+              signal.throwIfAborted();
+              edits = parsePreviewEdits(output, todo.map((i) => copies[i]!));
+            } catch (e) {
+              // A failed or malformed turn fails only the copies it carried; verified siblings keep their screenshots.
+              if (signal.aborted) throw e;
+              for (const i of todo) {
+                if (repair) issues.set(i, PREVIEW_PROBLEM.repair);
+                else failed.set(i, `Preview generation failed: ${errorText(e)}`);
+              }
+              continue;
+            }
+            for (const [n, i] of todo.entries()) {
+              const edit = edits[n];
+              if ("error" in edit) { issues.set(i, edit.error); continue; }
+              if (edit.files.size) {
+                try { writePreviewEdits(this.root, copies[i]!, edit.files); }
+                catch { issues.set(i, PREVIEW_PROBLEM.save); continue; }
+                changed.add(i);
+              }
+              if (!changed.has(i)) { issues.set(i, PREVIEW_PROBLEM.noEdits); continue; }
+              const original = originals[i];
+              const rendered = await this.capture(s.origin, { ...frames[i].frame, page: variants.added[i].page }, false, true, { signal, allow: allow(i) });
+              signal.throwIfAborted();
+              const broken = rendered.issues?.find((x) => (x === "Empty page" || x.startsWith("Runtime error")) && !original?.issues?.includes(x));
+              const problem = rendered.error || !rendered.image ? renderProblem(rendered.error)
+                : broken ? (broken === "Empty page" ? PREVIEW_PROBLEM.empty : PREVIEW_PROBLEM.runtime)
+                : original?.image && digest(rendered.image) === digest(original.image) ? PREVIEW_PROBLEM.unchanged
+                : null;
+              if (problem) issues.set(i, problem);
+              else { issues.delete(i); images.set(i, rendered.image!); }
+            }
+          }
+        }
+      }, signal);
+      if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
+      for (const i of open) results[i] = images.has(i) ? { status: "ready", image: images.get(i) }
+        : { status: "failed", error: failed.get(i) ?? issues.get(i) ?? "The preview could not be generated." };
+      return results;
+    } finally {
+      // Folders stay in `owned`: a snapshot taken while they existed must still ignore their removal.
+      variants.discard();
+    }
   }
 
   async action(origin: string, flowId: string, body: any) {
-    if (body?.actionId === "cross-frame" && this.lastChange && !unchanged(this.root, this.lastChange.sources))
+    if (body?.actionId === "cross-frame" && this.lastChange && !unchanged(this.root, this.lastChange.sources, this.lastChange.ignore))
       throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
     const snapshot = this.actionSnapshot(flowId, body);
     const { flow, live, frames, theme, picks } = snapshot;
@@ -884,19 +1118,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
         " (" + (recipe.mode ?? "mixed") + ")" + (recipe.intent ? "\n" + recipe.intent : "");
       const generation = designGeneration(this.root, this.chat, agent, takes,
         (frame, inspectOnly) => this.capture(origin, frame, inspectOnly, true), async frames => (await this.contactSheet(frames)).image);
-      const published = () => {
-        const session = recipe.previewSession && this.sessions.get(recipe.previewSession);
-        if (!session) return;
-        // The preview appends to the existing frame without changing its cover.
-        // Keep all previously reviewed inputs pinned to their original revisions.
-        try {
-          const folder = variantDir(deck.page)!;
-          for (const file of projectFiles(this.root, join(this.root, folder))) {
-            if (SOURCE_EXTENSION.test(file)) session.sources.set(file, readReviewedSource(this.root, file).revision);
-          }
-        } catch { session.warnings.push("Could not verify the new preview. Review again before applying changes."); }
-      };
-      return await this.chat.task(agent, text, "flow:" + flowId, { conversationId, takes, replay, generation, published });
+      return await this.chat.task(agent, text, "flow:" + flowId, { conversationId, takes, replay, generation });
     } catch (error) {
       variants.discard();
       throw error;
@@ -993,7 +1215,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
   private async crossMatches(origin: string, flowId: string, layout: FlowFrame[], live: Map<string, string>, theme: ReviewFrame["theme"]) {
     const last = this.lastChange;
     if (!last || this.chat.busy) throw stale("A completed source change is required. Wait for the project agent.");
-    if (!unchanged(this.root, last.sources)) throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
+    if (!unchanged(this.root, last.sources, last.ignore)) throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
     const source = new Map(last.sources);
     const frames: ReviewEvidence[] = [];
     for (const batch of chunks(captureFrames(layout, live, theme), 3))
@@ -1002,7 +1224,9 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       ?? await this.capture(origin, last.frame);
     if (!acceptedFrame.nodes.some((n) => n.id === last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
-    if (!unchanged(this.root, source) || last !== this.lastChange || !sameFrameEntries(layout, readFlow(this.root, flowId).frames))
+    // Preview output stays ignored unless a matched frame rendered it.
+    const ignore = this.ownedOutput([...frames, acceptedFrame], last.ignore);
+    if (!unchanged(this.root, source, ignore) || last !== this.lastChange || !sameFrameEntries(layout, readFlow(this.root, flowId).frames))
       throw stale("The prototype changed while matching call sites.");
     const matches: Compatible[] = frames.flatMap((frame) => frame.nodes.flatMap((node) => {
       const match = this.compatibility(node, frame, last);
@@ -1011,7 +1235,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (!matches.length) throw bad("No compatible editable call sites were found.");
     const id = randomUUID();
     if (this.matches.size >= 10) this.matches.delete(this.matches.keys().next().value!);
-    this.matches.set(id, { flowId, layout, frames, source, changeId: last.id, matches });
+    this.matches.set(id, { flowId, layout, frames, source, ignore, changeId: last.id, matches });
     return { matchId: id, matches, correction: last.title };
   }
 
@@ -1019,7 +1243,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const check = this.matches.get(id), last = this.lastChange;
     const assertCurrent = () => {
       if (!check || !last || this.matches.get(id) !== check || this.lastChange !== last || check.changeId !== last.id || this.chat.busy ||
-        !unchanged(this.root, check.source) || !sameFrameEntries(check.layout, readFlow(this.root, check.flowId).frames))
+        !unchanged(this.root, check.source, check.ignore) || !sameFrameEntries(check.layout, readFlow(this.root, check.flowId).frames))
         throw stale("The cross-frame change is stale. Match call sites again.");
       return { check, last };
     };
@@ -1050,7 +1274,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       return { file: node.file, cdId: node.cdId, uses: node.uses, scope: hit.scope, changes: active.last.changes };
     });
     const plans = planReviewEdits(this.root, requests, active.check.source);
-    const changes = commitReviewEdits(this.root, plans, active.check.source);
+    const changes = commitReviewEdits(this.root, plans, active.check.source, undefined, active.check.ignore);
     this.matches.clear();
     const exact = parseNodeId(active.last.nodeId)!;
     const identityFiles = [active.last.file, active.last.nodeFile, ...exact[2].map((u) => u.replace(/:\d+:\d+$/, ""))];
@@ -1084,6 +1308,8 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
         `Evidence: ${f.evidence}`, `Impact: ${f.impact}`,
         ...(f.operation ? [`Scope: ${f.operation.scope}`, `Before: ${JSON.stringify(f.before)}`, `Proposed: ${JSON.stringify(f.operation.changes)}`] : []),
         ...(f.preview ? [`Previewed change: ${JSON.stringify(f.preview)}`] : []),
+        ...(f.generated?.status === "ready" && f.generated.revision === f.revision
+          ? [`Reference preview (screenshot of a generated copy, not applied; the original is unchanged): .cdesign/chat-images/${f.generated.image}`] : []),
         `Expected behavior and verification: ${f.verification}`,
       ].join("\n");
     })].join("\n\n");

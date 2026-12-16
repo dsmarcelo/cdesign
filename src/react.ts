@@ -7,6 +7,8 @@ import { projectFiles, readConfig } from "./project";
 import { buildTailwind, loadTokens, hasTailwindTokens, tailwindPath } from "./tokens";
 import { componentPreview, isReactComponent } from "./previews";
 import { previewOf } from "./render";
+import { assertGeneratedCss, assertGeneratedScript, blocked } from "./generated-guard";
+import { privatePreviewFolder } from "./review-capture";
 
 const runtime = `import React from 'react';
 export const Fragment = React.Fragment;
@@ -40,7 +42,9 @@ const themeScript = `<script>try{var t=localStorage.getItem('cd-theme');if(t)doc
 type ReviewBundleReader = (path: string) => Buffer | undefined;
 const VARIANT_PREFIX = "design/prototype/variants/";
 const VARIANT_DIR = /^design\/prototype\/variants\/[a-f0-9-]{36}\//;
-export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false, readInput?: ReviewBundleReader, captureVariant?: string | null): Promise<string> {
+export async function tailwindCss(root: string, extraSources: string[] = [], extraCss = "", exporting = false, readInput?: ReviewBundleReader, captureVariant?: string | null, generated = false): Promise<string> {
+  // Generated stylesheets must not select modules or files for the compiler (@plugin, @config, @import, ...).
+  if (generated) assertGeneratedCss(extraCss);
   const readText = (path: string) => readInput?.(path)?.toString("utf8") ?? readFileSync(path, "utf8");
   const includeSource = (f: string) => {
     if (!/\.(tsx|ts|html|css)$/.test(f)) return false;
@@ -48,7 +52,8 @@ export async function tailwindCss(root: string, extraSources: string[] = [], ext
     if (captureVariant !== undefined && f.startsWith(VARIANT_PREFIX)) {
       return captureVariant !== null && f.startsWith(captureVariant);
     }
-    return true;
+    // Ordinary builds never read private review preview copies, not even for class names.
+    return !f.startsWith(VARIANT_PREFIX) || !privatePreviewFolder(root, f);
   };
   const sources = projectFiles(root, join(root, "design")).filter(includeSource).map(f => readText(join(root, f)));
   const tokens = loadTokens(root);
@@ -80,7 +85,8 @@ export function renderReact(root: string, file: string): Promise<Bundle> {
   return result;
 }
 
-export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }, review?: ReviewBundleReader): Promise<Bundle> {
+/** `generated` builds a review preview copy: project scripts may not use bundler macros, and its CSS is checked before Tailwind compiles it. */
+export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }, review?: ReviewBundleReader, generated = false): Promise<Bundle> {
   const preview = isReactComponent(file) ? componentPreview(root, file) : { file, inline: false };
   if (!preview) return {
     html: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><main id="__cd-empty"><h1>No component preview yet</h1><p>Add a named <code>Preview</code> export to <code>${escape(file)}</code>, or create <code>${escape(previewOf(file))}</code> with a default export.</p><p>cdesign does not render reusable components without example props.</p></main><script>window.__cdReady=true;</script></body></html>`,
@@ -114,7 +120,13 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
       // Use cdesign's React consistently, including imports originating in the host project.
       builder.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, args => ({ path: Bun.resolveSync(args.path, import.meta.dir) }));
       builder.onLoad({ filter: /\.jsx$/ }, args => { throw new Error(`JSX files are not supported: ${args.path}. Use TSX.`); });
-      builder.onLoad({ filter: review ? /.*/ : output ? /\.(?:[cm]?[jt]sx?|css|json|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf)$/ : /\.tsx$/ }, async args => {
+      builder.onLoad({ filter: review ? /.*/ : output ? /\.(?:[cm]?[jt]sx?|css|json|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf)$/ : /.*/ }, async args => {
+        // A review reader checks private copies itself; ordinary and export builds refuse them here.
+        if (!review && privatePreviewFolder(root, relative(root, args.path).split(sep).join("/"))) throw blocked("a private review preview copy.");
+        const media = () => /^(?:image|audio|video|font)\//.test(Bun.file(args.path).type);
+        // Bun crashes when a catch-all onLoad defers a media import, so ordinary builds return every non-TSX file themselves.
+        if (!review && !output && !args.path.endsWith(".tsx"))
+          return { contents: await Bun.file(args.path).bytes(), loader: args.loader === "js" && media() ? "file" : args.loader, resolveDir: dirname(args.path) };
         const verified = review?.(args.path);
         if (output) {
           output.validate(args.path);
@@ -125,15 +137,19 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
           return;
         }
         const resolveDir = dirname(args.path);
-        if (args.path.endsWith(".tsx") && !args.path.includes(`${sep}node_modules${sep}`)) {
+        const project = !args.path.includes(`${sep}node_modules${sep}`);
+        if (generated && project && /\.[cm]?[jt]sx?$/.test(args.path))
+          assertGeneratedScript(relative(root, args.path).split(sep).join("/"), verified?.toString("utf8") ?? "");
+        // Raw generated CSS is checked before Bun resolves its directives (@import and the like).
+        if (generated && project && args.path.endsWith(".css")) assertGeneratedCss(verified?.toString("utf8") ?? "");
+        if (args.path.endsWith(".tsx") && project) {
           const source = verified?.toString("utf8") ?? await Bun.file(args.path).text();
           sources.push(source);
           return { contents: instrument(source, relative(root, args.path).split(sep).join("/")), loader: "js", resolveDir };
         }
         if (verified) {
           // Bun reports the JS loader for media imports even though its native build copies them.
-          const media = /^(?:image|audio|video|font)\//.test(Bun.file(args.path).type);
-          return { contents: verified, loader: args.loader === "js" && media ? "file" : args.loader, resolveDir };
+          return { contents: verified, loader: args.loader === "js" && media() ? "file" : args.loader, resolveDir };
         }
       });
     } }],
@@ -145,7 +161,7 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
   if (config.tailwind) {
     const bundledCss = await Promise.all([...assets].filter(([p]) => p.endsWith(".css")).map(([, b]) => b.text()));
     const captureVariant = review ? (file.match(VARIANT_DIR)?.[0] ?? null) : undefined;
-    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output, review, captureVariant)], { type: "text/css" }));
+    assets.set(prefix + "tailwind.css", new Blob([await tailwindCss(root, sources, bundledCss.join("\n"), !!output, review, captureVariant, generated)], { type: "text/css" }));
     css = `<link rel="stylesheet" href="${prefix}tailwind.css">`;
   }
   const tokens = !config.tailwind && existsSync(join(root, "design/tokens.css")) ? '<link rel="stylesheet" href="/design/tokens.css">' : "";

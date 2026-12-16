@@ -1,12 +1,34 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
 import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewSession } from "../src/review-contract";
+import { previewPending } from "../src/review-contract";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { ssGet, ssSet } from "./lib";
 
-export type ReviewFocus = { frameId: string; page?: string; elementId?: string; elementIds?: string[]; componentSource?: { file: string; cdId: string }; changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number };
+export type ReviewFocus = {
+  frameId: string; page?: string; elementId?: string; elementIds?: string[]; componentSource?: { file: string; cdId: string };
+  changes?: Change[]; preview?: ReviewPreview; original: boolean; turn: number;
+  /**
+   * Screenshot of the verified generated copy that shows this finding, shown over the frame unless `original`.
+   * Generated code runs only in cdesign's isolated capture browser, never in the viewer.
+   */
+  variantImage?: string;
+  /**
+   * State of this finding's generated preview copy, if it has one. While it is pending or after it failed,
+   * a missing live element says nothing about the design, so views do not report it as gone.
+   */
+  generated?: "queued" | "running" | "ready" | "failed";
+  /** The view reports whether the inline preview could be shown on the live page. */
+  onInline?: (applied: boolean) => void;
+};
+
+/**
+ * Whether a view may say the reviewed element is gone: only once the frame's page has fully rendered and
+ * the finding has no generated preview (pending, failed or ready), whose state the stepper reports itself.
+ */
+export const reportMissingElement = (focus: ReviewFocus, ids: string[], rendered: boolean) => rendered && ids.length > 0 && !focus.generated && !focus.variantImage;
 
 export const reviewTargetIds = (focus: ReviewFocus): string[] =>
   focus.elementIds?.length ? focus.elementIds : focus.elementId ? [focus.elementId] : [];
@@ -46,10 +68,13 @@ export function showProposal(el: HTMLElement, focus: ReviewFocus, allowText = tr
     previous.push({ prop, value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) });
   }
   const prevText = replaceText ? el.textContent : null;
+  let applied = 0;
   for (const [prop, value] of entries) {
-    if (el.ownerDocument.defaultView?.CSS.supports(prop, value)) el.style.setProperty(prop, value, "important");
+    if (el.ownerDocument.defaultView?.CSS.supports(prop, value)) { el.style.setProperty(prop, value, "important"); applied++; }
   }
-  if (replaceText && focus.preview?.text !== undefined) el.textContent = focus.preview.text;
+  if (replaceText && focus.preview?.text !== undefined) { el.textContent = focus.preview.text; applied++; }
+  // Nothing visible changed: the caller falls back to a generated preview.
+  if (!applied) return;
   return () => {
     previous.forEach(({ prop, value, priority }) => {
       if (value) el.style.setProperty(prop, value, priority);
@@ -71,7 +96,7 @@ export async function reviewAPI(path = "", body?: unknown) {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "The review request failed.");
+  if (!response.ok) throw Object.assign(new Error(data.error ?? "The review request failed."), { status: response.status });
   return data;
 }
 
@@ -140,9 +165,11 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const inStepper = !!(match || (session && started && session.status === "complete" && finding));
   const live = visible && inStepper && !!finding && session?.status === "complete";
   const runningNow = session?.status === "capturing" || session?.status === "reviewing";
+  // Generated previews and revisions continue in the background. Polling also keeps the review active on the server.
+  const pendingWork = !!session?.findings.some((f) => f.refining || previewPending(f));
 
   useEffect(() => {
-    if (!id || (!visible && !runningNow)) return;
+    if (!id || (!visible && !runningNow && !pendingWork)) return;
     let current = true;
     let request = false;
     const read = async () => {
@@ -153,13 +180,14 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
         const next: ReviewSession = await reviewAPI("/" + id);
         if (current && version === sequence.current) setSession((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
       } catch (e) {
-        if (current && version === sequence.current) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
+        // Only a review the server no longer has is forgotten. A failed or aborted request (a page reload) keeps the stored id.
+        if (current && version === sequence.current && (e as { status?: number }).status === 404) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
       } finally { request = false; }
     };
     void read();
     const timer = setInterval(read, 750);
     return () => { current = false; clearInterval(timer); };
-  }, [id, runningNow, storage, visible]);
+  }, [id, runningNow, pendingWork, storage, visible]);
 
   const activeOptions = !!(visible && flowId && picks.length && !session && !match);
   const pickKey = JSON.stringify(picks);
@@ -239,18 +267,30 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     finally { actionRunning.current = false; setStarting(false); }
   }
 
-  async function previewFinding() {
-    if (!finding || !frame || starting) return;
-    setStarting(true);
-    setError("");
-    try {
-      const result = await reviewAPI(`/${id}/preview`, { findingId: finding.id, revision: finding.revision, agent });
-      exitStepping();
-      if (!flowId) location.hash = "flow:" + result.flowId;
-      dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
-    } catch (e) { setError((e as Error).message); }
-    finally { setStarting(false); }
-  }
+  /**
+   * Inline previews the page cannot show fall back to a generated copy, once per review, finding and revision.
+   * A request that fails is shown on that finding and can be retried. Answers for another review are ignored.
+   */
+  const inlineReported = useRef(new Set<string>());
+  const [inlineFailure, setInlineFailure] = useState<{ key: string; error: string } | null>(null);
+  const currentId = useRef(id);
+  currentId.current = id;
+  const reportInline = useRef<(applied: boolean) => void>(() => {});
+  reportInline.current = (applied) => {
+    if (applied || !id || !finding || finding.generated?.revision === finding.revision) return;
+    const key = `${id}:${finding.id}:${finding.revision}`;
+    if (inlineReported.current.has(key)) return;
+    inlineReported.current.add(key);
+    const reviewId = id, version = sequence.current;
+    const mine = () => currentId.current === reviewId && sequence.current === version;
+    void reviewAPI(`/${reviewId}/preview`, { findingId: finding.id, revision: finding.revision, reason: "inline" })
+      .then((next: ReviewSession) => { if (mine()) { setInlineFailure((x) => x?.key === key ? null : x); setSession(next); } })
+      .catch((e) => {
+        inlineReported.current.delete(key);
+        if (mine()) setInlineFailure({ key, error: `Could not queue a generated preview: ${(e as Error).message}` });
+      });
+  };
+  const onInline = useCallback((applied: boolean) => reportInline.current(applied), []);
 
   async function applyMatches() {
     if (!match || !selectedMatches.length) return;
@@ -271,17 +311,22 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }, [inStepper, session?.status, session?.findings.length, suggestSlot]);
 
   const hasPreview = !!(finding?.operation?.changes?.length || (finding?.preview?.styles && Object.keys(finding.preview.styles).length) || finding?.preview?.text !== undefined);
-  const canPreview = hasPreview && finding?.decision !== "applied";
-  const changes = canPreview ? finding?.operation?.changes : undefined;
-  const preview = canPreview ? finding?.preview : undefined;
+  const generated = finding?.generated?.revision === finding?.revision ? finding?.generated : undefined;
+  const variantImage = generated?.status === "ready" && finding?.decision !== "applied" ? generated.image : undefined;
+  // A verified generated copy replaces an inline simulation that could not be shown.
+  const inline = hasPreview && finding?.decision !== "applied" && !variantImage;
+  const canPreview = inline || !!variantImage;
+  const changes = inline ? finding?.operation?.changes : undefined;
+  const preview = inline ? finding?.preview : undefined;
   useEffect(() => {
     onActive(live);
     return () => onActive(false);
   }, [live, onActive]);
   useEffect(() => {
-    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, componentSource: finding.componentSource, changes, preview, original, turn: focusTurn } : null);
+    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, componentSource: finding.componentSource,
+      changes, preview, original, turn: focusTurn, variantImage, generated: generated?.status, onInline: inline ? onInline : undefined } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, onFocus]);
+  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, variantImage, generated?.status, inline, onInline, onFocus]);
 
   async function start() {
     setError("");
@@ -317,6 +362,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }
 
   function dismissReview() {
+    // Stop queued previews for this review. Generated copies already on a board stay there.
+    if (id) void reviewAPI(`/${id}/close`, {}).catch(() => {});
     sequence.current++;
     setSession(null);
     setMatch(null);
@@ -334,7 +381,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     ssSet(storage + ":index", String(next));
     setConfirming(false);
     setClipboardFallback("");
+    // Each finding opens on its preview. Original stays chosen until the user switches back or moves on.
     setOriginal(false);
+    held.current = null;
     setFeedbackText("");
     setFocusTurn((n) => n + 1);
   }
@@ -373,6 +422,10 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     }
   };
 
+  /** The persistent choice before a momentary O hold; null while O is not held. */
+  const held = useRef<boolean | null>(null);
+  const originalRef = useRef(original);
+  originalRef.current = original;
   const keyRef = useRef({ canPreview: false, decide: (_d: "accepted" | "dismissed") => {}, exitStepping: () => {}, go: (_i: number) => {}, safeIndex: 0, total: 0 });
   keyRef.current = { canPreview, decide, exitStepping, go, safeIndex, total: session?.findings.length ?? 0 };
   useEffect(() => {
@@ -383,7 +436,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest("textarea,input,select,[contenteditable]"))) return;
       const cur = keyRef.current;
       const key = e.key.toLowerCase();
-      if (key === "o" && cur.canPreview) setOriginal(true);
+      if (key === "o" && cur.canPreview) {
+        if (!e.repeat) { held.current = originalRef.current; setOriginal(true); }
+      }
       else if (key === "escape" && !e.repeat) cur.exitStepping();
       else if (key === "enter" && !(target instanceof Element && target.closest("button,a,[role=button]")) && !e.repeat) cur.decide("accepted");
       else if (key === "d" && !e.repeat) cur.decide("dismissed");
@@ -392,8 +447,12 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       else return;
       e.preventDefault();
     };
-    const up = (e: KeyboardEvent) => { if (e.key.toLowerCase() === "o") setOriginal(false); };
-    const release = () => setOriginal(false);
+    const up = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "o" || held.current === null) return;
+      setOriginal(held.current);
+      held.current = null;
+    };
+    const release = () => { if (held.current !== null) { setOriginal(held.current); held.current = null; } };
     addEventListener("keydown", down);
     addEventListener("keyup", up);
     addEventListener("blur", release);
@@ -653,23 +712,19 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
 
             <div className="review-foot">
               <div className="review-foot-left">
-                {!canPreview && finding.decision !== "applied" &&
-                  <button type="button" className="review-orig" disabled={starting || sending || finding.refining} onClick={previewFinding}>
-                    {starting ? "Starting…" : flowId ? "Generate preview" : "Preview in new flow"}
-                  </button>}
-                {canPreview && <button type="button" className="review-orig" aria-pressed={original} title="Hold O to see the original"
-                  onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setOriginal(true); }}
-                  onLostPointerCapture={() => setOriginal(false)} onPointerUp={() => setOriginal(false)} onPointerCancel={() => setOriginal(false)}
-                  onKeyDown={(e) => { if (e.code === "Space") { e.preventDefault(); setOriginal(true); } }}
-                  onKeyUp={(e) => { if (e.code === "Space") setOriginal(false); }} onBlur={() => setOriginal(false)}
-                >
-                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8Z" />
-                    <circle cx="8" cy="8" r="1.9" />
-                  </svg>
-                  <span>{original ? "Viewing original" : "Show original"}</span>
-                  <kbd>O</kbd>
-                </button>}
+                {canPreview && <div className="review-compare" role="group" aria-label="Compare with the original">
+                  <button type="button" aria-pressed={!original} title={variantImage ? "Screenshot of a generated copy of this frame" : "Live preview of this change"} onClick={() => setOriginal(false)}>
+                    {variantImage ? "Preview copy" : "Preview"}
+                  </button>
+                  <button type="button" aria-pressed={original} title="Hold O to peek at the original" onClick={() => setOriginal(true)}>
+                    Original <kbd>O</kbd>
+                  </button>
+                </div>}
+                {!variantImage && (generated?.status === "queued" || generated?.status === "running") &&
+                  <span className="review-gen" role="status">
+                    <i className="review-dot" aria-hidden="true" />
+                    {generated.status === "queued" ? "Preview queued…" : "Generating a preview copy…"}
+                  </span>}
               </div>
               <div className="review-decisions">
                 {finding.decision === "applied" ? <span className="review-applied">Applied to prototype</span> : <>
@@ -685,6 +740,21 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
               </div>
             </div>
           </>}
+
+          {finding && !generated && inlineFailure?.key === `${id}:${finding.id}:${finding.revision}` && <div className="review-gen-error" role="alert">
+            <span>Preview failed: {inlineFailure.error}</span>
+            <span className="review-handoff-acts">
+              <button type="button" className="review-primary" disabled={sending || finding.refining} onClick={() => { setInlineFailure(null); reportInline.current(false); }}>Retry preview</button>
+            </span>
+          </div>}
+
+          {finding && generated?.status === "failed" && finding.decision !== "applied" && <div className="review-gen-error" role="alert">
+            <span>{generated.retryable === false ? "No preview" : "Preview failed"}: {generated.error || "no details"}</span>
+            {/* A page beyond the preview prompt budget fails the same way every time, so Retry is not offered. */}
+            {generated.retryable !== false && <span className="review-handoff-acts">
+              <button type="button" className="review-primary" disabled={sending || finding.refining} onClick={() => void update("preview", { findingId: finding.id, revision: finding.revision, reason: "retry" })}>Retry preview</button>
+            </span>}
+          </div>}
 
           {accepted.length > 0 && <div className="review-handoff">
             <span>{accepted.length} accepted</span>

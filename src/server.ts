@@ -14,7 +14,7 @@ import { applyEdit, editInfo } from "./edit";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
-import { activeReviewCapture, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
+import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
@@ -484,7 +484,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const [, id, action] = route;
       try {
         if (req.method === "GET" && !id) return json({ change: review.changeVersion });
-        if (req.method === "GET" && id && !action) return json(review.view(id));
+        if (req.method === "GET" && id && !action) return json(review.read(id));
         if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id) });
         if (req.method === "POST") {
           if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");
@@ -503,7 +503,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "replace") return json(review.replace(id, body));
           if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
           if (action === "decide") return json(review.decide(id, body));
-          if (action === "preview") return json(await review.previewFinding(origin, id, body));
+          if (action === "preview") return json(review.previewFinding(id, body));
+          if (action === "close") return json(review.close(id));
           if (action === "refine") return json(review.refine(id, body), 202);
           if (action === "apply") return json(await review.apply(origin, id, body));
         }
@@ -685,7 +686,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
     if (p === "/__cd/tailwind.css") {
       try {
-        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput, capture ? (capture.variantFolder ?? null) : undefined);
+        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput, capture ? (capture.variantFolder ?? null) : undefined, capture?.generatedPreview);
         capture?.generated(p, css);
         return capture ? captureBody(css, "text/css") : new Response(css, { headers: { "content-type": "text/css", "cache-control": "no-store" } });
       } catch (e) { return capture ? captureFailure(e) : new Response(String(e), { status: 500 }); }
@@ -823,6 +824,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (!isPreview) return captureBody(bytes, f.type);
       } catch (e) { return captureFailure(e); }
     }
+    // Private review preview copies: only their own generated capture reads them, through capture.read above.
+    if (!capture && privatePreviewFolder(root, relative(root, abs).split(sep).join("/"))) return new Response("not found", { status: 404 });
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
     if (isPreview) {
@@ -831,7 +834,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       let html: string;
       try {
         if (capture && rel.endsWith(".tsx")) {
-          const bundle = await buildReact(root, rel, undefined, capture.readBundleInput);
+          const bundle = await buildReact(root, rel, undefined, capture.readBundleInput, capture.generatedPreview);
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
         } else html = await adapter(root).render(root, rel, capture?.readText);
