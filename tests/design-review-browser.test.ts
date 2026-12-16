@@ -237,7 +237,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       const finding = report.findings[0];
       expect(finding.kind).toBe("structural");
       expect(finding.elementId).toBeUndefined();
-      expect(finding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: finding.generated.image });
+      expect(finding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: finding.generated.image, live: finding.generated.live });
       expect(finding.generated.image).toMatch(/^[\w-]+\.webp$/);
       // Every preview turn ran read-only without network, and its invisible first edit got one repair turn.
       const previewTurns = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))
@@ -246,7 +246,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       for (const m of previewTurns) expect(m.params.sandboxPolicy).toMatchObject({ type: "readOnly", networkAccess: false });
       expect(existsSync(join(root, "review-should-never-write.txt"))).toBe(false);
       expect((await snapshot("")).conversations).toHaveLength(chats); // no editing chat, so no chat retry route
-      // Only the screenshot remains: no board, stack or flow entry, and the copy folder is gone.
+      // Only the screenshot and the replayable live copy remain: no board, stack or flow entry, and the copy folder is gone.
       expect(readFrames()).toEqual(framesBefore);
       expect(readdirSync(join(root, "design/flows")).sort()).toEqual(flowsBefore);
       expect(variantFolders()).toEqual([]);
@@ -266,20 +266,36 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       expect(await ev(`window.__cdPollFailures`)).toBeGreaterThanOrEqual(2);
       await ev(`window.fetch = window.__cdFetch`);
       const variant = `document.querySelector('[data-frame="html"] .cv-review-variant')`;
-      /** The verified screenshot is shown. Generated code never runs in a viewer frame. */
-      const shows = (overlay: string, image: string) => `(() => { const o = ${overlay}, img = o?.querySelector("img");
-        return !!img && !o.hidden && img.getAttribute("src") === "/__cd/chat/image/" + ${JSON.stringify(image)} && img.complete && img.naturalWidth > 0; })()`;
+      /** The live copy is shown from its own sandboxed origin, never from a viewer or project route. */
+      const shows = (overlay: string, live: string) => `(() => { const o = ${overlay}, frame = o?.querySelector("iframe[data-review-live]");
+        return !!frame && !o.hidden && frame.src.startsWith("http://rp-" + ${JSON.stringify(live)} + ".") && frame.getAttribute("sandbox") === "allow-scripts allow-same-origin"; })()`;
       const generatedFrames = `[...document.querySelectorAll("iframe")].filter((f) => (f.getAttribute("src") ?? "").includes("prototype/variants/")).length`;
-      await until(() => ev(shows(variant, finding.generated.image)), "Generated preview did not cover the frame");
+      await until(() => ev(shows(variant, finding.generated.live)), "Generated preview did not cover the frame");
+      // The live copy's origin serves only the verified render, sandboxed and without network; O pressed inside it reaches the viewer.
+      const viewer = new URL(await ev(`location.href`));
+      const siteHost = `rp-${finding.generated.live}.${viewer.hostname}:${viewer.port}`;
+      const site = (path: string, method = "GET") => fetch(`http://127.0.0.1:${viewer.port}${path}`, { method, headers: { host: siteHost } });
+      const wrapper = await site("/");
+      expect(wrapper.headers.get("content-security-policy")).toContain("frame-src 'self'");
+      const entry = await site(/src="([^"]+)"/.exec(await wrapper.text())![1].replace(/#.*/, ""));
+      expect(entry.status).toBe(200);
+      expect(entry.headers.get("content-security-policy")).toContain("connect-src 'self'");
+      expect(await entry.text()).toContain('cd:"preview-key"');
+      expect((await site("/__cd/design-review/" + report.id)).status).toBe(404);
+      expect((await site("/__cd/design-review", "POST")).status).toBe(403);
+      await ev(`dispatchEvent(new MessageEvent("message", { origin: "http://${siteHost}", data: { cd: "preview-key", type: "keydown" } }))`);
+      await until(() => ev(`${variant}.hidden`), "O relayed from the live preview did not show the original");
+      await ev(`dispatchEvent(new MessageEvent("message", { origin: "http://${siteHost}", data: { cd: "preview-key", type: "keyup" } }))`);
+      await until(() => ev(`!${variant}.hidden`), "Releasing the relayed O did not restore the preview");
       expect(await ev(generatedFrames)).toBe(0);
-      expect(await pressed("Preview copy")).toBe("true");
+      expect(await pressed("Preview")).toBe("true");
       await ev(`${compare("Original")}.click()`);
       await until(async () => await ev(`${variant}.hidden`) && await pressed("Original") === "true", "Original click did not show the original");
       await Bun.sleep(300);
       expect(await ev(`${variant}.hidden`)).toBe(true);
-      await ev(`${compare("Preview copy")}.focus()`);
+      await ev(`${compare("Preview")}.focus()`);
       await key("Enter", "Enter", { windowsVirtualKeyCode: 13, text: "\r" });
-      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview copy") === "true", "Keyboard did not switch to the preview");
+      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview") === "true", "Keyboard did not switch to the preview");
       expect((await api("/" + report.id)).findings[0].decision).toBeUndefined(); // Enter on the switch is not Accept
       await cmd("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
       const tap = await ev(`(() => { const r = ${compare("Original")}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -287,12 +303,12 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       await cmd("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await until(async () => await ev(`${variant}.hidden`) && await pressed("Original") === "true", "Tap did not show the original");
       await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
-      await ev(`${compare("Preview copy")}.click()`);
+      await ev(`${compare("Preview")}.click()`);
       await until(() => ev(`!${variant}.hidden`), "Preview click did not restore the copy");
       await cmd("Input.dispatchKeyEvent", { type: "keyDown", code: "KeyO", key: "o" });
       await until(() => ev(`${variant}.hidden`), "Hold O did not show the original");
       await cmd("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyO", key: "o" });
-      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview copy") === "true", "Releasing O did not return to the preview");
+      await until(async () => !(await ev(`${variant}.hidden`)) && await pressed("Preview") === "true", "Releasing O did not return to the preview");
       await key("Escape", "Escape");
       await until(() => ev(`!document.querySelector('.review-card') && !document.querySelector('.cv-review-variant')`), "Escape did not close the stepper");
 
@@ -322,7 +338,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
         return f.generated.status === "ready" && f;
       }, "Retry did not produce a preview", 60_000);
       expect(retried.generated.attempts).toBe(2);
-      await until(async () => !(await ev(`!!document.querySelector('.review-gen-error')`)) && await ev(shows(variant, retried.generated.image)), "Retried preview was not shown");
+      await until(async () => !(await ev(`!!document.querySelector('.review-gen-error')`)) && await ev(shows(variant, retried.generated.live)), "Retried preview was not shown");
       expect(await ev(generatedFrames)).toBe(0);
       await key("Escape", "Escape");
       expect(readFrames()).toEqual(framesBefore);
@@ -349,9 +365,9 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
         const f = (await api("/" + standalone.id)).findings[0];
         return f.generated.status === "ready" && f;
       }, "Standalone retry did not produce a preview", 60_000);
-      expect(fixed.generated).toEqual({ status: "ready", revision: 1, attempts: 2, image: fixed.generated.image });
+      expect(fixed.generated).toEqual({ status: "ready", revision: 1, attempts: 2, image: fixed.generated.image, live: fixed.generated.live });
       const overlay = `document.querySelector('#d1 .review-variant')`;
-      await until(() => ev(shows(overlay, fixed.generated.image)), "Standalone preview did not cover the page");
+      await until(() => ev(shows(overlay, fixed.generated.live)), "Standalone preview did not cover the page");
       expect(await ev(generatedFrames)).toBe(0);
       await ev(`${compare("Original")}.click()`);
       await until(() => ev(`${overlay}.hidden`), "Original did not uncover the page");
@@ -373,7 +389,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
         const result = await api("/" + badgeReview.id);
         return result.status === "complete" && settled(result.findings[0]) && result.findings[0];
       }, "Component preview did not settle", 60_000);
-      expect(badgeFinding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: badgeFinding.generated.image });
+      expect(badgeFinding.generated).toEqual({ status: "ready", revision: 1, attempts: 1, image: badgeFinding.generated.image, live: badgeFinding.generated.live });
       expect(badgeFinding.generated.image).toMatch(/^[\w-]+\.webp$/);
       const badgeTurns = readFileSync(log, "utf8").trim().split("\n").slice(turnsBefore).map((line) => JSON.parse(line))
         .filter((m) => m.method === "turn/start" && m.params.input[0].text.startsWith("Edit review preview copies"));
@@ -604,7 +620,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
     expect(s.warnings.join(" ")).toContain("invalid or ambiguous");
     expect(s.findings[0].elementId).not.toBe(s.findings[1].elementId);
     const turns = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.method === "turn/start");
-    expect(turns.map((t) => t.params.input.length - 1)).toEqual([5, 2]);
+    expect(turns.map((t) => t.params.input.length - 1)).toEqual([20, 8]); // each frame at its own size, mobile, tablet and desktop
     expect(turns[0].params.input[0].text).toContain("Focus on the ordering task");
     const evidence = (turn: any) => JSON.parse(turn.params.input[0].text.split("Captured evidence JSON:\n")[1]).manifest;
     const probe = (frame: any, id: string) => frame.nodes.find((n: any) => n.tag === "output" && JSON.parse(n.id)[4][0] === id).text;

@@ -52,12 +52,16 @@ class ReviewCapture {
   readonly inputs: EvidenceInputs = new Map();
   readonly outputs = new Map<string, string>();
   readonly assets = new Map<string, Blob>();
+  /** Responses of a generated-preview capture, kept to replay the preview as live code. */
+  readonly served?: Map<string, { type: string; body: Buffer }>;
   error?: Error;
   /**
    * `allow` marks a generated-preview capture: HTTP assets and bundler inputs are limited to the design
    * dependencies it names, and the compilers run with module loading disabled.
    */
-  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string, readonly allow?: (file: string) => boolean) {}
+  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string, readonly allow?: (file: string) => boolean) {
+    if (allow) this.served = new Map();
+  }
 
   get generatedPreview() { return !!this.allow; }
 

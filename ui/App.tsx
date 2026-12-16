@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
 import { placementVersion } from "../src/board-layout";
-import { matchReviewElements, Review, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
@@ -114,7 +114,7 @@ function FileTree({
 
 const getTheme = () => lsGet("cd-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
-const liveReviewFrameStates = () => Array.from(document.querySelectorAll<HTMLIFrameElement>("#map [data-frame] iframe[src]")).flatMap((iframe) => {
+const liveReviewFrameStates = () => Array.from(document.querySelectorAll<HTMLIFrameElement>("#map [data-frame] iframe[src]:not([data-review-live])")).flatMap((iframe) => {
   const frame = iframe.closest<HTMLElement>("[data-frame]");
   const configuredPage = frame?.dataset.screen;
   if (!configuredPage || !frame.dataset.frame) return [];
@@ -370,7 +370,7 @@ export function App() {
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
-    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src], #cmp iframe[src]")];
+    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src]")];
     return [fr1Ref.current, fr2Ref.current, ...mapFrames].filter(Boolean) as HTMLIFrameElement[];
   }, []);
 
@@ -524,7 +524,7 @@ export function App() {
   const refreshMap = useCallback(async () => {
     await fetchMap();
     if (!mapRouteRef.current) return;
-    for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]")) {
+    for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live])")) {
       try {
         const href = f.contentWindow?.location.href;
         if (!href || href === "about:blank") f.src = f.src;
@@ -1610,9 +1610,7 @@ export function App() {
           <div className="dev" id="d1" ref={d1Ref}>
             <iframe id="fr" ref={fr1Ref} onLoad={(e) => onFrameLoad(e.currentTarget)} />
             {reviewFocus?.variantImage && !inMap && (
-              <div className="review-variant" hidden={reviewFocus.original}>
-                <img src={`/__cd/chat/image/${reviewFocus.variantImage}`} alt="Page with the suggested change" draggable={false} />
-              </div>
+              <ReviewVariant focus={reviewFocus} className="review-variant" title="Page with the suggested change" />
             )}
             <i className="rh" id="rx" onPointerDown={startResize(1, 0)} />
             <i className="rh" id="ry" onPointerDown={startResize(0, 1)} />

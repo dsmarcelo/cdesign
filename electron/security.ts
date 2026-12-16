@@ -51,7 +51,7 @@ export function isTrustedUrl(raw: string, daemonPort: number): boolean {
   const url = parseWebUrl(raw);
   if (!url || url.protocol !== "http:" || !Number.isInteger(daemonPort) || daemonPort <= 0) return false;
   if (url.username || url.password || url.port !== String(daemonPort)) return false;
-  return url.hostname === "localhost" || /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.localhost$/.test(url.hostname);
+  return url.hostname === "localhost" || /^(?:rp-[a-f0-9]{20}\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.localhost$/.test(url.hostname);
 }
 
 /** A privileged IPC call must come from the main frame of the main window, on a daemon origin. */

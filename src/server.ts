@@ -14,6 +14,7 @@ import { applyEdit, editInfo } from "./edit";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
+import { PREVIEW_HOST, siteResponse } from "./review-sites";
 import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
@@ -318,6 +319,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     };
     const host = hostHeader.replace(/:\d+$/, "").toLowerCase();
     let project: Project | null = via ?? null;
+    // A generated review preview has its own origin and only ever gets its own recorded files.
+    const site = via || remote ? null : PREVIEW_HOST.exec(host);
+    if (site) {
+      const owner = projects.get(site[2]);
+      return owner ? siteResponse(owner.root, site[1], url, req.method) : new Response("not found", { status: 404 });
+    }
     if (via) { /* host was checked by the tunnel */ }
     else if (host.endsWith(".localhost")) {
       project = projects.get(host.slice(0, -".localhost".length)) ?? null;
@@ -337,10 +344,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       capture?.fail(error);
       return new Response(error instanceof Error ? error.message : String(error), { status });
     };
-    const captureBody = (body: Buffer | string, type: string, headers?: Record<string, string>) => new Response(
-      req.method === "HEAD" ? null : typeof body === "string" ? body : Uint8Array.from(body),
-      { headers: { "content-type": type, "cache-control": "no-store", "content-length": String(Buffer.byteLength(body)), ...headers } },
-    );
+    const captureBody = (body: Buffer | string, type: string, headers?: Record<string, string>) => {
+      // A generated preview is replayed to the viewer from exactly what its verified render received.
+      if (req.method === "GET") capture?.served?.set(p, { type, body: Buffer.from(body) });
+      return new Response(
+        req.method === "HEAD" ? null : typeof body === "string" ? body : Uint8Array.from(body),
+        { headers: { "content-type": type, "cache-control": "no-store", "content-length": String(Buffer.byteLength(body)), ...headers } },
+      );
+    };
     const fixedAsset = (name: string, mime: string, cache = "no-cache") => {
       const file = Bun.file(join(UI, name));
       if (!capture) return new Response(file, { headers: { "content-type": mime, "cache-control": cache } });

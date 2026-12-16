@@ -11,7 +11,8 @@ import { baseFile, listFlows, readFlow, updateFlow, type FlowFrame } from "./flo
 import { insideProject, listPages, sourceSnippet } from "./modes";
 import { projectFiles } from "./project";
 import { reviewNodes, type ReviewPick } from "./review-dom";
-import { screenshot } from "./shot";
+import { pruneSites, saveSite, siteCode, type SiteFiles } from "./review-sites";
+import { RESPONSIVE_SIZES, screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
@@ -43,6 +44,7 @@ const PREVIEW_PROBLEM = {
   empty: "The preview copy rendered an empty page.",
   blocked: "The preview copy used a file, module or stylesheet feature that generated previews cannot load.",
   timeout: "The preview copy did not finish rendering in time.",
+  overflow: "The preview copy scrolls sideways at one of the screen sizes.",
   save: "The edits could not be saved into the preview copy.",
   repair: "The repair attempt for this preview failed.",
 } as const;
@@ -60,7 +62,9 @@ const urlOf = (origin: string, page: string, theme: string) => {
   return `${origin}/p/${file.split("/").map(encodeURIComponent).join("/")}?raw&cd-capture=${theme}${hash.length ? "#" + hash.join("#") : ""}`;
 };
 
-type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; inputs?: EvidenceInputs; outputs?: Map<string, string> };
+type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; inputs?: EvidenceInputs; outputs?: Map<string, string>;
+  /** The same frame at the standard screen widths other than its own. */
+  sizes?: ReviewEvidence[]; served?: SiteFiles };
 
 function inputsUnchanged(root: string, inputs: EvidenceInputs, revisions?: Map<string, string>) {
   try {
@@ -72,9 +76,12 @@ function sameInputs(a: ReadonlyMap<string, string | null>, b: ReadonlyMap<string
   return a.size === b.size && [...a].every(([file, version]) => b.get(file) === version);
 }
 
+const everySize = (frames: ReviewEvidence[]) => frames.flatMap((f) => [f, ...f.sizes ?? []]);
+const imagesOf = (frames: ReviewEvidence[]) => everySize(frames).flatMap((f) => f.image ?? []);
+
 function evidenceInputs(frames: ReviewEvidence[]): EvidenceInputs {
   const inputs: EvidenceInputs = new Map();
-  for (const frame of frames) for (const [file, version] of frame.inputs ?? []) {
+  for (const frame of everySize(frames)) for (const [file, version] of frame.inputs ?? []) {
     if (inputs.has(file) && inputs.get(file) !== version) throw stale("Rendered evidence changed between frames. Start a fresh review.");
     inputs.set(file, version);
   }
@@ -483,7 +490,7 @@ export class DesignReview {
   }
 
   private ownedOutput(frames: ReviewEvidence[], also: (file: string) => boolean = () => true) {
-    const inputs = new Set(frames.flatMap((f) => [...f.inputs?.keys() ?? []]));
+    const inputs = new Set(everySize(frames).flatMap((f) => [...f.inputs?.keys() ?? []]));
     return (file: string) => {
       const folder = variantDir(file);
       return !!folder && this.owned.has(folder) && !inputs.has(file) && also(file);
@@ -539,11 +546,23 @@ export class DesignReview {
         format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
-      const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
-      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, nodes: result.review as ReviewEvidence["nodes"] };
+      const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...imagesOf(s.evidence), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
+      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, served: capture.served, nodes: result.review as ReviewEvidence["nodes"] };
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
     } finally { close(); }
+  }
+
+  /** A frame at its own size, then at each standard width it does not already have. */
+  private async captureSizes(origin: string, frame: ReviewFrame, primary?: ReviewEvidence,
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
+    const main = primary ?? await this.capture(origin, frame, false, true, generated);
+    const sizes: ReviewEvidence[] = [];
+    if (!main.error) for (const { width, height } of RESPONSIVE_SIZES) {
+      generated?.signal.throwIfAborted();
+      if (width !== frame.w) sizes.push(await this.capture(origin, { ...frame, w: width, h: height }, false, true, generated));
+    }
+    return { ...main, sizes };
   }
 
   start(origin: string, body: any, prepared?: { evidence: ReviewEvidence[]; sources: Map<string, string> }) {
@@ -590,7 +609,7 @@ export class DesignReview {
   private evidenceText(s: Session, batch: ReviewEvidence[]) {
     const refs = new Map<string, string>();
     const componentGroups: { frameId: string; source: string; tag: string; count: number; elementIds: string[] }[] = [];
-    const manifest = batch.map(({ nodes, inputs: _, outputs: _outputs, ...frame }) => {
+    const manifest = batch.map(({ nodes, inputs: _, outputs: _outputs, sizes, served: _served, ...frame }) => {
       const shown = nodes.filter((n) => s.picks.some((p) => p.frameId === frame.id && p.elementId === n.id));
       const others = nodes.filter((n) => !shown.includes(n));
       const summarized = [...shown, ...others.slice(0, 140)].map((n, i) => {
@@ -609,7 +628,7 @@ export class DesignReview {
       for (const [source, g] of groups) {
         if (g.elementIds.length >= 2) componentGroups.push({ frameId: frame.id, source, tag: g.tag, count: g.elementIds.length, elementIds: g.elementIds });
       }
-      return { ...frame, image: undefined, nodes: summarized };
+      return { ...frame, image: undefined, sizes: sizes?.map(({ w, h, issues, error }) => ({ w, h, issues, error })), nodes: summarized };
     });
     return JSON.stringify({ manifest, componentGroups, selection: s.picks, sourceExcerpts: Object.fromEntries(refs),
       tokens: [...colorTokens(this.root), ...sizeTokens(this.root)].slice(0, 100).map(({ name, var: cssVar }) => ({ name, cssVar })) });
@@ -617,12 +636,12 @@ export class DesignReview {
 
   private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = []) {
     for (const batch of chunks(s.frames, 3)) {
-      const captured = await Promise.all(batch.map((f) => prepared.find((x) => x.id === f.id && x.page === f.page) ?? this.capture(origin, f)));
+      const captured = await Promise.all(batch.map((f) => this.captureSizes(origin, f, prepared.find((x) => x.id === f.id && x.page === f.page))));
       s.evidence.push(...captured);
       s.frames = s.frames.map((f) => {
         const item = captured.find((x) => x.id === f.id);
         if (!item) return f;
-        const { nodes: _, inputs: _inputs, outputs: _outputs, ...rest } = item;
+        const { nodes: _, inputs: _inputs, outputs: _outputs, sizes: _sizes, served: _served, ...rest } = item;
         return rest;
       });
     }
@@ -645,7 +664,8 @@ export class DesignReview {
     let validBatches = 0;
     const batches = chunks(relevant, BATCH_SIZE);
     for (const [index, batch] of batches.entries()) {
-      const images = batch.flatMap((f) => (f.image && imageFile(this.root, f.image)) || []);
+      const shown = everySize(batch).filter((f) => f.image && imageFile(this.root, f.image));
+      const images = shown.map((f) => imageFile(this.root, f.image!)!);
       const allowed = new Set(batch.map((f) => f.id));
       const evidence = this.evidenceText(s, batch);
       const done = s.live.notes;
@@ -661,7 +681,7 @@ export class DesignReview {
         },
       };
       try {
-        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order: ${batch.map((f) => f.id).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
+        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order (frame and viewport width): ${shown.map((f) => `${f.id} ${f.w}px`).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
         s.live.notes = [...done, ...progressNotes(output, batch)];
         const list = parseList(output);
         for (const item of list) {
@@ -819,7 +839,7 @@ export class DesignReview {
       this.rebase(s, locations);
       for (const [file, next] of revisions) {
         s.sources.set(file, next);
-        for (const f of s.evidence) if (f.inputs?.has(file)) f.inputs.set(file, next);
+        for (const f of everySize(s.evidence)) if (f.inputs?.has(file)) f.inputs.set(file, next);
       }
       this.lastChange = {
         id: randomUUID(), sessionId: id, nodeFile: req.file, file: sourceTarget.file, cdId: sourceTarget.file === node.file ? node.cdId : sourceTarget.cdId,
@@ -941,6 +961,11 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     return this.read(id);
   }
 
+  /** Live copies no current suggestion shows (revised, retried or evicted) are deleted. */
+  private pruneSites() {
+    pruneSites(this.root, new Set([...this.sessions.values()].flatMap((s) => s.findings.flatMap((f) => f.generated?.live ?? []))));
+  }
+
   private schedule(delay = 0) {
     if (this.timer) return;
     this.timer = setTimeout(() => { this.timer = undefined; void this.pump(); }, delay);
@@ -967,6 +992,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     } finally {
       this.generating = null;
       this.save(s);
+      this.pruneSites();
       this.schedule();
     }
   }
@@ -998,6 +1024,8 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const issues = new Map<number, string>();
     const changed = new Set<number>();
     const images = new Map<number, string>();
+    const sites = new Map<number, SiteFiles>();
+    const edited = batch.map(() => new Set<string>());
     /** Copies whose first turn failed: they get no repair turn, and keep that turn's error. */
     const failed = new Map<number, string>();
     try {
@@ -1021,7 +1049,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       const open = batch.flatMap((_, i) => copies[i] ? [i] : []);
       // A generated copy may read only what its original render looked up (present or absent), plus its own folder.
       const allow = (i: number) => {
-        const inputs = new Set((originals[i]?.inputs ?? new Map()).keys());
+        const inputs = new Set(originals[i] ? everySize([originals[i]!]).flatMap((x) => [...x.inputs?.keys() ?? []]) : []);
         return (file: string) => file.startsWith(folders[i]) || inputs.has(file);
       };
       if (open.length) await this.chat.review(s.agent, async (turn) => {
@@ -1037,12 +1065,14 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
               return { copy: n + 1, suggestion: f.correction, why: f.impact, doneWhen: f.verification, ...(targets.length ? { targets } : {}),
                 ...(repair ? { problem: issues.get(i) } : {}), files: [...copies[i]!.files].map(([path, content]) => ({ path, content })) };
             });
-            const shots = todo.flatMap((i) => (originals[i]?.image && imageFile(this.root, originals[i]!.image!)) || []);
+            const originalShots = todo.flatMap((i, n) => everySize(originals[i] ? [originals[i]!] : [])
+              .flatMap((x) => { const file = x.image && imageFile(this.root, x.image); return file ? [{ label: `copy ${n + 1} at ${x.w}px`, file }] : []; }));
+            const shots = originalShots.map((x) => x.file);
             let edits: ReturnType<typeof parsePreviewEdits>;
             try {
               const output = await turn(`${PREVIEW_EDIT_PROMPT}${repair ? "\nRepair: the earlier edits for these copies did not produce a visible, working change. Fix each copy's problem." : ""}
   Design brief: ${JSON.stringify(s.brief)}
-  Images: the originals, in copy order.
+  Images, the originals in this order: ${originalShots.map((x) => x.label).join(", ")}.
   Copies JSON:
   ${JSON.stringify(payload)}`, shots, 300_000);
               signal.throwIfAborted();
@@ -1060,27 +1090,45 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
               const edit = edits[n];
               if ("error" in edit) { issues.set(i, edit.error); continue; }
               if (edit.files.size) {
-                try { writePreviewEdits(this.root, copies[i]!, edit.files); }
+                try { writePreviewEdits(this.root, copies[i]!, edit.files); for (const file of edit.files.keys()) edited[i].add(file); }
                 catch { issues.set(i, PREVIEW_PROBLEM.save); continue; }
                 changed.add(i);
               }
               if (!changed.has(i)) { issues.set(i, PREVIEW_PROBLEM.noEdits); continue; }
               const original = originals[i];
-              const rendered = await this.capture(s.origin, { ...frames[i].frame, page: variants.added[i].page }, false, true, { signal, allow: allow(i) });
+              const rendered = await this.captureSizes(s.origin, { ...frames[i].frame, page: variants.added[i].page }, undefined, { signal, allow: allow(i) });
               signal.throwIfAborted();
-              const broken = rendered.issues?.find((x) => (x === "Empty page" || x.startsWith("Runtime error")) && !original?.issues?.includes(x));
-              const problem = rendered.error || !rendered.image ? renderProblem(rendered.error)
+              const before = original ? everySize([original]) : [];
+              const after = everySize([rendered]);
+              const unrendered = after.find((x) => x.error || !x.image);
+              /** An issue the original did not have at the same width. */
+              const added = (match: (issue: string) => boolean) => after.map((x) => x.issues?.find((y) => match(y) && !before.find((o) => o.w === x.w)?.issues?.includes(y))).find(Boolean);
+              const broken = added((x) => x === "Empty page" || x.startsWith("Runtime error"));
+              const problem = unrendered ? renderProblem(unrendered.error)
                 : broken ? (broken === "Empty page" ? PREVIEW_PROBLEM.empty : PREVIEW_PROBLEM.runtime)
-                : original?.image && digest(rendered.image) === digest(original.image) ? PREVIEW_PROBLEM.unchanged
+                : added((x) => x === "Horizontal overflow") ? PREVIEW_PROBLEM.overflow
+                : before.length && after.every((x) => digest(x.image) === digest(before.find((o) => o.w === x.w)?.image)) ? PREVIEW_PROBLEM.unchanged
                 : null;
               if (problem) issues.set(i, problem);
-              else { issues.delete(i); images.set(i, rendered.image!); }
+              else {
+                issues.delete(i);
+                images.set(i, rendered.image!);
+                sites.set(i, new Map(after.flatMap((x) => [...x.served ?? []])));
+              }
             }
           }
         }
       }, signal);
       if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
-      for (const i of open) results[i] = images.has(i) ? { status: "ready", image: images.get(i) }
+      const live = (i: number) => {
+        const entry = "/p/" + baseFile(variants.added[i].page);
+        const files = sites.get(i);
+        if (!files?.has(entry)) return {};
+        const meta = JSON.parse(readFileSync(join(this.root, folders[i], "_variant.json"), "utf8")) as { files?: Record<string, { from: string }> };
+        const code = new Map([...edited[i]].map((file) => [meta.files?.[file]?.from ?? file.slice(folders[i].length), copies[i]!.files.get(file)!]));
+        return { live: saveSite(this.root, entry, files, code) };
+      };
+      for (const i of open) results[i] = images.has(i) ? { status: "ready", image: images.get(i), ...live(i) }
         : { status: "failed", error: failed.get(i) ?? issues.get(i) ?? "The preview could not be generated." };
       return results;
     } finally {
@@ -1386,7 +1434,8 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
         ...(f.operation ? [`Scope: ${f.operation.scope}`, `Before: ${JSON.stringify(f.before)}`, `Proposed: ${JSON.stringify(f.operation.changes)}`] : []),
         ...(f.preview ? [`Previewed change: ${JSON.stringify(f.preview)}`] : []),
         ...(f.generated?.status === "ready" && f.generated.revision === f.revision
-          ? [`Reference preview (screenshot of a generated copy, not applied; the original is unchanged): .cdesign/chat-images/${f.generated.image}`] : []),
+          ? [`Reference preview (screenshot of a generated copy, not applied; the original is unchanged): .cdesign/chat-images/${f.generated.image}`,
+            ...(f.generated.live ? siteCode(this.root, f.generated.live).map((file) => `Previewed code to reuse: ${file}`) : [])] : []),
         `Expected behavior and verification: ${f.verification}`,
       ].join("\n");
     })].join("\n\n");

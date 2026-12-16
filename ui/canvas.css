@@ -308,3 +308,4 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .cv-review-variant{position:absolute;inset:0;overflow:auto;background:#fff} .cv-review-variant[hidden]{display:none} .cv-review-variant img{display:block;width:100%;height:auto}
 /* The agent is reviewing this frame right now. */
 .frame[data-reviewing] .frame-body{outline:calc(2px / var(--z,1)) dashed #38bdf8!important}
+.cv-review-variant iframe{display:block;width:100%;height:100%;border:0} .cv.design .frame-body .cv-review-variant iframe{pointer-events:auto}

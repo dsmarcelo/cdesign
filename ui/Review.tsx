@@ -16,6 +16,8 @@ export type ReviewFocus = {
    * Generated code runs only in cdesign's isolated capture browser, never in the viewer.
    */
   variantImage?: string;
+  /** Live, responsive version of that copy, preferred over the screenshot wherever its origin is reachable. */
+  variantLive?: string;
   /**
    * State of this finding's generated preview copy, if it has one. While it is pending or after it failed,
    * a missing live element says nothing about the design, so views do not report it as gone.
@@ -30,6 +32,30 @@ export type ReviewFocus = {
  * the finding has no generated preview (pending, failed or ready), whose state the stepper reports itself.
  */
 export const reportMissingElement = (focus: ReviewFocus, ids: string[], rendered: boolean) => rendered && ids.length > 0 && !focus.generated && !focus.variantImage;
+
+/** The live copy's own origin, or null where `*.localhost` does not resolve to this daemon (tunnel visitors). */
+export function livePreviewURL(key: string, page = "") {
+  const host = location.hostname;
+  const project = host.endsWith(".localhost") ? host.slice(0, -".localhost".length)
+    : host === "localhost" || host === "127.0.0.1" ? new URL(location.href).searchParams.get("project") : null;
+  if (!project) return null;
+  const hash = page.split("#").slice(1).join("#");
+  return `${location.protocol}//rp-${key}.${project}.localhost:${location.port}/${hash ? "?h=" + encodeURIComponent(hash) : ""}`;
+}
+
+/** Whether a frame showing `page` is covered by the focused copy. Live code adapts, so every size of the page shows it. */
+export const showsVariant = (focus: ReviewFocus, frameId: string, page: string) =>
+  !!focus.variantImage && (focus.frameId === frameId || (!!focus.variantLive && page === focus.page));
+
+export function ReviewVariant({ focus, className, title }: { focus: ReviewFocus; className: string; title: string }) {
+  const url = focus.variantLive ? livePreviewURL(focus.variantLive, focus.page) : null;
+  return (
+    <div className={className} hidden={focus.original}>
+      {url ? <iframe key={url} data-review-live src={url} sandbox="allow-scripts allow-same-origin" title={title} />
+        : <img src={`/__cd/chat/image/${focus.variantImage}`} alt={title} draggable={false} />}
+    </div>
+  );
+}
 
 export const reviewTargetIds = (focus: ReviewFocus): string[] =>
   focus.elementIds?.length ? focus.elementIds : focus.elementId ? [focus.elementId] : [];
@@ -350,6 +376,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const variantImage = generated?.status === "ready" && finding?.decision !== "applied" ? generated.image : undefined;
   // A verified generated copy replaces an inline simulation that could not be shown.
   const inline = hasPreview && finding?.decision !== "applied" && !variantImage;
+  const variantLive = variantImage ? generated?.live : undefined;
   const canPreview = inline || !!variantImage;
   const changes = inline ? finding?.operation?.changes : undefined;
   const preview = inline ? finding?.preview : undefined;
@@ -359,9 +386,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }, [live, onActive]);
   useEffect(() => {
     onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, componentSource: finding.componentSource,
-      changes, preview, original, turn: focusTurn, variantImage, generated: generated?.status, onInline: inline ? onInline : undefined } : null);
+      changes, preview, original, turn: focusTurn, variantImage, variantLive, generated: generated?.status, onInline: inline ? onInline : undefined } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, variantImage, generated?.status, inline, onInline, onFocus]);
+  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, variantImage, variantLive, generated?.status, inline, onInline, onFocus]);
 
   async function start() {
     setError("");
@@ -487,11 +514,19 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       setOriginal(held.current);
       held.current = null;
     };
-    const release = () => { if (held.current !== null) { setOriginal(held.current); held.current = null; } };
+    const release = () => { if (document.activeElement?.hasAttribute("data-review-live")) return; if (held.current !== null) { setOriginal(held.current); held.current = null; } };
+    /** O pressed inside a live preview, which has the focus and an origin of its own. */
+    const relayed = (e: MessageEvent) => {
+      if (!/^https?:\/\/rp-[a-f0-9]{20}\./.test(e.origin) || e.data?.cd !== "preview-key") return;
+      const init = { key: "o", repeat: !!e.data.repeat };
+      if (e.data.type === "keyup") up(new KeyboardEvent("keyup", init));
+      else down(new KeyboardEvent("keydown", init));
+    };
+    addEventListener("message", relayed);
     addEventListener("keydown", down);
     addEventListener("keyup", up);
     addEventListener("blur", release);
-    return () => { removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", release); };
+    return () => { removeEventListener("message", relayed); removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", release); };
   }, [live]);
 
   // Frames under review are outlined on the board.
@@ -762,8 +797,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
             <div className="review-foot">
               <div className="review-foot-left">
                 {canPreview && <div className="review-compare" role="group" aria-label="Compare with the original">
-                  <button type="button" aria-pressed={!original} title={variantImage ? "Screenshot of a generated copy of this frame" : "Live preview of this change"} onClick={() => setOriginal(false)}>
-                    {variantImage ? "Preview copy" : "Preview"}
+                  <button type="button" aria-pressed={!original} title={variantImage && !variantLive ? "Screenshot of a generated copy of this frame" : "Live preview of this change"} onClick={() => setOriginal(false)}>
+                    {variantImage && !variantLive ? "Preview copy" : "Preview"}
                   </button>
                   <button type="button" aria-pressed={original} title="Hold O to peek at the original" onClick={() => setOriginal(true)}>
                     Original <kbd>O</kbd>

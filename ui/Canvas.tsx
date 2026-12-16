@@ -1,6 +1,6 @@
 import { legalPlacement } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
-import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus, ReviewVariant, showsVariant } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   FRAME_PRESETS,
@@ -1158,11 +1158,9 @@ export function Canvas({
                           data-file={splitState(f.page)[0]}
                           onLoad={(e) => frameLoaded(e.currentTarget)}
                         />
-                        {/* A screenshot of the generated copy covers the original frame, which stays loaded and unchanged underneath. */}
-                        {reviewFocus?.variantImage && reviewFocus.frameId === f.id && (
-                          <div className="cv-review-variant" hidden={reviewFocus.original}>
-                            <img src={`/__cd/chat/image/${reviewFocus.variantImage}`} alt={`${frameTitle(f)} with the suggested change`} draggable={false} />
-                          </div>
+                        {/* The generated copy covers the original frame, which stays loaded and unchanged underneath. */}
+                        {reviewFocus && showsVariant(reviewFocus, f.id, f.page) && (
+                          <ReviewVariant focus={reviewFocus} className="cv-review-variant" title={`${frameTitle(f)} with the suggested change`} />
                         )}
                       </div>
                       {!interact && hover?.frame === f.id && !sameBox(hover, picked) && <i className="cv-hover" style={boxStyle(hover, f)} />}
@@ -1171,7 +1169,7 @@ export function Canvas({
                           <span className="cv-pick-tag">{box.tag} · {Math.round(box.w)} × {Math.round(box.h)}</span>
                         </i>
                       ))}
-                      {reviewFocus && !(reviewFocus.variantImage && !reviewFocus.original && reviewFocus.frameId === f.id) && reviewBoxes.filter((box) => box.frame === f.id).map((box, i) => (
+                      {reviewFocus && !(!reviewFocus.original && showsVariant(reviewFocus, f.id, f.page)) && reviewBoxes.filter((box) => box.frame === f.id).map((box, i) => (
                         <i key={`${reviewFocus.turn}-${i}`} className="cv-pick cv-review-target" style={boxStyle(box, f)} />
                       ))}
                       {comment && (comment.box?.frame ?? comment.page) === (comment.box ? f.id : f.page) && (
