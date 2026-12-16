@@ -74,12 +74,12 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
 
     // The pinned tab opens a grouped sheet: previews (inline and sidecar) render live; a component without one offers Chat.
     await cmd("Page.navigate", { url: `${base}/#design/pages/Home.tsx` });
-    await until(() => ev("!!document.querySelector('.tab.pin') && !!document.querySelector('#chat textarea')"));
-    await ev("document.querySelector('.tab.pin').click()");
+    await until(() => ev("!!document.querySelector('#components-open') && !!document.querySelector('#chat textarea')"));
+    await ev("document.querySelector('#components-open').click()");
     await until(() => ev(`location.hash === '#components' && document.body.classList.contains('sheet') && !!${frameDoc(CARD)}?.querySelector('h2[data-cd-id]') && !!${frameDoc(BUTTON)}?.querySelector('button[data-cd-id]')`));
     expect(await ev("[...document.querySelectorAll('#cmp .cmp-group h2')].map((h) => h.textContent)")).toEqual(["components/ui", "features"]);
     expect(await ev(`${card(EMPTY)}.querySelector('.cmp-empty').textContent`)).toContain("No preview");
-    expect(await ev("document.querySelector('.tab.pin').getAttribute('aria-current')")).toBe("page");
+    expect(await ev("document.querySelector('#components-open').getAttribute('aria-current')")).toBe("page");
     expect(await ev("getComputedStyle(document.querySelector('main')).display")).toBe("none");
     // auto-fit: the frame shrinks to its content instead of staying at the fallback
     await until(async () => (await frameSize(CARD)) !== "320x180");
@@ -248,7 +248,7 @@ test.skipIf(!chrome)("browser: HTML projects have no Components tab and #compone
     const ev = async (expression: string) => { const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     await send("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#components` }, sessionId);
     await until(() => ev("location.hash === '#map:flows'"));
-    expect(await ev("!!document.querySelector('.tab.pin') || document.body.classList.contains('sheet')")).toBe(false);
+    expect(await ev("!!document.querySelector('#components-open') || document.body.classList.contains('sheet')")).toBe(false);
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);

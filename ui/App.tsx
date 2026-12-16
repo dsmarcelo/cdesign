@@ -137,6 +137,68 @@ const flowNoteFrames = () => Array.from(document.querySelectorAll<HTMLElement>("
   return page ? [{ id: frame.dataset.frame!, page, doc: iframe?.contentDocument ?? null }] : [];
 });
 
+/** Flow tablist that scrolls sideways with hidden scrollbars: chevrons appear on an overflowing side
+ *  (for mice without horizontal scroll), and a vertical wheel scrolls the tabs horizontally. */
+function ScrollTabs({ active, children }: { active: string | undefined; children: React.ReactNode }) {
+  const ref = useRef<HTMLElement>(null);
+  const [edge, setEdge] = useState({ l: false, r: false });
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const l = el.scrollLeft > 1;
+    const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdge((e) => (e.l === l && e.r === r ? e : { l, r }));
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    for (const c of el.children) ro.observe(c);
+    return () => ro.disconnect();
+  });
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active]);
+  const by = (dir: number) => {
+    const el = ref.current;
+    if (el) el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
+  };
+  const chevron = (dir: number) => (
+    <button
+      type="button"
+      className="ic tab-scroll"
+      tabIndex={-1}
+      aria-label={dir < 0 ? "Scroll tabs left" : "Scroll tabs right"}
+      onClick={() => by(dir)}
+    >
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <path d={dir < 0 ? "M10 3.5 5.5 8l4.5 4.5" : "M6 3.5 10.5 8 6 12.5"} />
+      </svg>
+    </button>
+  );
+  return (
+    <>
+      {edge.l && chevron(-1)}
+      <nav
+        ref={ref}
+        className="tabs"
+        role="tablist"
+        aria-label="Flows"
+        onScroll={update}
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) el.scrollLeft += e.deltaY;
+        }}
+      >
+        {children}
+      </nav>
+      {edge.r && chevron(1)}
+    </>
+  );
+}
+
 export function App() {
   const tabIdRef = useRef(Math.random().toString(36).slice(2, 10));
   const openedWithoutHashRef = useRef(!location.hash.slice(1));
@@ -722,7 +784,7 @@ export function App() {
       const trigger = toolsToggleRef.current?.getBoundingClientRect();
       if (!trigger) return;
       const below = trigger.top < innerHeight / 2;
-      pop.style.left = Math.max(8, Math.min(trigger.left, innerWidth - 192)) + "px";
+      pop.style.left = Math.max(8, Math.min(trigger.left, innerWidth - 296)) + "px";
       pop.style.top = below ? trigger.bottom + 6 + "px" : "auto";
       pop.style.bottom = below ? "auto" : innerHeight - trigger.top + 6 + "px";
     };
@@ -1144,7 +1206,12 @@ export function App() {
   const fileTree = useMemo(() => buildTree(filteredFiles), [filteredFiles]);
 
   const agentLabel = agentState === "on" ? "Agent listening" : agentState === "working" ? "Agent working" : "No agent listening";
-  const currentProjUrl = projectList.find((p) => p.id === currentProject)?.url ?? "";
+  const curProjName = projectList.find((p) => p.id === currentProject)?.name ?? "";
+  const closeProject = async () => {
+    if (!currentProject) return;
+    await fetch(`/__cd/projects/${currentProject}/remove`, { method: "POST" });
+    location.href = location.origin.replace(/^(https?:\/\/)[^.]+\.localhost/, "$1localhost");
+  };
   const tunnelMsg = tunnel?.starting
     ? "Starting tunnel…"
     : tunnel?.error
@@ -1172,6 +1239,19 @@ export function App() {
 
       <header className="viewer-bar">
         <button
+          id="project-tools-toggle"
+          ref={toolsToggleRef}
+          type="button"
+          className="proj-menu"
+          popoverTarget="project-tools"
+          aria-haspopup="menu"
+          title="Components, projects and tools"
+        >
+          <span className="proj-av" aria-hidden="true">{(curProjName || "c").slice(0, 1).toUpperCase()}</span>
+          <span className="proj-name">{curProjName || "cdesign"}</span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
+        {!inMap && <button
           id="tl"
           className={`ic${!leftHidden ? " on" : ""}`}
           title="Hide/show sidebar (Ctrl+B)"
@@ -1182,7 +1262,7 @@ export function App() {
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 3v10" />
           </svg>
-        </button>
+        </button>}
         {/* Phone only: opens/minimizes the chat drawer on both the canvas and full-page views. */}
         <button
           id="pl"
@@ -1207,31 +1287,6 @@ export function App() {
             <path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8l-3.25 2.5v-2.5H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z" />
           </svg>
         </button>
-        <div className="bar-proj">
-          <select
-            id="proj"
-            title="Switch project"
-            value={currentProjUrl}
-            onChange={async (e) => {
-              const v = e.target.value;
-              if (v === "#add") return addFolder();
-              if (v === "#close" && currentProject) {
-                await fetch(`/__cd/projects/${currentProject}/remove`, { method: "POST" });
-                location.href = location.origin.replace(/^(https?:\/\/)[^.]+\.localhost/, "$1localhost");
-                return;
-              }
-              if (v) location.href = v;
-            }}
-          >
-            {projectList.map((p) => (
-              <option key={p.id} value={p.url}>
-                {p.name}
-              </option>
-            ))}
-            {!remote && <option value="#add">Add folder…</option>}
-            {currentProject && !remote && <option value="#close">Close this project</option>}
-          </select>
-        </div>
         {!inMap && (
           <button
             type="button"
@@ -1252,22 +1307,8 @@ export function App() {
             </svg>
           </button>
         )}
-        {/* Pinned outside the Flows tablist: the Components space is not a flow. */}
-        {isReact && (
-          <>
-            <button
-              type="button"
-              className={`tab pin${sheet ? " on" : ""}`}
-              aria-current={sheet ? "page" : undefined}
-              title="Every component preview on one sheet"
-              onClick={() => { location.hash = "components"; }}
-            >
-              <span>Components</span>
-            </button>
-            <span className="tab-sep" aria-hidden="true" />
-          </>
-        )}
-        <nav className="tabs" role="tablist" aria-label="Flows">
+        <div className="tabs-wrap">
+        <ScrollTabs active={inMap ? activeFlow?.id : undefined}>
           {flowsData.flows.map((f) => {
             const on = inMap && f.id === activeFlow?.id;
             return (
@@ -1313,10 +1354,8 @@ export function App() {
               </div>
             );
           })}
-          <button type="button" className="ic tab-add" title="New tab" aria-label="New tab" onClick={newTab}>
-            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
-          </button>
-        </nav>
+        </ScrollTabs>
+        </div>
         <div className="bar-right">
           <button type="button" className="install-app" hidden={!installVisible} onClick={triggerInstall}>
             Install app
@@ -1325,20 +1364,6 @@ export function App() {
             Update cdesign
           </button>
           <DesktopUpdate state={desktopUpdate} compact />
-          <button
-            id="project-tools-toggle"
-            ref={toolsToggleRef}
-            className="ic"
-            popoverTarget="project-tools"
-            aria-label="Project tools"
-            title="Project tools"
-          >
-            <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
-              <circle cx="3" cy="8" r="1.4" />
-              <circle cx="8" cy="8" r="1.4" />
-              <circle cx="13" cy="8" r="1.4" />
-            </svg>
-          </button>
           {sheet && (
             <button
               type="button"
@@ -1678,37 +1703,77 @@ export function App() {
         {toastText}
       </div>
 
-      <div id="project-tools" ref={toolsPopoverRef} popover="auto" aria-label="Project tools">
-        <button id="share" aria-label="Share screen" title="Create a private link to the open screen" onClick={() => setShareSeq((s) => s + 1)}>
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M8 10V2m-3 3 3-3 3 3M4 8H2.5v6h11V8H12" />
-          </svg>
-          <span>Share screen</span>
-        </button>
-        <button id="website" aria-label="Export website" title="Export website" onClick={() => setWebsiteSeq((s) => s + 1)}>
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" />
-            <path d="M2 6h12m-8 4h4" />
-          </svg>
-          <span>Export website</span>
-        </button>
-        <button
-          id="tunnel"
-          className={tunnel?.url ? "on" : undefined}
-          aria-label="Tunnel details"
-          title="Tunnel details"
-          onClick={() => {
-            fetchTunnelStatus();
-            tunnelDialogRef.current?.showModal();
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="8" cy="8" r="6" />
-            <ellipse cx="8" cy="8" rx="2.75" ry="6" />
-            <path d="M2 8h12" />
-          </svg>
-          <span>Tunnel details</span>
-        </button>
+      <div id="project-tools" ref={toolsPopoverRef} popover="auto" role="menu" aria-label="Components, projects and tools">
+        {isReact && (
+          <div className="pt-sec">
+            <button type="button" role="menuitem" id="components-open" aria-current={sheet ? "page" : undefined} onClick={() => { location.hash = "components"; }}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>
+              <span>Components</span>
+            </button>
+          </div>
+        )}
+        <div className="pt-sec" role="group" aria-labelledby="pt-projects">
+          <div className="pt-lbl" id="pt-projects">Projects</div>
+          {projectList.map((p) => (
+            <button key={p.id} type="button" role="menuitem" className="pt-proj" aria-current={p.id === currentProject ? "true" : undefined} title={p.root} onClick={() => { if (p.id !== currentProject) location.href = p.url; }}>
+              <span className="proj-av" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>
+              <span>{p.name}</span>
+              {p.id === currentProject && <svg className="pt-chk" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>}
+            </button>
+          ))}
+          {!remote && (
+            <button type="button" role="menuitem" onClick={addFolder}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
+              <span>Add folder…</span>
+            </button>
+          )}
+          {currentProject && !remote && (
+            <button type="button" role="menuitem" onClick={closeProject}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M4.5 4.5l7 7m0-7-7 7" /></svg>
+              <span>Close this project</span>
+            </button>
+          )}
+        </div>
+        <div className="pt-sec">
+          <button id="share" type="button" role="menuitem" title="Create a private link to the open screen" onClick={() => setShareSeq((s) => s + 1)}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 10V2m-3 3 3-3 3 3M4 8H2.5v6h11V8H12" />
+            </svg>
+            <span>Share screen</span>
+          </button>
+          <button id="website" type="button" role="menuitem" onClick={() => setWebsiteSeq((s) => s + 1)}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <path d="M2 6h12m-8 4h4" />
+            </svg>
+            <span>Export website</span>
+          </button>
+          <div className={`pt-tun${tunnel?.url ? " on" : tunnel?.error ? " bad" : ""}`} role="status" aria-live="polite">
+            <span className="pt-dot" aria-hidden="true" />
+            <span className="pt-tun-text">
+              <b>{tunnel?.starting ? "Starting tunnel…" : tunnel?.url ? "Tunnel online" : tunnel?.error ? "Tunnel unavailable" : "Tunnel offline"}</b>
+              {(tunnel?.url || tunnel?.error) && <small title={tunnel.url || tunnel.error || ""}>{tunnel.url || tunnel.error}</small>}
+            </span>
+            {tunnel?.url && (
+              <button type="button" className="pt-mini" onClick={() => { navigator.clipboard?.writeText(tunnel.url!).then(() => toast("Tunnel link copied"), () => {}); }}>
+                Copy
+              </button>
+            )}
+            <button
+              id="tunnel"
+              type="button"
+              className={`pt-mini${tunnel?.url ? " on" : ""}`}
+              aria-label="Tunnel details"
+              title="Tunnel details"
+              onClick={() => {
+                fetchTunnelStatus();
+                tunnelDialogRef.current?.showModal();
+              }}
+            >
+              Details
+            </button>
+          </div>
+        </div>
       </div>
 
       <TunnelDialog

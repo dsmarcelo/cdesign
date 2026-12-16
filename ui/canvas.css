@@ -1,11 +1,13 @@
 /* Top bar: project, pill tabs per flow, global actions. */
 .viewer-bar{gap:6px;padding:0 10px;height:44px;overflow:hidden;background:#0e0e0e;border-bottom-color:#1f1f1f}
-.bar-proj{flex:none;display:flex;align-items:center}
-.viewer-bar #proj{width:auto;max-width:168px;border-color:transparent;background:none;font-weight:600;letter-spacing:-.01em;border-radius:7px}
-@media (hover:hover){.viewer-bar #proj:hover{background:#1b1b1b}}
-.tabs{flex:1 1 auto;min-width:0;display:flex;align-items:center;align-self:stretch;gap:3px;overflow-x:auto;scrollbar-width:none;padding:0 4px}
+.tabs-wrap{flex:1 1 auto;min-width:0;display:flex;align-items:center;align-self:stretch}
+/* Tabs keep their full names and scroll sideways; the scrollbar stays hidden (chevrons + wheel instead). */
+.tabs{flex:0 1 auto;min-width:0;display:flex;align-items:center;align-self:stretch;gap:3px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;padding:0 4px}
 .tabs::-webkit-scrollbar{display:none}
-.tab{position:relative;flex:0 1 180px;min-width:72px;height:28px;display:flex;align-items:center;gap:4px;padding:0 5px 0 10px;border-radius:8px;color:#8a8a8a;font-size:12px;font-weight:500;cursor:default;user-select:none;outline:0;transition:background .12s,color .12s}
+.viewer-bar .tab-scroll{flex:none;align-self:center;width:24px;height:28px;padding:0;border-radius:7px;color:#8a8a8a}
+.viewer-bar .tab-scroll svg{width:14px;height:14px}
+@media (hover:hover){.viewer-bar .tab-scroll:hover{background:#171717;color:#fafafa}}
+.tab{position:relative;flex:none;height:28px;display:flex;align-items:center;gap:4px;padding:0 5px 0 10px;border-radius:8px;color:#8a8a8a;font-size:12px;font-weight:500;cursor:default;user-select:none;outline:0;transition:background .12s,color .12s}
 .tab>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (hover:hover){.tab:not(.on):hover{background:#171717;color:#d4d4d4}}
 .tab.on{background:#1f1f1f;color:#fafafa;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
@@ -17,7 +19,6 @@
 .viewer-bar .tab .x:hover{color:#fafafa}
 .viewer-bar .tab .x svg{width:12px;height:12px}
 .tab.on .x,.tab:hover .x,.tab:focus-within .x{opacity:1}
-.viewer-bar .tab-add{align-self:center;margin:0 2px;color:#8a8a8a;border-radius:7px}
 .bar-right{flex:none;display:flex;align-items:center;gap:2px}
 
 /* The canvas */

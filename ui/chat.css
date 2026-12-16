@@ -226,6 +226,8 @@ body.review-board #lside.review-corner:has(.has-review){
 body.review-board.hl #lside.review-corner.minimized{
   display:flex;height:auto;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible;
 }
+/* The minimized pill hugs the window corner so it covers as little of the canvas as possible. */
+body.review-board #lside.review-corner.minimized{inset:auto max(6px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) auto}
 .review-corner.minimized #chat{padding:0;gap:0;overflow:visible}
 .review-corner.minimized #chat>.cc-convs,
 .review-corner.minimized #chat>.cc-note,

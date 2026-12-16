@@ -13,7 +13,6 @@ body{margin:0;height:100vh;height:100dvh;display:grid;grid-template-columns:var(
 .viewer-bar > b{flex:none}
 .viewer-bar select{padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:26px}
 .viewer-bar #dev{max-width:136px;min-width:80px;flex:0 1 136px}
-.viewer-bar #proj{width:100%;min-width:56px;max-width:150px}
 .viewer-bar :is(button,select){height:28px}
 .viewer-bar button{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;padding:0 8px;border-radius:6px;touch-action:manipulation;background:none;border-color:transparent}
 .viewer-bar button.ic{width:28px;padding:0;flex:none}
@@ -90,13 +89,11 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
   /* Two rows on phones: project + actions, then the flow tabs at full width so their names stay readable. */
   :root{--bar-h:86px}
   .viewer-bar{grid-column:1;grid-row:1;position:relative;z-index:25;flex-wrap:wrap;height:auto!important;padding:0 4px!important;gap:0 2px}
-  .viewer-bar .bar-proj{flex:1 1 0;min-width:0;height:44px}
   .viewer-bar .bar-right{margin-left:auto}
-  .viewer-bar .bar-proj #proj{width:auto;min-width:0;max-width:100%;height:44px}
-  .viewer-bar .tabs{order:1;flex:1 0 100%;height:40px;padding:4px 0 0;border-top:1px solid var(--line)}
+  .viewer-bar .tabs-wrap{order:1;flex:1 0 100%;height:40px;padding:4px 0 0;border-top:1px solid var(--line)}
+  .viewer-bar .tabs{padding:0}
   .viewer-bar .tab{flex:0 0 auto;min-width:0;max-width:62vw;font-size:14px;padding-left:14px}
   .viewer-bar .tabs .tab .x{opacity:1;width:32px;height:32px}
-  .viewer-bar .tabs .tab-add{width:40px;height:36px;margin:0}
   #tl,.bar-right>:not(#agent,#project-tools-toggle,#theme,#insp-toggle){display:none!important}
   .viewer-bar .bar-right>button,.viewer-bar #pl,.viewer-bar #files-toggle{width:44px;height:44px;min-width:44px}
   .viewer-bar #agent{width:32px}
@@ -113,14 +110,37 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
   body.phone #fr,body.tablet #fr,body.phone #d1 .review-variant,body.tablet #d1 .review-variant{width:100%!important;height:100%!important;transform:none!important}
   body.split #d2{display:none!important}
 }
-#project-tools{position:fixed;inset:auto;margin:0;width:184px;max-width:calc(100vw - 16px);padding:4px;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #0004}
-#project-tools button{width:100%;display:flex;align-items:center;gap:8px;text-align:left;background:none;border:0;padding:8px}
-#project-tools button.on{background:none;border-color:transparent;color:inherit}
+/* Project menu: trigger at the bar's left edge, popover with Components, projects, tools and the tunnel. */
+.viewer-bar .proj-menu{flex:none;display:flex;align-items:center;gap:7px;max-width:200px;height:30px;padding:0 8px 0 5px;border:0;border-radius:8px;background:none;color:var(--fg,#fafafa);font-weight:600;letter-spacing:-.01em}
+.proj-menu .proj-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.proj-menu>svg{width:12px;height:12px;flex:none;color:var(--mut)}
+@media (hover:hover){.viewer-bar .proj-menu:hover{background:#1b1b1b}}
+.viewer-bar .proj-menu:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+@media (max-width:700px){.viewer-bar .proj-menu{flex:0 1 auto;min-width:40px;height:40px;margin-right:auto}}
+.proj-av{width:18px;height:18px;flex:none;display:grid;place-items:center;border-radius:5px;background:#2a2a2a;color:#e5e5e5;font-size:10px;font-weight:700}
+.proj-menu .proj-av{background:linear-gradient(135deg,#7dd3fc,#a78bfa);color:#0a0a0a}
+#project-tools{position:fixed;inset:auto;margin:0;width:288px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 64px);overflow:auto;padding:4px;background:#161616;color:inherit;border:1px solid #2a2a2a;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.6)}
+.pt-sec{padding:4px 0;border-top:1px solid #232323}
+.pt-sec:first-child{border-top:0}
+.pt-lbl{padding:6px 10px 4px;color:#737373;font-size:11px;font-weight:500}
+#project-tools .pt-sec>button{width:100%;height:32px;display:flex;align-items:center;gap:9px;text-align:left;background:none;border:0;border-radius:7px;padding:0 10px;color:#d4d4d4}
+#project-tools .pt-sec>button>span:not(.proj-av){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#project-tools .pt-sec>button[aria-current]{color:#fafafa}
 #project-tools button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-@media (hover:hover){#project-tools button:hover{background:var(--line)}}
-#project-tools svg{width:16px;height:16px;flex:none;color:var(--mut)}
-#project-tools #tunnel.on svg{color:var(--ok)}
-@media (pointer:coarse){#project-tools button{min-height:44px}}
+@media (hover:hover){#project-tools .pt-sec>button:hover{background:#222;color:#fafafa}}
+#project-tools svg{width:15px;height:15px;flex:none;color:var(--mut)}
+#project-tools .pt-chk{color:#fafafa}
+.pt-tun{display:flex;align-items:center;gap:8px;margin:4px 2px 2px;padding:8px 8px 8px 10px;border-radius:8px;background:#1d1d1d}
+.pt-dot{width:7px;height:7px;flex:none;border-radius:50%;background:#525252}
+.pt-tun.on .pt-dot{background:var(--ok,#22c55e);box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+.pt-tun.bad .pt-dot{background:#f87171}
+.pt-tun-text{flex:1;min-width:0;display:grid}
+.pt-tun-text b{font-size:12px;font-weight:500}
+.pt-tun-text small{color:#8a8a8a;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#project-tools .pt-mini{flex:none;height:24px;padding:0 8px;border:0;border-radius:6px;background:#2a2a2a;color:#d4d4d4;font-size:11px}
+#project-tools #tunnel.on{color:var(--ok,#22c55e)}
+@media (hover:hover){#project-tools .pt-mini:hover{background:#333;color:#fafafa}}
+@media (pointer:coarse){#project-tools .pt-sec>button{height:44px}#project-tools .pt-mini{height:32px}}
 #tunnel-dialog,#website-dialog{width:min(560px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid #404040;border-radius:12px;background:var(--bg,#000);color:var(--fg,#fafafa);padding:24px}
 #tunnel-dialog h2{margin:0 0 12px;font-size:16px}
 #tunnel-dialog form{display:flex;justify-content:flex-end;margin-top:16px}
