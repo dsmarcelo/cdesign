@@ -13,6 +13,10 @@ export type Comment = {
   text: string;
   status: "draft" | "queued" | "sent" | "done"; // draft -> queued (Send in viewer) -> sent (agent ran review) -> done
   createdAt: string;
+  /** Frame page (with its `#state`) the note was made on. A hint: the captured evidence decides what it refers to. */
+  page?: string;
+  /** Why a review marked the note done. */
+  resolution?: "implemented" | "rejected";
 };
 
 export const dataDir = (root: string) => join(root, ".cdesign");

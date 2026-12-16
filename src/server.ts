@@ -62,7 +62,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   const chats = new Map<string, ProjectChat>(); // private per-project chat: its own streams, never `push`ed to preview clients
   const chatOf = (p: Project) => chats.get(p.id) ?? (chats.set(p.id, new ProjectChat(p.root)), chats.get(p.id)!);
   const reviews = new Map<string, DesignReview>();
-  const reviewOf = (p: Project) => reviews.get(p.id) ?? (reviews.set(p.id, new DesignReview(p.root, chatOf(p))), reviews.get(p.id)!);
+  const reviewOf = (p: Project) => reviews.get(p.id) ?? (reviews.set(p.id, new DesignReview(p.root, chatOf(p), () => push(p, "comments"))), reviews.get(p.id)!);
   const idleMs = +(process.env.CDESIGN_IDLE_SECONDS ?? 120) * 1000; // 0 = never exit on idle (a desktop app owns this daemon)
   const ownerPid = Number(process.env.CDESIGN_OWNER_PID) > 0 ? Number(process.env.CDESIGN_OWNER_PID) : 0; // exit when the process that owns this daemon is gone
   const tunnelIdleMs = +(process.env.CDESIGN_TUNNEL_IDLE_SECONDS ?? 43200) * 1000; // 12h while a tunnel is active
@@ -496,7 +496,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try {
         if (req.method === "GET" && !id) return json({ change: review.changeVersion });
         if (req.method === "GET" && id && !action) return json(review.read(id, `http://${project.id}.localhost:${server.port}`));
-        if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id) });
+        if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id), notes: review.handoffNotes(id) });
         if (req.method === "POST") {
           if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");
           if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");
@@ -506,7 +506,11 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
           const origin = `http://${project.id}.localhost:${server.port}`;
           if (id === "inspect" && !action) return json(await review.inspect(origin, body));
-          if (!id) return json(review.start(origin, body), 202);
+          if (!id) {
+            const started = review.start(origin, body);
+            push(project, "comments");
+            return json(started, 202);
+          }
           if (action === "options") return json({ actions: review.actions(id, body) });
           if (action === "rank") return json({ actions: await review.rankActions(id, body) });
           if (action === "action") return json(await review.action(origin, id, body));
@@ -515,7 +519,13 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
           if (action === "decide") return json(review.decide(id, body));
           if (action === "preview") return json(review.previewFinding(id, body));
-          if (action === "close") return json(review.close(id));
+          if (action === "close") {
+            const closed = review.close(id);
+            push(project, "comments");
+            return json(closed);
+          }
+          if (action === "alternatives") return json(review.alternatives(id, body), 202);
+          if (action === "select") return json(review.select(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
           if (action === "apply") return json(await review.apply(origin, id, body));
         }
@@ -593,6 +603,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           try { body = JSON.parse(raw); } catch { throw new ChatError(400, "Invalid JSON"); }
           if (p.endsWith("/send") || p.endsWith("/retry")) {
             if (updating) return json({ error: "Wait for cdesign to finish updating." }, 409);
+            const attached = (body as { context?: { comments?: unknown } } | null)?.context?.comments;
+            if (Array.isArray(attached) && attached.some((id) => reviewOf(project).claims().has(id)))
+              throw new ChatError(409, "A comment you attached is in an open review. End that review or remove the comment from the message.");
             pendingChatStarts++;
             try { return json(await (p.endsWith("/retry") ? reviewOf(project).retryChat(`http://${project.id}.localhost:${server.port}`, body) : chat.send(body)), 202); }
             finally { pendingChatStarts--; }
@@ -776,10 +789,13 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/agent") return json({ listening: listening(root) });
 
-    if (p === "/__cd/comments" && req.method === "GET") return json(readComments(root));
+    if (p === "/__cd/comments" && req.method === "GET") {
+      const claims = reviewOf(project).claims();
+      return json(readComments(root).map((c) => claims.has(c.id) ? { ...c, claim: claims.get(c.id)!.key } : c));
+    }
 
     if (p === "/__cd/comments" && req.method === "POST") {
-      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[] };
+      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown };
       if (!b.file || !b.cdId || !b.text?.trim()) return json({ error: "file, cdId, text required" }, 400);
       let snippet = "";
       try {
@@ -795,6 +811,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         text: b.text.trim(),
         status: "draft",
         createdAt: new Date().toISOString(),
+        ...(typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0]) ? { page: b.page } : {}),
       };
       update(root, (l) => l.push(c));
       push(project, "comments");
@@ -803,7 +820,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/send" && req.method === "POST") {
       let n = 0;
-      update(root, (l) => l.forEach((c) => c.status === "draft" && ((c.status = "queued"), n++)));
+      const claims = reviewOf(project).claims();
+      update(root, (l) => l.forEach((c) => c.status === "draft" && !claims.has(c.id) && ((c.status = "queued"), n++)));
       push(project, "comments");
       return json({ queued: n });
     }

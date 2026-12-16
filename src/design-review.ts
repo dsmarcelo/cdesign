@@ -10,6 +10,8 @@ import { editInfo, planEdits, PROPS, type Change, type EditRequest } from "./edi
 import { baseFile, listFlows, readFlow, updateFlow, type FlowFrame } from "./flows";
 import { insideProject, listPages, sourceSnippet } from "./modes";
 import { projectFiles } from "./project";
+import { MAX_NOTES, noteOnNode, noteTiers } from "./review-notes";
+import { readComments, update as updateComments, type Comment } from "./store";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { pruneSites, saveSite, siteCode, type SiteFiles } from "./review-sites";
 import { RESPONSIVE_SIZES, screenshot } from "./shot";
@@ -19,7 +21,7 @@ import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { loadReviews, removeReview, saveReview } from "./review-store";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
-import { IMPLEMENT_PROMPT, previewPending, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewPreview, type ReviewSession } from "./review-contract";
+import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const BATCH_SIZE = 5;
@@ -88,7 +90,17 @@ function evidenceInputs(frames: ReviewEvidence[]): EvidenceInputs {
   return inputs;
 }
 
-type Session = ReviewSession & {
+/** The note as it was when the review started, so a later edit or resolution is never overwritten. */
+type NoteLink = Pick<Comment, "id" | "text" | "file" | "cdId" | "uses" | "page" | "createdAt"> & {
+  targets: { frameId: string; nodeIds: string[] }[];
+  /** Part of the agent's answer for this note was dropped, so applying the rest cannot complete it. */
+  incomplete?: boolean;
+};
+
+type Session = Omit<ReviewSession, "notes"> & {
+  noteLinks?: NoteLink[];
+  /** A note review the user closed: it claims no notes and takes no more decisions. */
+  ended?: boolean;
   key: string;
   agent: unknown;
   sources: Map<string, string>;
@@ -96,7 +108,7 @@ type Session = ReviewSession & {
   picks: ReviewPick[];
   applying: boolean;
   brief?: string | null;
-  intent?: "compare" | "improve" | "takes";
+  intent?: "compare" | "improve" | "takes" | "notes";
   layout?: FlowFrame[];
   origin: string;
   /** Last viewer read. Generated previews run only for reviews a viewer still shows. */
@@ -110,6 +122,29 @@ const inlinePreview = (f: ReviewFinding) => !!(f.elementId && (f.operation?.chan
   (f.preview?.styles && Object.keys(f.preview.styles).length) || f.preview?.text !== undefined));
 const needsGenerated = (f: ReviewFinding) => f.kind !== "direct" || !inlinePreview(f);
 const previewQueued = (f: ReviewFinding) => f.generated?.status === "queued" && previewPending(f);
+const versionQueued = (f: ReviewFinding, v: ReviewVersion) => v.generated?.status === "queued" && versionPreviewPending(f, v);
+/** Everything a review still has to render: findings first, then their alternative versions. */
+const previewUnits = (s: Session) => [
+  ...s.findings.filter(previewQueued).map((f) => ({ owner: f as { generated?: ReviewGenerated }, finding: f })),
+  ...s.findings.flatMap((f) => (f.versions ?? []).filter((v) => versionQueued(f, v))
+    .map((v) => ({ owner: v as { generated?: ReviewGenerated }, finding: { ...f, ...proposalOf(v), generated: v.generated } as ReviewFinding }))),
+];
+const proposalOf = (from: ReviewProposal) => Object.fromEntries(PROPOSAL_FIELDS.map((k) => [k, from[k]])) as ReviewProposal;
+const linked = (s: Session, noteId: string) => s.findings.filter((f) => f.noteIds?.includes(noteId));
+/** Every finding for the note was rejected. */
+const noteRejected = (s: Session, link: NoteLink) => {
+  const found = linked(s, link.id);
+  return !!found.length && !link.incomplete && found.every((f) => f.decision === "dismissed");
+};
+/** Every finding for the note was either applied or rejected, and something was applied. */
+const noteImplemented = (s: Session, link: NoteLink) => {
+  const found = linked(s, link.id);
+  return !link.incomplete && found.some((f) => f.decision === "applied") && found.every((f) => f.decision === "applied" || f.decision === "dismissed");
+};
+/** The stored note, only while it is still the draft this review read. */
+const sameNote = (c: Comment | undefined, link: NoteLink) => !!c && c.status === "draft" && c.text === link.text && c.file === link.file &&
+  c.cdId === link.cdId && c.page === link.page && c.createdAt === link.createdAt && JSON.stringify(c.uses ?? []) === JSON.stringify(link.uses ?? []);
+const interrupted = "cdesign closed while this version was being written.";
 
 export type Compatible = { frameId: string; elementId: string; title: string; callSite: string };
 type LastReviewChange = { id: string; sessionId: string; file: string; cdId: string; nodeFile: string; callSite?: string;
@@ -181,11 +216,48 @@ function parseNodeId(raw: string | undefined): [string, string, string[], number
   } catch { return null; }
 }
 
-function parseList(output: string): unknown[] {
+/** The frames a notes review captures first: each note's nearest candidates. */
+function firstTiers(links: NoteLink[], frames: ReviewFrame[]) {
+  const first = new Set(links.flatMap((link) => noteTiers(link, frames)[0] ?? []));
+  return frames.filter((f) => first.has(f));
+}
+
+/** Each top-level `[...]` span in text, in order; brackets inside JSON strings do not count. */
+function arraySpans(text: string) {
+  const spans: string[] = [];
+  const stack: string[] = [];
+  let start = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; }
+    else if (c === '"') quoted = stack.length > 0;
+    else if (c === "[" || c === "{") { if (!stack.length) { if (c === "{") continue; start = i; } stack.push(c === "[" ? "]" : "}"); }
+    else if ((c === "]" || c === "}") && stack.length) {
+      if (stack.pop() !== c) { stack.length = 0; continue; }
+      if (!stack.length) spans.push(text.slice(start, i + 1));
+    }
+  }
+  return spans;
+}
+
+/**
+ * The findings array in an agent reply. Agents often wrap it in a code fence or a sentence, or add a closing remark,
+ * so the reply is searched for its last array that parses. A reply with no array (a refusal, an error such as
+ * "Cannot read the image", plain prose) fails with that reply quoted rather than as a JSON syntax error.
+ */
+export function parseList(output: string): unknown[] {
   if (output.length > 60_000) throw new Error("The review response was too large.");
-  const value: unknown = JSON.parse(output.trim().replace(/^\s*```(?:json)?\s*|\s*```\s*$/gi, ""));
-  if (!Array.isArray(value) || value.length > 12) throw new Error("The agent did not return a bounded findings array.");
-  return value;
+  const text = output.trim();
+  if (!text) throw new Error("The agent returned an empty reply instead of a findings list.");
+  for (const span of arraySpans(text).reverse()) {
+    let value: unknown;
+    try { value = JSON.parse(span); } catch { continue; }
+    if (!Array.isArray(value) || !value.every((v) => object(v))) continue;
+    if (value.length > 12) throw new Error("The agent returned more than 12 findings in one batch.");
+    return value;
+  }
+  const said = text.replace(/\s+/g, " ");
+  throw new Error(`The agent replied without a findings list: “${said.length > 200 ? said.slice(0, 200) + "…" : said}”`);
 }
 
 /** The complete objects of a JSON array that may still be streaming. */
@@ -426,7 +498,8 @@ export class DesignReview {
 
   get changeVersion() { return this.lastChange?.id ?? ""; }
 
-  constructor(private root: string, private chat: ProjectChat) {
+  /** `changed` tells the viewer that which notes a review holds may have changed. */
+  constructor(private root: string, private chat: ProjectChat, private changed: () => void = () => {}) {
     this.restore();
   }
 
@@ -445,7 +518,12 @@ export class DesignReview {
         Object.assign(s, { status: "failed", error: "The review was interrupted when cdesign closed. Run it again." });
       for (const f of s.findings) {
         f.refining = false;
+        f.exploring = undefined;
         if (f.generated?.status === "running") f.generated.status = "queued";
+        for (const v of f.versions ?? []) {
+          if (v.status === "proposing") Object.assign(v, { status: "failed", error: interrupted });
+          if (v.generated?.status === "running") v.generated.status = "queued";
+        }
       }
       this.sessions.set(s.id, s);
     }
@@ -460,9 +538,10 @@ export class DesignReview {
   view(id: string): ReviewSession {
     const s = this.get(id);
     const { scopeLabel, frames, status, error, findings, warnings } = s;
+    const notes = s.noteLinks && this.notes(s);
     const { startedAt, activityAt, ...live } = s.live;
     const running = status === "capturing" || status === "reviewing";
-    return { id, scopeLabel, frames, status, error, findings, warnings,
+    return { id, scopeLabel, frames, status, error, findings, warnings, ...(notes ? { notes } : {}),
       ...(running ? { progress: { ...live, elapsedMs: Date.now() - startedAt, quietMs: Date.now() - activityAt } } : {}) };
   }
 
@@ -472,13 +551,54 @@ export class DesignReview {
     // A restored review may be read through a daemon on another port.
     if (origin) s.origin = origin;
     s.seen = Date.now();
-    if (s.findings.some(previewQueued)) this.schedule();
+    if (previewUnits(s).length) this.schedule();
     return this.view(id);
+  }
+
+  private notes(s: Session): ReviewNote[] {
+    const stored = new Map(readComments(this.root).map((c) => [c.id, c]));
+    return s.noteLinks!.map((link) => {
+      const c = stored.get(link.id);
+      const found = linked(s, link.id);
+      const outcome: ReviewNote["outcome"] = c?.status === "done" && c.resolution && c.text === link.text ? c.resolution
+        : !sameNote(c, link) ? "stale"
+        : s.status === "complete" && !found.length ? "unaddressed"
+        : noteRejected(s, link) ? "rejected"
+        : found.length && found.some((f) => f.decision === "accepted") && found.every((f) => f.decision) ? "accepted" : "pending";
+      return { id: link.id, text: link.text, frameIds: link.targets.map((t) => t.frameId), outcome };
+    });
+  }
+
+  /** Notes an open review holds, so nothing else delivers them to an agent at the same time. */
+  claims() {
+    const out = new Map<string, { id: string; key: string }>();
+    for (const s of this.sessions.values()) {
+      if (s.ended || s.status === "failed") continue;
+      // Once the agent has answered, a note without a suggestion is free again.
+      for (const link of s.noteLinks ?? []) if (s.status !== "complete" || linked(s, link.id).length) out.set(link.id, { id: s.id, key: s.key });
+    }
+    return out;
+  }
+
+  /** Marks notes done only where the stored note is still the one that was reviewed. */
+  private resolveNotes(s: Session, resolution: "implemented" | "rejected") {
+    const due = (s.noteLinks ?? []).filter((link) => resolution === "rejected" ? noteRejected(s, link) : noteImplemented(s, link));
+    if (!due.length) return;
+    updateComments(this.root, (list) => {
+      for (const link of due) {
+        const c = list.find((x) => x.id === link.id);
+        if (sameNote(c, link)) Object.assign(c!, { status: "done", resolution });
+      }
+    });
   }
 
   close(id: string) {
     const s = this.get(id);
     s.closed = true;
+    if (s.noteLinks && !s.ended) {
+      this.resolveNotes(s, "rejected");
+      s.ended = true;
+    }
     this.save(s);
     if (this.generating?.session === id) this.generating.abort.abort();
     return this.view(id);
@@ -565,6 +685,24 @@ export class DesignReview {
     return { ...main, sizes };
   }
 
+  /** The notes a start request names, or the open review that already holds them for this same scope. */
+  private noteLinks(raw: unknown, key: string): { resume: string } | { links: NoteLink[] } {
+    if (!Array.isArray(raw) || !raw.length || raw.length > MAX_NOTES || !raw.every((n) => short(n, 100)) || new Set(raw).size !== raw.length)
+      throw bad(`Choose 1 to ${MAX_NOTES} notes.`);
+    const claims = this.claims();
+    const held = raw.flatMap((n: string) => claims.get(n) ?? []);
+    if (held.length) {
+      if (held.some((h) => h.key !== key)) throw stale("Some of these notes are in a review of another flow or page. End that review first.");
+      return { resume: held[0].id };
+    }
+    const stored = new Map(readComments(this.root).map((c) => [c.id, c]));
+    return { links: raw.map((n: string) => {
+      const c = stored.get(n);
+      if (!c || c.status !== "draft") throw stale("A note was removed or already sent. Check the notes and try again.");
+      return { id: c.id, text: c.text, file: c.file, cdId: c.cdId, uses: c.uses ?? [], page: c.page, createdAt: c.createdAt, targets: [] };
+    }) };
+  }
+
   start(origin: string, body: any, prepared?: { evidence: ReviewEvidence[]; sources: Map<string, string> }) {
     const theme: ReviewFrame["theme"] = body?.theme === "dark" ? "dark" : "light";
     let frames: ReviewFrame[];
@@ -578,21 +716,28 @@ export class DesignReview {
     }
     if (!frames.length) throw bad("Add a page to this flow before running a review.");
     if (typeof body?.brief === "string" && body.brief.trim().length > 4000) throw bad("Use up to 4,000 characters for the design brief.");
-    const picks = this.picks(body?.picks, frames);
+    const key = flow?.id ?? frames[0].page;
+    const notes = body?.intent === "notes" ? this.noteLinks(body.notes, key) : undefined;
+    if (notes && "resume" in notes) return this.read(notes.resume, origin);
+    const noteLinks = notes && "links" in notes ? notes.links : undefined;
+    const picks = notes ? [] : this.picks(body?.picks, frames);
     const id = randomUUID();
-    const scopeLabel = picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
-    const s: Session = { id, scopeLabel, frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
-      status: "capturing", layout: flow?.frames, key: flow?.id ?? frames[0].page, brief: short(body.brief, 4000), agent: body.agent, applying: false, intent: ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined,
+    const scopeLabel = noteLinks ? `${noteLinks.length} ${noteLinks.length === 1 ? "note" : "notes"}`
+      : picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
+    // A notes review starts on the nearest frames of each note; `run` widens only for notes it does not find there.
+    const s: Session = { id, scopeLabel, frames: noteLinks ? firstTiers(noteLinks, frames) : frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
+      status: "capturing", layout: flow?.frames, key, brief: short(body.brief, 4000), agent: body.agent, applying: false,
+      intent: notes ? "notes" : ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined, noteLinks,
       origin, seen: Date.now(), live: { startedAt: Date.now(), activityAt: Date.now(), batch: 0, batches: 0, frameIds: [], notes: [] } };
     for (const [key, previous] of this.sessions) {
       if (this.sessions.size < MAX_SESSIONS) break;
-      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.generated?.status === "running")) { this.sessions.delete(key); removeReview(this.root, key); }
+      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.exploring || f.generated?.status === "running" || f.versions?.some((v) => v.generated?.status === "running"))) { this.sessions.delete(key); removeReview(this.root, key); }
     }
     if (this.sessions.size >= MAX_SESSIONS) throw new ChatError(429, "Too many reviews are running.");
     this.sessions.set(id, s);
     this.save(s);
-    const fail = (e: unknown) => { s.status = "failed"; s.error = errorText(e); this.save(s); };
-    try { void this.chat.review(s.agent, (turn) => this.run(origin, s, turn, prepared?.evidence)).catch(fail); }
+    const fail = (e: unknown) => { s.status = "failed"; s.error = errorText(e); this.save(s); this.changed(); };
+    try { void this.chat.review(s.agent, (turn) => this.run(origin, s, turn, prepared?.evidence, frames)).catch(fail); }
     catch (e) { fail(e); }
     return this.view(id);
   }
@@ -610,7 +755,8 @@ export class DesignReview {
     const refs = new Map<string, string>();
     const componentGroups: { frameId: string; source: string; tag: string; count: number; elementIds: string[] }[] = [];
     const manifest = batch.map(({ nodes, inputs: _, outputs: _outputs, sizes, served: _served, ...frame }) => {
-      const shown = nodes.filter((n) => s.picks.some((p) => p.frameId === frame.id && p.elementId === n.id));
+      const shown = nodes.filter((n) => s.picks.some((p) => p.frameId === frame.id && p.elementId === n.id) ||
+        s.noteLinks?.some((l) => l.targets.some((t) => t.frameId === frame.id && t.nodeIds.includes(n.id))));
       const others = nodes.filter((n) => !shown.includes(n));
       const summarized = [...shown, ...others.slice(0, 140)].map((n, i) => {
         if (i < 22 && !refs.has(`${n.file}:${n.cdId}`) && s.sources.has(n.file)) {
@@ -630,39 +776,73 @@ export class DesignReview {
       }
       return { ...frame, image: undefined, sizes: sizes?.map(({ w, h, issues, error }) => ({ w, h, issues, error })), nodes: summarized };
     });
-    return JSON.stringify({ manifest, componentGroups, selection: s.picks, sourceExcerpts: Object.fromEntries(refs),
+    const notes = s.noteLinks?.flatMap((l) => {
+      const targets = l.targets.filter((t) => batch.some((f) => f.id === t.frameId)).map((t) => ({ frameId: t.frameId, nodeIds: t.nodeIds.slice(0, 20) }));
+      return targets.length ? [{ id: l.id, text: l.text, targets }] : [];
+    });
+    return JSON.stringify({ manifest, componentGroups, selection: s.picks, ...(notes ? { notes } : {}), sourceExcerpts: Object.fromEntries(refs),
       tokens: [...colorTokens(this.root), ...sizeTokens(this.root)].slice(0, 100).map(({ name, var: cssVar }) => ({ name, cssVar })) });
   }
 
-  private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = []) {
-    for (const batch of chunks(s.frames, 3)) {
-      const captured = await Promise.all(batch.map((f) => this.captureSizes(origin, f, prepared.find((x) => x.id === f.id && x.page === f.page))));
-      s.evidence.push(...captured);
-      s.frames = s.frames.map((f) => {
-        const item = captured.find((x) => x.id === f.id);
-        if (!item) return f;
-        const { nodes: _, inputs: _inputs, outputs: _outputs, sizes: _sizes, served: _served, ...rest } = item;
-        return rest;
-      });
-    }
+  private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = [], scope: ReviewFrame[] = s.frames) {
+    const collect = async (wanted: ReviewFrame[]) => {
+      const frames = [...new Set(wanted)];
+      s.frames = [...s.frames, ...frames.filter((f) => !s.frames.some((x) => x.id === f.id))];
+      for (const batch of chunks(frames.filter((f) => !s.evidence.some((x) => x.id === f.id)), 3)) {
+        const captured = await Promise.all(batch.map((f) => {
+          const ready = prepared.find((x) => x.id === f.id && x.page === f.page);
+          // A note is read at the size it was written on; other widths would only slow the review down.
+          return s.noteLinks ? ready ?? this.capture(origin, f, false, true) : this.captureSizes(origin, f, ready);
+        }));
+        s.evidence.push(...captured);
+        s.frames = s.frames.map((f) => {
+          const item = captured.find((x) => x.id === f.id);
+          if (!item) return f;
+          const { nodes: _, inputs: _inputs, outputs: _outputs, sizes: _sizes, served: _served, ...rest } = item;
+          return rest;
+        });
+      }
+    };
+    if (s.noteLinks) {
+      // Capture one tier of candidate frames at a time and stop at the first tier that shows each note.
+      let pending = s.noteLinks.map((link) => ({ link, tiers: noteTiers(link, scope) }));
+      for (let level = 0; pending.length; level++) {
+        await collect(pending.flatMap((p) => p.tiers[level] ?? []));
+        pending = pending.filter(({ link, tiers }) => {
+          const tier = tiers[level];
+          if (!tier) return false;
+          link.targets = s.evidence.filter((f) => !f.error && tier.some((t) => t.id === f.id)).flatMap((f) => {
+            const nodeIds = f.nodes.filter((n) => noteOnNode(link, n)).map((n) => n.id);
+            return nodeIds.length ? [{ frameId: f.id, nodeIds }] : [];
+          });
+          return !link.targets.length;
+        });
+      }
+    } else await collect(s.frames);
     const inputs = evidenceInputs(s.evidence);
     if (!unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
       throw stale("Prototype source or rendered evidence changed during capture. Start a fresh review.");
     s.status = "reviewing";
     const available = s.evidence.filter((f) => !f.error);
-    const relevant = available.filter((f) => !s.picks.length || s.picks.some((p) => p.frameId === f.id));
+    const noted = s.noteLinks?.filter((l) => l.targets.length);
+    if (noted && !noted.length) throw bad("None of these notes are visible on the captured screens. They are still open.");
+    const relevant = available.filter((f) => noted ? noted.some((l) => l.targets.some((t) => t.frameId === f.id))
+      : !s.picks.length || s.picks.some((p) => p.frameId === f.id));
     if (!relevant.length) throw bad("None of the selected frames could be captured.");
     if (s.picks.some((p) => p.elementId && !relevant.find((f) => f.id === p.frameId)?.nodes.some((n) => n.id === p.elementId)))
       throw stale("A selected rendered occurrence is missing from the captured state.");
     const overview = available.map((f) => ({ id: f.id, page: f.page, w: f.w, h: f.h,
       patterns: [...new Set(f.nodes.filter((n) => /^(h[1-3]|button|a|label)$/.test(n.tag)).map((n) => `${n.tag} ${n.text.slice(0, 48)}`))].slice(0, 16) }));
     const results: ReviewFinding[] = [];
-    const task = s.intent === "compare" ? "Compare the selected screens and states. Call out actionable gaps between equivalent patterns."
+    const task = s.intent === "notes" ? NOTES_PROMPT
+      : s.intent === "compare" ? "Compare the selected screens and states. Call out actionable gaps between equivalent patterns."
       : s.intent === "takes" ? "Each selected take is a separate editable variant. Give each take a different actionable design direction. Group repeated issues within a take only."
       : s.intent === "improve" ? "Suggest a practical visual improvement for each selected duplicate while preserving its product intent."
       : "";
     let validBatches = 0;
-    const batches = chunks(relevant, BATCH_SIZE);
+    // At most 12 findings come back per turn, so notes are asked about at most 12 at a time.
+    const batches = noted ? chunks(noted, 12).flatMap((group) =>
+      chunks(relevant.filter((f) => group.some((l) => l.targets.some((t) => t.frameId === f.id))), BATCH_SIZE)) : chunks(relevant, BATCH_SIZE);
     for (const [index, batch] of batches.entries()) {
       const shown = everySize(batch).filter((f) => f.image && imageFile(this.root, f.image));
       const images = shown.map((f) => imageFile(this.root, f.image!)!);
@@ -681,13 +861,14 @@ export class DesignReview {
         },
       };
       try {
-        const output = await turn(`${REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order (frame and viewport width): ${shown.map((f) => `${f.id} ${f.w}px`).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
+        const output = await turn(`${s.noteLinks ? REVIEW_PROMPT.slice(0, REVIEW_PROMPT.indexOf(RESPONSIVE_NOTE)) + NOTE_SIZE : REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order (frame and viewport width): ${shown.map((f) => `${f.id} ${f.w}px`).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
         s.live.notes = [...done, ...progressNotes(output, batch)];
         const list = parseList(output);
         for (const item of list) {
           const finding = normalization(this.root, item, available, s.picks, allowed, s.warnings);
-          if (finding) results.push(finding);
-          else s.warnings.push("An invalid or ambiguous agent finding was discarded.");
+          if (finding && (!s.noteLinks || this.linkNotes(s, finding, item, batch))) { results.push(finding); continue; }
+          for (const link of s.noteLinks ?? []) if ((item as any)?.noteIds?.includes?.(link.id)) link.incomplete = true;
+          s.warnings.push("An invalid or ambiguous agent finding was discarded.");
         }
         validBatches++;
       } catch (e) { s.warnings.push(`Batch ${[...allowed].join(", ")}: ${errorText(e)}`); }
@@ -703,6 +884,7 @@ export class DesignReview {
       const key = JSON.stringify([node?.file ?? baseFile(frame.page), node?.cdId, f.operation?.scope === "instance" ? node?.uses[0] : null, f.operation?.changes ?? intent]);
       const previous = seen.get(key);
       if (previous) {
+        if (f.noteIds) previous.noteIds = [...new Set([...previous.noteIds ?? [], ...f.noteIds])];
         previous.relatedFrameIds = [...new Set([...previous.relatedFrameIds, f.frameId, ...f.relatedFrameIds])].filter((id) => id !== previous.frameId);
         if (f.frameId === previous.frameId) {
           const merged = [...new Set([...(previous.elementIds ?? (previous.elementId ? [previous.elementId] : [])), ...(f.elementIds ?? (f.elementId ? [f.elementId] : []))])];
@@ -712,10 +894,30 @@ export class DesignReview {
       else seen.set(key, f);
     }
     s.findings = [...seen.values()].slice(0, MAX_FINDINGS);
+    const dropped = [...seen.values()].slice(MAX_FINDINGS).flatMap((f) => f.noteIds ?? []);
+    for (const link of s.noteLinks ?? []) if (dropped.includes(link.id)) link.incomplete = true;
+    const unaddressed = s.noteLinks?.filter((l) => !linked(s, l.id).length).length;
+    if (unaddressed) s.warnings.push(`${unaddressed} ${unaddressed === 1 ? "note has" : "notes have"} no suggestion here and stayed open.`);
     for (const f of s.findings) if (needsGenerated(f)) f.generated = { revision: f.revision, status: "queued", attempts: 0 };
     s.status = "complete";
     this.save(s);
+    this.changed();
     this.schedule();
+  }
+
+  /** A note finding must name notes of this batch and stay on the elements (or component) they were left on. */
+  private linkNotes(s: Session, finding: ReviewFinding, raw: unknown, batch: ReviewEvidence[]) {
+    const ids = (raw as { noteIds?: unknown })?.noteIds;
+    if (!Array.isArray(ids) || !ids.length) return false;
+    const frame = batch.find((f) => f.id === finding.frameId)!;
+    const links = [...new Set(ids)].map((id) => s.noteLinks!.find((l) => l.id === id && l.targets.some((t) => t.frameId === frame.id)));
+    if (links.some((l) => !l)) return false;
+    const targets = finding.elementIds ?? (finding.elementId ? [finding.elementId] : []);
+    const source = (nodeId: string) => { const n = frame.nodes.find((x) => x.id === nodeId); return n && `${n.file}:${n.cdId}`; };
+    const noted = new Set(links.flatMap((l) => l!.targets.find((t) => t.frameId === frame.id)!.nodeIds.map(source)));
+    if (!targets.every((id) => noted.has(source(id)))) return false;
+    finding.noteIds = links.map((l) => l!.id);
+    return true;
   }
 
   decide(id: string, body: any) {
@@ -723,11 +925,12 @@ export class DesignReview {
     const f = s.findings.find((x) => x.id === body?.findingId);
     if (!f || s.status !== "complete") throw bad("Finding not found.");
     if (body.revision !== undefined && f.revision !== body.revision) throw stale("This finding was revised. Review the current changes first.");
+    if (s.ended) throw stale("This review has ended.");
     if (s.applying || f.refining || f.decision === "applied") throw stale("This finding cannot change while applying or refining it.");
     if (!["accepted", "dismissed", "pending"].includes(body.decision)) throw bad("Choose accept, dismiss or reset.");
     f.decision = body.decision === "pending" ? undefined : body.decision;
-    // A reset makes a dismissed finding's queued preview eligible again.
-    if (previewQueued(f)) this.schedule();
+    // A reset makes a dismissed finding's queued previews eligible again.
+    if (previewUnits(s).length) this.schedule();
     this.save(s);
     return this.view(id);
   }
@@ -738,7 +941,7 @@ export class DesignReview {
     const feedback = short(body?.feedback, 2000);
     if (!f || !feedback) throw bad("Provide feedback on one finding.");
     if (body.revision !== undefined && f.revision !== body.revision) throw stale("The finding was already revised.");
-    if (s.applying || f.refining || f.decision === "applied") throw stale("This finding is already being changed or applied.");
+    if (s.applying || f.refining || f.exploring || f.decision === "applied") throw stale("This finding is already being changed or applied.");
     const frame = s.evidence.find((x) => x.id === f.frameId)!;
     const image = frame.image && imageFile(this.root, frame.image);
     f.refining = true;
@@ -758,13 +961,148 @@ export class DesignReview {
         if (!revised || revised.elementId !== f.elementId || (revised.operation && f.operation && revised.operation.scope !== f.operation.scope))
           throw bad("The agent did not preserve the finding's ID or target.");
         if (!unchanged(this.root, s.sources, this.ignore(s))) throw stale("The source changed while refining this finding.");
-        Object.assign(f, { elementIds: undefined, componentSource: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined });
+        // With versions, a revision is one more of them, so the original stays as it was.
+        const versions = this.syncActive(f);
+        Object.assign(f, { elementIds: undefined, componentSource: undefined, operation: undefined, preview: undefined, limitation: undefined, sharedFrames: undefined, ...revised, id: f.id, revision: f.revision + 1, decision: undefined, noteIds: f.noteIds });
         // A revision gets its own preview. Earlier generated copies stay on the board.
         f.generated = needsGenerated(f) ? { revision: f.revision, status: "queued", attempts: 0 } : undefined;
+        if (versions) {
+          const id = randomUUID();
+          versions.push({ ...proposalOf(f), id, status: "ready", direction: feedback, generated: f.generated });
+          f.activeVersion = id;
+        }
         finish();
         this.schedule();
       }).catch(finish);
     } catch (e) { finish(e); }
+    return this.view(id);
+  }
+
+  /** Writes the finding's live proposal back into the version it came from. */
+  private syncActive(f: ReviewFinding) {
+    const active = f.versions?.find((v) => v.id === f.activeVersion);
+    if (active) Object.assign(active, proposalOf(f), { generated: f.generated });
+    return f.versions;
+  }
+
+  private changeable(id: string, body: any) {
+    const s = this.get(id);
+    const f = s.findings.find((x) => x.id === body?.findingId);
+    if (!f || s.status !== "complete") throw bad("Finding not found.");
+    if (f.revision !== body.revision) throw stale("This finding was revised. Review the current changes first.");
+    if (s.ended || s.applying || f.refining || f.decision === "applied") throw stale("This finding cannot change now.");
+    return { s, f };
+  }
+
+  /**
+   * Proposes other versions of one finding, or retries a failed one. The current proposal, its decision
+   * and the design are left as they are: only `select` changes the proposal.
+   */
+  alternatives(id: string, body: any) {
+    const { s, f } = this.changeable(id, body);
+    if (f.exploring) throw stale("Versions are already being generated for this finding.");
+    this.assertFrames(s);
+    if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
+    s.closed = false;
+    if (body.retry !== undefined) {
+      const version = f.versions?.find((v) => v.id === body.retry && v.id !== f.activeVersion);
+      if (!version) throw bad("That version is no longer available.");
+      if (version.status === "failed") {
+        Object.assign(version, { status: "proposing", error: undefined });
+        this.explore(s, f, [version]);
+      } else if (version.status === "ready") {
+        const previous = version.generated;
+        if (previous && (previous.status !== "failed" || previous.retryable === false)) throw stale(previous.error ?? "This preview needs no retry.");
+        if (previous && previous.attempts >= PREVIEW_ATTEMPTS) throw new ChatError(429, `The preview failed ${previous.attempts} times.`);
+        version.generated = { revision: f.revision, status: "queued", attempts: previous?.attempts ?? 0 };
+        this.schedule();
+      } else throw stale("That version is still being written.");
+    } else {
+      const count = body.count === undefined ? DEFAULT_ALTERNATIVES : body.count;
+      if (!Number.isInteger(count) || count < 1 || count > MAX_ALTERNATIVES) throw bad(`Ask for 1 to ${MAX_ALTERNATIVES} versions.`);
+      if (body.direction !== undefined && (typeof body.direction !== "string" || body.direction.trim().length > 2000))
+        throw bad("Use up to 2,000 characters for the direction.");
+      const direction: string | null = body.direction?.trim() || null;
+      if (!f.versions) {
+        f.versions = [{ ...proposalOf(f), id: "original", status: "ready", direction: null, generated: f.generated }];
+        f.activeVersion = "original";
+      }
+      this.syncActive(f);
+      f.versions = f.versions.filter((v) => v.status !== "failed" || v.id === f.activeVersion);
+      const slots: ReviewVersion[] = Array.from({ length: count }, () => ({ ...proposalOf(f), id: randomUUID(), status: "proposing", direction }));
+      f.versions.push(...slots);
+      this.explore(s, f, slots);
+    }
+    this.save(s);
+    return this.view(id);
+  }
+
+  /** One read-only turn for these slots. An invalid answer fails only its own slot. */
+  private explore(s: Session, f: ReviewFinding, slots: ReviewVersion[]) {
+    const request = randomUUID();
+    f.exploring = { request };
+    const frame = s.evidence.find((x) => x.id === f.frameId)!;
+    const image = frame.image && imageFile(this.root, frame.image);
+    const revision = f.revision;
+    /** A slot still waiting for this request: a restart, a retry or an ended review leaves late answers nowhere to go. */
+    const waiting = () => f.exploring?.request === request ? slots.filter((v) => v.status === "proposing") : [];
+    const finish = (error?: string) => {
+      for (const v of waiting()) Object.assign(v, { status: "failed", error: error ?? "The agent returned no usable version." });
+      if (f.exploring?.request === request) f.exploring = undefined;
+      this.save(s);
+      if (previewUnits(s).length) this.schedule();
+    };
+    const fresh = () => {
+      if (s.ended || s.closed) throw stale("The review was closed.");
+      if (!unchanged(this.root, s.sources, this.ignore(s))) throw stale("The source changed. Start a fresh review.");
+    };
+    const fail = (e: unknown) => finish(e instanceof ChatError ? e.message : `Could not generate versions: ${errorText(e)}`);
+    try {
+      void this.chat.review(s.agent, async (turn) => {
+        fresh();
+        const direction = slots[0].direction;
+        const output = await turn(`${REVIEW_PROMPT}\n${ALTERNATIVES_PROMPT}\nRequested versions: ${slots.length}\nDesign brief: ${JSON.stringify(s.brief)}\nFinding: ${JSON.stringify({ ...f, generated: undefined, versions: undefined, exploring: undefined, decision: undefined })}\n${
+          direction ? `Direction: ${JSON.stringify(direction)}` : "No direction given: vary the approach using the current proposal, its target and the evidence."
+        }\nOriginal evidence: ${this.evidenceText(s, [frame])}`, image ? [image] : []);
+        fresh();
+        const values = parseList(output) as ReviewFinding[];
+        const same = (a?: string[], b?: string[]) => JSON.stringify([...a ?? []].sort()) === JSON.stringify([...b ?? []].sort());
+        const seen = new Set([JSON.stringify([f.correction, f.operation, f.preview])]);
+        for (const [i, slot] of slots.entries()) {
+          if (!waiting().includes(slot)) continue;
+          const raw = values[i];
+          const next = raw?.id === f.id ? normalization(this.root, raw, s.evidence, s.picks, new Set([f.frameId]), []) : null;
+          const key = next && JSON.stringify([next.correction, next.operation, next.preview]);
+          if (!next || next.elementId !== f.elementId || !same(next.elementIds, f.elementIds) ||
+              (next.operation && f.operation && next.operation.scope !== f.operation.scope))
+            Object.assign(slot, { status: "failed", error: "The agent did not keep the same target." });
+          else if (seen.has(key!)) Object.assign(slot, { status: "failed", error: "The agent repeated an existing version." });
+          else {
+            seen.add(key!);
+            Object.assign(slot, proposalOf(next), { status: "ready" },
+              needsGenerated(next) ? { generated: { revision, status: "queued", attempts: 0 } } : {});
+          }
+        }
+        finish();
+      }).catch(fail);
+    } catch (e) { fail(e); }
+  }
+
+  /** Makes one version the finding's proposal. Accepting and applying it stays a separate step. */
+  select(id: string, body: any) {
+    const { s, f } = this.changeable(id, body);
+    const version = f.versions?.find((v) => v.id === body.versionId);
+    if (!version || version.status !== "ready") throw bad("That version is not ready.");
+    if (version.id !== f.activeVersion) {
+      this.syncActive(f);
+      f.revision++;
+      // The same object, so a preview still rendering lands on the finding too.
+      if (version.generated) version.generated.revision = f.revision;
+      Object.assign(f, proposalOf(version), { generated: version.generated, decision: undefined });
+      f.activeVersion = version.id;
+      this.save(s);
+      if (previewUnits(s).length) this.schedule();
+    }
     return this.view(id);
   }
 
@@ -777,7 +1115,7 @@ export class DesignReview {
 
   async apply(origin: string, id: string, body: any) {
     const s = this.get(id);
-    if (s.status !== "complete" || s.applying || this.chat.busy) throw stale("Wait for the project agent before applying.");
+    if (s.status !== "complete" || s.applying || s.ended || this.chat.busy) throw stale("Wait for the project agent before applying.");
     const accepted = s.findings.filter((f) => f.decision === "accepted" && f.operation && !f.refining);
     if (!accepted.length) throw bad("Accept a supported change first.");
     const signature = accepted.map((f) => [f.id, f.revision]);
@@ -836,7 +1174,9 @@ export class DesignReview {
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
       const revisions = commitReviewEdits(this.root, plans, s.sources, inputs, this.ignore(s));
       for (const f of accepted) f.decision = "applied";
+      this.resolveNotes(s, "implemented");
       this.rebase(s, locations);
+      this.rebaseNotes(locations);
       for (const [file, next] of revisions) {
         s.sources.set(file, next);
         for (const f of everySize(s.evidence)) if (f.inputs?.has(file)) f.inputs.set(file, next);
@@ -867,12 +1207,32 @@ export class DesignReview {
       nodes.set(node.id, id);
       node.id = id;
     }
-    for (const f of session.findings) {
+    for (const f of session.findings.flatMap((f) => [f, ...f.versions ?? []])) {
       if (f.elementId) f.elementId = nodes.get(f.elementId) ?? f.elementId;
       if (f.elementIds) f.elementIds = f.elementIds.map((id) => nodes.get(id) ?? id);
       if (f.componentSource) f.componentSource = { ...f.componentSource, cdId: update(f.componentSource.file, f.componentSource.cdId) };
     }
     for (const p of session.picks) if (p.elementId) p.elementId = nodes.get(p.elementId) ?? p.elementId;
+  }
+
+  /** Notes are addressed by source position, which an applied edit can move. */
+  private rebaseNotes(locations: Map<string, Record<string, string>>) {
+    const moved = (note: { file: string; cdId: string; uses?: string[] }) => ({
+      cdId: locations.get(note.file)?.[note.cdId] ?? note.cdId,
+      uses: (note.uses ?? []).map((use) => {
+        const match = /^(.*):(\d+:\d+)$/.exec(use);
+        return match ? `${match[1]}:${locations.get(match[1])?.[match[2]] ?? match[2]}` : use;
+      }),
+    });
+    if (readComments(this.root).length) updateComments(this.root, (list) => {
+      for (const c of list) if (c.status !== "done") Object.assign(c, moved(c));
+    });
+    // Every review's copy moves with them, or an unrelated apply would make its notes look edited.
+    for (const s of this.sessions.values()) {
+      if (!s.noteLinks) continue;
+      for (const link of s.noteLinks) Object.assign(link, moved(link));
+      this.save(s);
+    }
   }
 
   private actionSnapshot(flowId: string, body: any) {
@@ -963,7 +1323,8 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
 
   /** Live copies no current suggestion shows (revised, retried or evicted) are deleted. */
   private pruneSites() {
-    pruneSites(this.root, new Set([...this.sessions.values()].flatMap((s) => s.findings.flatMap((f) => f.generated?.live ?? []))));
+    pruneSites(this.root, new Set([...this.sessions.values()].flatMap((s) => s.findings.flatMap((f) =>
+      [f, ...f.versions ?? []].flatMap((v) => v.generated?.live ?? [])))));
   }
 
   private schedule(delay = 0) {
@@ -972,23 +1333,25 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
   }
 
   /**
-   * One preview batch per project at a time, up to PREVIEW_BATCH findings of one review. Each attempt is
+   * One preview batch per project at a time, up to PREVIEW_BATCH proposals of one review. Each attempt is
    * its own object: a retry or revision replaces it, so a late result never overwrites a newer attempt.
    */
   private async pump() {
     if (this.generating) return;
     const s = [...this.sessions.values()].find((x) => !x.closed && !x.applying && x.status === "complete" &&
-      Date.now() - x.seen < PREVIEW_IDLE_MS && x.findings.some(previewQueued));
+      Date.now() - x.seen < PREVIEW_IDLE_MS && previewUnits(x).length);
     if (!s) return;
-    const batch = s.findings.filter(previewQueued).slice(0, PREVIEW_BATCH);
-    const attempts = batch.map((f) => (f.generated = { revision: f.revision, status: "running", attempts: f.generated!.attempts + 1 }));
+    const units = previewUnits(s).slice(0, PREVIEW_BATCH);
+    const attempts = units.map(({ owner }) => (owner.generated = { revision: owner.generated!.revision, status: "running", attempts: owner.generated!.attempts + 1 }));
+    const batch = units.map((u) => u.finding);
     const abort = new AbortController();
     this.generating = { session: s.id, abort };
     try {
       const results = await this.generate(s, batch, abort.signal);
-      batch.forEach((f, i) => { if (f.generated === attempts[i]) Object.assign(attempts[i], results[i]); });
+      // Each attempt is its own object, so this never overwrites a newer one.
+      attempts.forEach((attempt, i) => Object.assign(attempt, results[i]));
     } catch (e) {
-      batch.forEach((f, i) => { if (f.generated === attempts[i]) Object.assign(attempts[i], { status: "failed", error: `Preview generation failed: ${errorText(e)}` }); });
+      attempts.forEach((attempt) => Object.assign(attempt, { status: "failed", error: `Preview generation failed: ${errorText(e)}` }));
     } finally {
       this.generating = null;
       this.save(s);
@@ -1409,8 +1772,20 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     return { applied: requests.length };
   }
 
+  /** Notes this handoff asks an agent to finish: every suggestion for them is decided, and one is accepted but not applied. */
+  handoffNotes(id: string) {
+    const s = this.get(id);
+    const stored = readComments(this.root);
+    return (s.noteLinks ?? []).filter((link) => {
+      const found = linked(s, link.id);
+      return !link.incomplete && sameNote(stored.find((c) => c.id === link.id), link) &&
+        found.some((f) => f.decision === "accepted") && found.every((f) => f.decision);
+    }).map((link) => link.id);
+  }
+
   handoff(id: string) {
     const s = this.get(id);
+    const noteIds = this.handoffNotes(id);
     const findings = s.findings.filter((f) => !f.refining && (f.decision === "accepted" || f.decision === "applied"));
     return [IMPLEMENT_PROMPT, ...findings.map((f) => {
       const frame = s.evidence.find((x) => x.id === f.frameId)!;
@@ -1438,6 +1813,6 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
             ...(f.generated.live ? siteCode(this.root, f.generated.live).map((file) => `Previewed code to reuse: ${file}`) : [])] : []),
         `Expected behavior and verification: ${f.verification}`,
       ].join("\n");
-    })].join("\n\n");
+    }), ...(noteIds.length ? [`When the accepted changes are in place, run \`cdesign resolve ${noteIds.join(" ")}\` to close the notes they answer.`] : [])].join("\n\n");
   }
 }

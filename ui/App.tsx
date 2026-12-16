@@ -127,6 +127,16 @@ const liveReviewFrameStates = () => Array.from(document.querySelectorAll<HTMLIFr
   return [];
 });
 
+/** The URL each full-page preview was last sent to, until that document loads. */
+const pendingLoads = new WeakMap<HTMLIFrameElement, string>();
+
+/** Screens a review of the flow would cover, with their documents once loaded. */
+const flowNoteFrames = () => Array.from(document.querySelectorAll<HTMLElement>("#map [data-frame]")).flatMap((frame) => {
+  const page = frame.dataset.screen;
+  const iframe = frame.querySelector<HTMLIFrameElement>("iframe[src]:not([data-review-live])");
+  return page ? [{ id: frame.dataset.frame!, page, doc: iframe?.contentDocument ?? null }] : [];
+});
+
 export function App() {
   const tabIdRef = useRef(Math.random().toString(36).slice(2, 10));
   const openedWithoutHashRef = useRef(!location.hash.slice(1));
@@ -407,6 +417,7 @@ export function App() {
 
   const loadFrame = (f: HTMLIFrameElement | null, url: string) => {
     if (!f) return;
+    pendingLoads.set(f, url);
     try {
       f.contentWindow?.location.replace(url);
     } catch {
@@ -841,8 +852,11 @@ export function App() {
           for (const frame of frames) {
             try {
               const preview = frame?.contentWindow?.location;
-              // Reloading the initial blank document can cancel a preview navigation in flight.
-              if (preview && preview.href !== "about:blank") preview.reload();
+              const pending = frame && pendingLoads.get(frame);
+              // Reloading the old document would cancel a preview navigation still in flight (the page view
+              // kept showing the previous file), so a frame on its way to another file is sent there again.
+              if (pending && new URL(pending, location.href).pathname !== preview?.pathname) loadFrame(frame, pending);
+              else if (preview && preview.href !== "about:blank") preview.reload();
             } catch {}
           }
           fetchFiles();
@@ -1416,6 +1430,9 @@ export function App() {
           frameCount={corner ? activeFlow.frames.length : 0}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
           getViewport={!inMap && !sheet ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
+          comments={comments}
+          getNoteFrames={corner ? flowNoteFrames : !inMap && !sheet && cur
+            ? () => [{ id: "screen-1", page: cur + (curFragment ? "#" + curFragment : ""), doc: fr1Ref.current?.contentDocument ?? null }] : undefined}
           theme={theme} agent={reviewAgent} picks={picks} getIntent={getReviewIntent} clearPicks={clearPicks}
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
@@ -1608,7 +1625,7 @@ export function App() {
         </div>
         <div id="stage" ref={stageRef}>
           <div className="dev" id="d1" ref={d1Ref}>
-            <iframe id="fr" ref={fr1Ref} onLoad={(e) => onFrameLoad(e.currentTarget)} />
+            <iframe id="fr" ref={fr1Ref} onLoad={(e) => { pendingLoads.delete(e.currentTarget); onFrameLoad(e.currentTarget); }} />
             {reviewFocus?.variantImage && !inMap && (
               <ReviewVariant focus={reviewFocus} className="review-variant" title="Page with the suggested change" />
             )}
@@ -1618,7 +1635,7 @@ export function App() {
             <span id="dim">{dimText}</span>
           </div>
           <div className="dev" id="d2">
-            <iframe id="fr2" ref={fr2Ref} onLoad={(e) => onFrameLoad(e.currentTarget)} />
+            <iframe id="fr2" ref={fr2Ref} onLoad={(e) => { pendingLoads.delete(e.currentTarget); onFrameLoad(e.currentTarget); }} />
           </div>
         </div>
       </main>

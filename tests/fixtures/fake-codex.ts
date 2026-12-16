@@ -115,7 +115,21 @@ async function review(text: string, id: string, sandbox?: { type?: string; netwo
     if (mode === "critique-fail") process.exit(3);
     if (mode === "repair") result.push("Design 1: increase label contrast");
   }
-  if (text.startsWith("Plan ")) {
+  if (text.includes("\nRequested versions: ")) {
+    // Alternative versions of one finding. A direction containing "one bad" moves the last one off target.
+    const finding = JSON.parse(text.split("\nFinding: ")[1].split("\n")[0]);
+    const count = Number(/\nRequested versions: (\d+)/.exec(text)![1]);
+    const bad = count > 1 && text.includes('one bad');
+    result = Array.from({ length: count }, (_, i) => ({ ...finding, correction: "Alternative " + (i + 1) + " of " + count,
+      ...(bad && i === count - 1 ? { elementId: "unknown" } : {}),
+      ...(finding.operation ? { operation: { scope: finding.operation.scope, changes: [{ prop: "color", value: ["#166534", "#1d4ed8", "#7e22ce", "#9a3412"][i % 4] }] } } : {}) }));
+  } else if (text.includes("Captured evidence JSON:") && text.includes('"notes":[')) {
+    const raw = JSON.parse(text.split("Captured evidence JSON:\n")[1]);
+    for (const note of raw.notes) for (const target of note.targets) result.push({ frameId: target.frameId, elementId: target.nodeIds[0],
+      evidence: "A note asks for a change.", impact: "The note is unanswered.", correction: "Address: " + note.text, verification: "Check the noted element.",
+      priority: 5 - result.length, relatedFrameIds: [], noteIds: [note.id],
+      operation: { scope: "instance", changes: [{ prop: "color", value: "#b91c1c" }] } });
+  } else if (text.startsWith("Plan ")) {
     result = Array.from({ length: Number(text.split(" ")[1]) }, (_, i) => ({
       name: "Concept " + (i + 1), hypothesis: "Simplify ordering", layout: "Action first", preserve: "Labels", avoid: "Clutter",
     }));

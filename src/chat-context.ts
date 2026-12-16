@@ -1,4 +1,5 @@
 import { sourceSnippet, insideProject } from "./modes";
+import { MAX_NOTES } from "./review-notes";
 import { isReactComponent } from "./previews";
 import { readComments } from "./store";
 import { ChatError } from "./chat";
@@ -19,7 +20,7 @@ export type ChipState = "ok" | "missing" | "stale";
 
 const ID = /^\d+:\d+$/;
 export const MAX_PICKS = 20;
-const MAX_COMMENTS = 20, MAX_FILE = 300;
+const MAX_COMMENTS = MAX_NOTES, MAX_FILE = 300;
 const str = (v: unknown, max = MAX_FILE) => (typeof v === "string" && v.length <= max ? v : "");
 const nameOf = (file: string) => file.split("/").pop()!.replace(/\.tsx$/, "");
 export const pickKey = (p: SheetPick) => p.kind === "component" ? "component:" + p.file : `element:${p.file}:${p.cdId}`;

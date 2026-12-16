@@ -188,7 +188,8 @@
       if (!ta.value.trim() || add.disabled) return;
       add.disabled = apply.disabled = true;
       try {
-        const saved = await saveComment({ file: fileOf(el), cdId: id, uses, selector: selectorOf(el), text: ta.value });
+        const page = location.pathname.startsWith("/p/") ? decodeURIComponent(location.pathname.slice(3)) + location.hash : undefined;
+        const saved = await saveComment({ file: fileOf(el), cdId: id, uses, selector: selectorOf(el), text: ta.value, page });
         if (now && saved?.id && parent !== window) parent.postMessage({ cd: "apply-comment", id: saved.id, text: saved.text }, location.origin);
         pop.remove();
       } catch {
@@ -444,7 +445,8 @@
       const where = inst ? (s.scope === "instance" ? ` on this <${inst.component}> instance only (${inst.where})` : ` on every <${inst.component}>`) : "";
       box.querySelector(".go").disabled = true;
       try {
-        await saveComment({ file: fileOf(el), cdId: el.getAttribute("data-cd-id"), uses: usesOf(el), selector: selectorOf(el), text: `Set the ${parts.join(", and the ")}${where}.` });
+        const page = location.pathname.startsWith("/p/") ? decodeURIComponent(location.pathname.slice(3)) + location.hash : undefined;
+        await saveComment({ file: fileOf(el), cdId: el.getAttribute("data-cd-id"), uses: usesOf(el), selector: selectorOf(el), page, text: `Set the ${parts.join(", and the ")}${where}.` });
         s.failed = {};
         s.status = { kind: "ok", text: "Comment added." };
       } catch {

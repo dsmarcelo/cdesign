@@ -321,13 +321,14 @@ export class ProjectChat {
         onExit: (error) => abort(new ChatError(502, error)),
         onActivity: watch?.activity,
         onEvent: (event) => {
-          // Review turns run no tools, so the only streamed text is the answer.
+          // Review turns run no tools, but some agents still try one (it is refused) and split the answer around it,
+          // so every message of the turn is kept and the caller finds the JSON in it.
           if (watch && event.type === "item.started" && event.item.kind === "message") partial = "";
           if (watch && event.type === "item.delta") watch.text(partial += event.text);
           if (event.type === "item.completed" && event.item.kind === "message" && event.item.text)
             messages.push(event.item.text);
           if (event.type === "turn.completed") {
-            if (event.status === "completed") resolve(messages.at(-1) ?? "");
+            if (event.status === "completed") resolve(messages.join("\n\n"));
             else abort(new ChatError(502, event.error ?? "Review turn did not complete"));
           }
         },

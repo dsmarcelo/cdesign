@@ -173,7 +173,7 @@ export function ChatPane({
   stateRef.current.providers = providers;
   stateRef.current.fresh = fresh;
 
-  const addedComments = comments.filter((c) => c.status === "draft" || c.status === "queued");
+  const addedComments = comments.filter((c) => (c.status === "draft" || c.status === "queued") && !c.claim);
 
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
@@ -751,7 +751,7 @@ export function ChatPane({
     setPosting(false);
     stateRef.current.posting = false;
   };
-  const sendPrompt = async (text: string) => {
+  const sendPrompt = async (text: string, attached?: string[]) => {
     const clean = text.trim();
     if (!clean) return;
     if (!isReady) return showNote("No agent is ready to implement the review. Copy the prompt instead.", true);
@@ -759,7 +759,7 @@ export function ChatPane({
     setPosting(true);
     stateRef.current.posting = true;
     try {
-      const r = await postTurn(clean, undefined, undefined);
+      const r = await postTurn(clean, attached?.length ? { comments: attached } : undefined, undefined);
       if (r.ok) await afterPost(r);
       else showNote((await r.json().catch(() => ({}))).error || "Could not send prompt", true);
     } catch {
@@ -784,8 +784,9 @@ export function ChatPane({
       }
     };
     const onPrompt = (e: Event) => {
-      const { text } = (e as CustomEvent<{ text?: unknown }>).detail ?? {};
-      if (typeof text === "string") void sendPromptRef.current(text);
+      const { text, comments: attached } = (e as CustomEvent<{ text?: unknown; comments?: unknown }>).detail ?? {};
+      if (typeof text === "string") void sendPromptRef.current(text,
+        Array.isArray(attached) ? attached.filter((id): id is string => typeof id === "string") : undefined);
     };
     /** "Add one with Chat" on a component without a preview: the draft is filled in, the user still sends it. */
     const onPrefill = (e: Event) => {

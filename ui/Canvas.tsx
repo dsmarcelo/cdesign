@@ -91,11 +91,12 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
     setPending(true);
     setError("");
     try {
-      const { file, cdId, uses, selector } = element;
+      const { file, cdId, uses, selector, page } = element;
       const response = await fetch("/__cd/comments", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file, cdId, uses, selector, text }),
+        // The page and state the note was written on, so a review of it captures only that frame.
+        body: JSON.stringify({ file, cdId, uses, selector, text, ...(page ? { page } : {}) }),
       });
       if (!response.ok) throw new Error();
       const saved = await response.json().catch(() => null);
@@ -907,7 +908,7 @@ export function Canvas({
               frameId: card.dataset.frame!, elementId: node.id, label: node.text || node.tag,
             }, additive));
             onElementSelect(value);
-            if (mode === "comment") setComment({ ...value, box: boxOf(card.dataset.frame!, element) });
+            if (mode === "comment") setComment({ ...value, page: value.page + preview.location.hash, box: boxOf(card.dataset.frame!, element) });
             found = true;
           },
         }));

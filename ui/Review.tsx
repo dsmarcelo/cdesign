@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
-import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewSession } from "../src/review-contract";
-import { previewPending } from "../src/review-contract";
+import type { LiveReviewState, ReviewAction, ReviewFinding, ReviewFrame, ReviewPreview, ReviewSession, ReviewVersion } from "../src/review-contract";
+import { DEFAULT_ALTERNATIVES, findingPending, MAX_ALTERNATIVES, previewPending } from "../src/review-contract";
+import { MAX_NOTES, noteOnNode, noteOnPage, noteTiers } from "../src/review-notes";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 /** localStorage, so reopening the app finds the review the daemon saved. */
-import { lsGet, lsSet } from "./lib";
+import { lsGet, lsSet, type CommentItem } from "./lib";
 
 export type ReviewFocus = {
   frameId: string; page?: string; elementId?: string; elementIds?: string[]; componentSource?: { file: string; cdId: string };
@@ -127,7 +128,28 @@ export async function reviewAPI(path = "", body?: unknown) {
   return data;
 }
 
+export type NoteFrame = { id: string; page: string; doc: Document | null };
+
+/** Draft comments this scope can review, and how many of its screens they are on. */
+function scopeNotes(comments: CommentItem[], frames: NoteFrame[], scope: string) {
+  const loaded = frames.map((f) => ({ ...f, nodes: f.doc?.querySelector("[data-cd-id]") ? reviewNodes(f.doc).map(({ node }) => node) : null }));
+  const on = new Set<string>();
+  const ids: string[] = [];
+  for (const note of comments) {
+    if (note.status !== "draft" || (note.claim && note.claim !== scope) || ids.length === MAX_NOTES) continue;
+    // The same nearest-first tiers the review captures; without a loaded document only the saved page says where a note belongs.
+    const found = noteTiers(note, loaded).map((tier, i) => tier.filter((f) => f.nodes
+      ? f.nodes.some((n) => noteOnNode(note, n)) : i === 0 && !!note.page && noteOnPage(note, f.page))).find((tier) => tier.length) ?? [];
+    if (!found.length) continue;
+    ids.push(note.id);
+    for (const f of found) on.add(f.id);
+  }
+  return { ids, frames: on.size };
+}
+
 type ReviewProps = {
+  comments: CommentItem[];
+  getNoteFrames?: () => NoteFrame[];
   visible: boolean;
   scopeKey: string;
   scopeTitle: string;
@@ -187,7 +209,7 @@ const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
   return [...pinned, ...[...extra, ...rest].slice(0, Math.max(0, 3 - pinned.length))];
 };
 
-export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
+export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
   const [intensity, setIntensity] = useState("improve");
   const [exploration, setExploration] = useState("mixed");
   const [showMore, setShowMore] = useState(false);
@@ -216,14 +238,23 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [match, setMatch] = useState<{ matchId: string; matches: Compatible[]; correction: string } | null>(null);
   const [selectedMatches, setSelectedMatches] = useState<number[]>([]);
   const sequence = useRef(0);
+  /** A version being looked at, not yet the finding's proposal. */
+  const [viewed, setViewed] = useState<string | null>(null);
+  const [versionCount, setVersionCount] = useState(() => Math.min(MAX_ALTERNATIVES, Math.max(1, Number(lsGet("cd-review-versions")) || DEFAULT_ALTERNATIVES)));
+  const [notes, setNotes] = useState<{ ids: string[]; frames: number }>({ ids: [], frames: 0 });
+  const dismissKey = "cd-notes-dismissed:" + scopeKey;
+  const [dismissedNotes, setDismissedNotes] = useState(() => lsGet(dismissKey) || "");
   const safeIndex = session ? Math.min(index, Math.max(0, session.findings.length - 1)) : 0;
   const finding = session?.findings[safeIndex];
   const frame = session?.frames.find((f) => f.id === finding?.frameId);
+  const viewedVersion = finding?.versions?.find((v) => v.id === viewed && v.id !== finding.activeVersion && v.status === "ready");
+  /** What the board shows: the finding, or the version being looked at. */
+  const shown: ReviewFinding | undefined = finding && viewedVersion ? { ...finding, ...viewedVersion, id: finding.id, decision: finding.decision } : finding;
   const inStepper = !!(match || (session && started && session.status === "complete" && finding));
   const live = visible && inStepper && !!finding && session?.status === "complete";
   const runningNow = session?.status === "capturing" || session?.status === "reviewing";
   // Generated previews and revisions continue in the background. Polling also keeps the review active on the server.
-  const pendingWork = !!session?.findings.some((f) => f.refining || previewPending(f));
+  const pendingWork = !!session?.findings.some(findingPending);
 
   useEffect(() => {
     if (!id || (!visible && !runningNow && !pendingWork)) return;
@@ -338,7 +369,15 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   currentId.current = id;
   const reportInline = useRef<(applied: boolean) => void>(() => {});
   reportInline.current = (applied) => {
-    if (applied || !id || !finding || finding.generated?.revision === finding.revision) return;
+    if (applied || !id || !finding) return;
+    if (viewedVersion) {
+      const key = `${id}:${finding.id}:${viewedVersion.id}`;
+      if (viewedVersion.generated || inlineReported.current.has(key)) return;
+      inlineReported.current.add(key);
+      void update("alternatives", { findingId: finding.id, revision: finding.revision, retry: viewedVersion.id });
+      return;
+    }
+    if (finding.generated?.revision === finding.revision) return;
     const key = `${id}:${finding.id}:${finding.revision}`;
     if (inlineReported.current.has(key)) return;
     inlineReported.current.add(key);
@@ -371,32 +410,34 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     }
   }, [inStepper, session?.status, session?.findings.length, session?.progress?.notes.length, suggestSlot]);
 
-  const hasPreview = !!(finding?.operation?.changes?.length || (finding?.preview?.styles && Object.keys(finding.preview.styles).length) || finding?.preview?.text !== undefined);
-  const generated = finding?.generated?.revision === finding?.revision ? finding?.generated : undefined;
+  const hasPreview = !!(shown?.operation?.changes?.length || (shown?.preview?.styles && Object.keys(shown.preview.styles).length) || shown?.preview?.text !== undefined);
+  // A version that is not selected keeps the revision it was written for.
+  const generated = viewedVersion || shown?.generated?.revision === finding?.revision ? shown?.generated : undefined;
   const variantImage = generated?.status === "ready" && finding?.decision !== "applied" ? generated.image : undefined;
   // A verified generated copy replaces an inline simulation that could not be shown.
   const inline = hasPreview && finding?.decision !== "applied" && !variantImage;
   const variantLive = variantImage ? generated?.live : undefined;
   const canPreview = inline || !!variantImage;
-  const changes = inline ? finding?.operation?.changes : undefined;
-  const preview = inline ? finding?.preview : undefined;
+  const changes = inline ? shown?.operation?.changes : undefined;
+  const preview = inline ? shown?.preview : undefined;
   useEffect(() => {
     onActive(live);
     return () => onActive(false);
   }, [live, onActive]);
   useEffect(() => {
-    onFocus(live && finding ? { frameId: finding.frameId, page: frame?.page, elementId: finding.elementId, elementIds: finding.elementIds, componentSource: finding.componentSource,
+    onFocus(live && finding && shown ? { frameId: finding.frameId, page: frame?.page, elementId: shown.elementId, elementIds: shown.elementIds, componentSource: shown.componentSource,
       changes, preview, original, turn: focusTurn, variantImage, variantLive, generated: generated?.status, onInline: inline ? onInline : undefined } : null);
     return () => onFocus(null);
-  }, [live, finding?.id, finding?.elementId, finding?.elementIds, finding?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, variantImage, variantLive, generated?.status, inline, onInline, onFocus]);
+  }, [live, finding?.id, viewedVersion?.id, shown?.elementId, shown?.elementIds, shown?.componentSource, finding?.frameId, frame?.page, changes, preview, original, focusTurn, variantImage, variantLive, generated?.status, inline, onInline, onFocus]);
 
-  async function start() {
+  async function start(noteIds?: string[]) {
     setError("");
     setNotice("");
     setStarting(true);
     sequence.current++;
     try {
-      const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, picks, agent, brief: getIntent?.(), liveStates: getFrameStates?.() });
+      const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, agent, brief: getIntent?.(), liveStates: getFrameStates?.(),
+        ...(noteIds ? { intent: "notes", notes: noteIds } : { picks }) });
       openReview(next);
     } catch (e) { setError((e as Error).message); }
     finally { setStarting(false); }
@@ -439,6 +480,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   }
 
   function go(next: number) {
+    setViewed(null);
     setIndex(next);
     lsSet(storage + ":index", String(next));
     setConfirming(false);
@@ -450,8 +492,10 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setFocusTurn((n) => n + 1);
   }
 
+  const busyRef = useRef(false);
   async function update(action: string, body: unknown): Promise<ReviewSession | null> {
-    if (sending) return null;
+    if (busyRef.current) return null;
+    busyRef.current = true;
     setError("");
     setNotice("");
     setSending(true);
@@ -466,12 +510,34 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     } catch (e) {
       if (version === sequence.current) setError((e as Error).message);
       return null;
-    } finally { setSending(false); }
+    } finally { busyRef.current = false; setSending(false); }
   }
+
+  const selectVersion = async (versionId: string) => {
+    if (!finding) return null;
+    const next = await update("select", { findingId: finding.id, revision: finding.revision, versionId });
+    if (next) setViewed(null);
+    return next;
+  };
+
+  const skip = () => {
+    const all = session?.findings ?? [];
+    for (let step = 1; step < all.length; step++) {
+      const i = (index + step) % all.length;
+      if (!all[i].refining && !all[i].decision) return go(i);
+    }
+  };
 
   const decide = async (decision: "accepted" | "dismissed" | "pending") => {
     if (!finding || finding.refining || finding.decision === "applied") return;
-    const next = await update("decide", { findingId: finding.id, revision: finding.revision, decision });
+    let revision = finding.revision;
+    // Accepting while looking at another version accepts that one.
+    if (decision === "accepted" && viewedVersion) {
+      const chosen = (await selectVersion(viewedVersion.id))?.findings.find((f) => f.id === finding.id);
+      if (!chosen) return;
+      revision = chosen.revision;
+    }
+    const next = await update("decide", { findingId: finding.id, revision, decision });
     if (!next || decision === "pending") return;
     const isPending = (f: ReviewSession["findings"][number]) => !f.refining && !f.decision;
     const after = next.findings.findIndex((f, i) => i > index && isPending(f));
@@ -488,8 +554,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const held = useRef<boolean | null>(null);
   const originalRef = useRef(original);
   originalRef.current = original;
-  const keyRef = useRef({ canPreview: false, decide: (_d: "accepted" | "dismissed") => {}, exitStepping: () => {}, go: (_i: number) => {}, safeIndex: 0, total: 0 });
-  keyRef.current = { canPreview, decide, exitStepping, go, safeIndex, total: session?.findings.length ?? 0 };
+  const keyRef = useRef({ canPreview: false, skip: () => {}, decide: (_d: "accepted" | "dismissed") => {}, exitStepping: () => {}, go: (_i: number) => {}, safeIndex: 0, total: 0 });
+  keyRef.current = { canPreview, skip, decide, exitStepping, go, safeIndex, total: session?.findings.length ?? 0 };
   useEffect(() => {
     if (!live) return;
     const down = (e: KeyboardEvent) => {
@@ -503,7 +569,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       }
       else if (key === "escape" && !e.repeat) cur.exitStepping();
       else if (key === "enter" && !(target instanceof Element && target.closest("button,a,[role=button]")) && !e.repeat) cur.decide("accepted");
-      else if (key === "d" && !e.repeat) cur.decide("dismissed");
+      else if ((key === "r" || key === "d") && !e.repeat) cur.decide("dismissed");
+      else if (key === "s" && !e.repeat) cur.skip();
       else if (e.key === "ArrowLeft" && cur.safeIndex > 0 && !e.repeat) cur.go(cur.safeIndex - 1);
       else if (e.key === "ArrowRight" && cur.safeIndex + 1 < cur.total && !e.repeat) cur.go(cur.safeIndex + 1);
       else return;
@@ -528,6 +595,20 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     addEventListener("blur", release);
     return () => { removeEventListener("message", relayed); removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", release); };
   }, [live]);
+
+  // Which notes this scope could review. Sampled, because frames load after the comments do.
+  const notesIdle = visible && !session && !match;
+  useEffect(() => {
+    if (!notesIdle || !getNoteFrames) { setNotes({ ids: [], frames: 0 }); return; }
+    const sync = () => {
+      const next = scopeNotes(comments, getNoteFrames(), flowId ?? page ?? "");
+      setNotes((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+    };
+    sync();
+    if (!comments.some((c) => c.status === "draft")) return;
+    const timer = setInterval(sync, 1000);
+    return () => clearInterval(timer);
+  }, [notesIdle, comments, getNoteFrames, flowId, page]);
 
   // Frames under review are outlined on the board.
   const reviewingKey = session?.progress?.frameIds.join(" ") ?? "";
@@ -572,9 +653,11 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setError("");
     setSending(true);
     try {
-      const { text } = await reviewAPI(`/${id}/handoff`);
+      const { text, notes: handed } = await reviewAPI(`/${id}/handoff`);
       if (typeof text === "string" && text.trim()) {
-        dispatchEvent(new CustomEvent("cd-send-prompt", { detail: { text } }));
+        // Closed first, so the chat can take over the notes this review held.
+        await reviewAPI(`/${id}/close`, {});
+        dispatchEvent(new CustomEvent("cd-send-prompt", { detail: { text, comments: handed } }));
         dismissReview();
       }
     } catch (e) { setError((e as Error).message); }
@@ -596,7 +679,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
               <div className="review-ready-copy">
                 <strong>Review complete</strong>
                 <span className="review-ready-sub">
-                  {accepted.length} accepted · {dismissed.length} dismissed ·{" "}
+                  {accepted.length} accepted · {dismissed.length} rejected ·{" "}
                   <button type="button" className="review-link" onClick={() => { go(0); startStepping(); }}>Reopen</button>
                 </span>
               </div>
@@ -694,9 +777,22 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       </>, suggestSlot);
     }
     const canReview = flowId ? frameCount > 0 : !!page;
+    const signature = [...notes.ids].sort().join(" ");
+    const noteWord = notes.ids.length === 1 ? "note" : "notes";
     return createPortal(<>
+      {canReview && notes.ids.length > 0 && signature !== dismissedNotes && <div className="review-ready review-notes" role="region" aria-label="Review your notes">
+        <div className="review-ready-copy">
+          <strong>Turn your {notes.ids.length === 1 ? "note" : `${notes.ids.length} notes`} into a review?</strong>
+          <span className="review-ready-sub">We'll propose changes based on your {noteWord}. Accept or reject each one to resolve it.</span>
+          <div className="review-ready-acts">
+            <button type="button" className="review-ready-start" disabled={starting} onClick={() => void start(notes.ids)}>{starting ? "Starting review…" : "Start a review"}</button>
+            <button type="button" className="review-ready-dismiss" onClick={() => { setDismissedNotes(signature); lsSet(dismissKey, signature); }}>Not now</button>
+          </div>
+          {notes.frames > 0 && <small>On {notes.frames} {notes.frames === 1 ? "frame" : "frames"}</small>}
+        </div>
+      </div>}
       {canReview ? <div role="list" aria-label="Suggestions" className="review-actions">
-        <button type="button" role="listitem" disabled={starting} onClick={start}>
+        <button type="button" role="listitem" disabled={starting} onClick={() => void start()}>
           {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
         </button>
         {ranked.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
@@ -722,6 +818,28 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     </>, suggestSlot);
   }
 
+  const exploring = !!finding?.exploring;
+  const generate = async () => {
+    if (!finding || sending || exploring) return;
+    const next = await update("alternatives", { findingId: finding.id, revision: finding.revision, count: versionCount, direction: feedbackText });
+    if (next) setFeedbackText("");
+  };
+  const setCount = (n: number) => { setVersionCount(n); lsSet("cd-review-versions", String(n)); };
+  const versions = finding?.decision === "applied" ? undefined : finding?.versions;
+  const viewing = viewedVersion?.id ?? finding?.activeVersion;
+  const versionName = (v: ReviewVersion) => v.id === "original" ? "Original proposal" : `Version ${versions!.indexOf(v) + (versions![0]?.id === "original" ? 0 : 1)}`;
+  const versionKeys = (e: React.KeyboardEvent<HTMLElement>) => {
+    const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!step || !versions) return;
+    e.preventDefault();
+    const at = versions.findIndex((v) => v.id === viewing);
+    const next = versions[(at + step + versions.length) % versions.length];
+    if (next.status === "ready") setViewed(next.id);
+    e.currentTarget.querySelector<HTMLElement>(`[data-version="${next.id}"]`)?.focus();
+  };
+  const noteText = finding?.noteIds?.flatMap((n) => session?.notes?.find((x) => x.id === n)?.text ?? []) ?? [];
+  const shownFrames = finding ? new Set([finding.frameId, ...finding.relatedFrameIds]).size : 0;
+
   const submitFeedback = () => {
     const text = feedbackText.trim();
     if (!finding || !text || sending || finding.refining || finding.decision === "applied") return;
@@ -733,14 +851,15 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
       <div className="review-card review-detail">
         <div className="review-head">
           <div className="review-head-left">
-            <span className="review-kicker">{match ? "Compatible call sites" : "Suggested changes"}</span>
+            <span className="review-kicker">{match ? "Compatible call sites" : session?.notes ? "From your notes" : "Suggested changes"}</span>
             {finding && frame && (
               <button type="button" className="review-reference" onClick={() => setFocusTurn((n) => n + 1)} title="Jump to element in preview">
-                {titleOf(frame)}
+                {titleOf(frame)}{shownFrames > 1 && ` · ${shownFrames} frames`}
               </button>
             )}
           </div>
           <div className="review-head-right">
+            {session && !match && <button type="button" className="review-end" onClick={dismissReview}>End review</button>}
             {finding && frame && session && <>
               <span className="review-count" aria-live="polite">{index + 1} of {session.findings.length}</span>
               <button type="button" className="review-ic" disabled={index === 0} aria-label="Previous" title="Previous (←)" onClick={() => go(index - 1)}>
@@ -779,20 +898,42 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
           </div>}
           {session.status === "failed" && <p role="alert" className="review-error">{session.error}</p>}
           {session.status === "complete" && !finding && <p role="status" className="review-desc">No actionable findings in the captured screens.</p>}
+          {finding && session.findings.length > 1 && <div className="review-dots" aria-hidden="true">
+            {session.findings.map((f, i) => <i key={f.id} className={`${i === safeIndex ? "is-current" : ""} ${f.decision ?? ""}`} />)}
+          </div>}
 
           {finding && frame && <>
             {finding.kind && <small className="review-kind">{finding.kind === "experience" ? "Task flow" : finding.kind === "structural" ? "Structure" : "Visual detail"}</small>}
-            <h2>{finding.correction}</h2>
-            <p className="review-desc">{finding.evidence}</p>
-            {finding.limitation && <small className="review-limit">{finding.limitation}</small>}
+            <h2>{shown!.correction}</h2>
+            <p className="review-desc">{shown!.evidence}</p>
+            {noteText.map((text, i) => <p className="review-note-quote" key={i}>From your note: “{text}”</p>)}
+            {shown!.limitation && <small className="review-limit">{shown!.limitation}</small>}
             <details className="review-more-info">
               <summary>Details</summary>
-              <p className="review-impact">{finding.impact}</p>
-              <p>{finding.verification}</p>
+              <p className="review-impact">{shown!.impact}</p>
+              <p>{shown!.verification}</p>
               {!!finding.relatedFrameIds.length && <p>Related frames: {session.frames.filter((f) => finding.relatedFrameIds.includes(f.id)).map(titleOf).join(", ")}</p>}
               {finding.sharedFrames && <p>This change can affect other occurrences of the shared source.</p>}
               {frame.image && <a href={`/__cd/chat/image/${frame.image}`} target="_blank" rel="noreferrer">Captured frame</a>}
             </details>
+
+            {versions && <div className="review-versions">
+              <div role="radiogroup" aria-label="Versions" onKeyDown={versionKeys}>
+                {versions.map((v) => <button type="button" role="radio" key={v.id} data-version={v.id} data-status={v.status}
+                  aria-checked={v.id === viewing} aria-disabled={v.status !== "ready"} tabIndex={v.id === viewing ? 0 : -1}
+                  title={v.status === "failed" ? v.error : v.direction ?? undefined}
+                  onClick={() => { if (v.status === "ready") setViewed(v.id); }}>
+                  {v.id === "original" ? "Original" : versionName(v).replace("Version ", "")}
+                  {v.status === "proposing" ? "…" : v.status === "failed" ? " !" : ""}
+                </button>)}
+              </div>
+              {viewedVersion && <button type="button" className="review-ghost" disabled={sending || finding.refining} onClick={() => void selectVersion(viewedVersion.id)}>Use this version</button>}
+              {exploring && <span className="review-gen" role="status"><i className="review-dot" aria-hidden="true" />Writing versions…</span>}
+              {versions.filter((v) => v.status === "failed").map((v) => <div className="review-gen-error" role="alert" key={v.id}>
+                <span>{versionName(v)} failed: {v.error}</span>
+                <button type="button" className="review-primary" disabled={sending || exploring || finding.refining} onClick={() => void update("alternatives", { findingId: finding.id, revision: finding.revision, retry: v.id })}>Retry</button>
+              </div>)}
+            </div>}
 
             <div className="review-foot">
               <div className="review-foot-left">
@@ -813,11 +954,15 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
               <div className="review-decisions">
                 {finding.decision === "applied" ? <span className="review-applied">Applied to prototype</span> : <>
                   <button type="button" className="review-ghost" aria-pressed={finding.decision === "dismissed"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "dismissed" ? "pending" : "dismissed")}>
-                    <span>{finding.decision === "dismissed" ? "Dismissed" : "Dismiss"}</span>
-                    <kbd>D</kbd>
+                    <span>{finding.decision === "dismissed" ? "Rejected" : "Reject"}</span>
+                    <kbd>R</kbd>
                   </button>
-                  <button type="button" className="review-primary" aria-pressed={finding.decision === "accepted"} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "accepted" ? "pending" : "accepted")}>
-                    <span>{finding.decision === "accepted" ? "Accepted" : "Accept"}</span>
+                  <button type="button" className="review-ghost" disabled={sending || pendingCount - (finding.decision || finding.refining ? 0 : 1) < 1} onClick={skip}>
+                    <span>Skip</span>
+                    <kbd>S</kbd>
+                  </button>
+                  <button type="button" className="review-primary" aria-pressed={finding.decision === "accepted" && !viewedVersion} disabled={sending || finding.refining} onClick={() => decide(finding.decision === "accepted" && !viewedVersion ? "pending" : "accepted")}>
+                    <span>{finding.decision === "accepted" && !viewedVersion ? "Accepted" : "Accept"}</span>
                     <kbd>↵</kbd>
                   </button>
                 </>}
@@ -836,7 +981,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
             <span>{generated.retryable === false ? "No preview" : "Preview failed"}: {generated.error || "no details"}</span>
             {/* A page beyond the preview prompt budget fails the same way every time, so Retry is not offered. */}
             {generated.retryable !== false && <span className="review-handoff-acts">
-              <button type="button" className="review-primary" disabled={sending || finding.refining} onClick={() => void update("preview", { findingId: finding.id, revision: finding.revision, reason: "retry" })}>Retry preview</button>
+              <button type="button" className="review-primary" disabled={sending || finding.refining} onClick={() => void (viewedVersion ? update("alternatives", { findingId: finding.id, revision: finding.revision, retry: viewedVersion.id })
+                : update("preview", { findingId: finding.id, revision: finding.revision, reason: "retry" }))}>Retry preview</button>
             </span>}
           </div>}
 
@@ -882,7 +1028,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
             name="feedback"
             rows={1}
             aria-label="Feedback for this finding"
-            placeholder={finding.refining ? "Revision queued…" : "Ask a question or request a change..."}
+            placeholder={finding.refining ? "Revision queued…" : "Request a change, or a direction for versions..."}
             maxLength={2000}
             value={feedbackText}
             disabled={finding.refining}
@@ -894,6 +1040,12 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
               }
             }}
           />
+          <div className="review-count-control" role="group" aria-label="Number of versions">
+            <button type="button" aria-label="Fewer versions" disabled={versionCount <= 1} onClick={() => setCount(versionCount - 1)}>−</button>
+            <output aria-live="polite">{versionCount}</output>
+            <button type="button" aria-label="More versions" disabled={versionCount >= MAX_ALTERNATIVES} onClick={() => setCount(versionCount + 1)}>+</button>
+          </div>
+          <button type="button" className="review-ghost review-generate" disabled={sending || exploring || finding.refining || running} onClick={() => void generate()}>{exploring ? "Writing…" : "Versions"}</button>
           <button type="submit" className="review-ask-send" aria-label="Send feedback" title="Send" disabled={sending || finding.refining || !feedbackText.trim()}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />

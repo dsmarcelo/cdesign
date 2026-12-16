@@ -25,10 +25,11 @@ async function until<T>(fn: () => T | Promise<T>, message: string, timeout = 30_
 }
 
 test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occurrences and applies accepted decisions safely", () => runChecks("review"), 120_000);
+test.skipIf(!chrome)("Chromium turns notes into a review, compares and selects versions, and resolves only what was settled", () => runChecks("notes"), 120_000);
 test.skipIf(!chrome)("Chromium generates, cancels, retries, compares and combines staged takes", () => runChecks("takes"), 120_000);
 test.skipIf(!chrome)("Chromium previews every review suggestion automatically, compares it with the original and retries failures", () => runChecks("preview"), 300_000);
 
-async function runChecks(scenario: "review" | "takes" | "preview") {
+async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-guided-review-"));
   const root = join(dir, "project"), home = join(dir, "state"), bin = join(dir, "bin"), log = join(dir, "agent.log");
   const put = (file: string, value: string | Buffer) => {
@@ -166,6 +167,133 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
     const readFrames = () => JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames;
     const snapshot = async (cid: string) => (await fetch(base + "/__cd/chat?c=" + cid)).json();
     const stagedFolders = (run: { takes: { deck: { stack: { page: string }[] } } }) => run.takes.deck.stack.map((s: { page: string }) => s.page.split("/").slice(0, 4).join("/")) as string[];
+
+    if (scenario === "notes") {
+      const note = async (frameId: string, text: string, label: string, extra: object = {}) => {
+        const iframe = frameId ? `document.querySelector('[data-frame="${frameId}"] iframe')` : `document.querySelector("#fr")`;
+        const target = await until(() => ev(`(() => {
+          const el = [...(${iframe}?.contentDocument?.querySelectorAll("button") ?? [])].find(x => x.textContent === ${JSON.stringify(label)});
+          if (!el?.dataset.cdId) return null;
+          const uses = JSON.parse(el.dataset.cdUses ?? "[]");
+          for (let p = el; p && !uses.length; p = p.parentElement) if (p.dataset.cdUse) uses.push(p.dataset.cdUse);
+          return { file: el.dataset.cdFile, cdId: el.dataset.cdId, uses };
+        })()`), "Note target did not load: " + label);
+        const r = await fetch(base + "/__cd/comments", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ file: target.file, cdId: target.cdId, uses: target.uses, selector: "button", text, ...extra }) });
+        return (await r.json()).id as string;
+      };
+      const comments = async () => await (await fetch(base + "/__cd/comments")).json() as { id: string; status: string; resolution?: string; claim?: string }[];
+      const stored = async (id: string) => (await comments()).find((c) => c.id === id)!;
+      const card = `document.querySelector(".review-notes")`;
+      const h2 = () => ev(`document.querySelector(".review-card h2")?.textContent`) as Promise<string>;
+      const key = async (code: string, keyName: string, extra: object = {}) => {
+        await cmd("Input.dispatchKeyEvent", { type: "keyDown", code, key: keyName, ...extra });
+        await cmd("Input.dispatchKeyEvent", { type: "keyUp", code, key: keyName });
+      };
+      const shoot = async (name: string) => {
+        if (!process.env.CDESIGN_REVIEW_PROOF) return;
+        const shot = await cmd("Page.captureScreenshot", { format: "png" });
+        writeFileSync(`${process.env.CDESIGN_REVIEW_PROOF}-${name}.png`, Buffer.from(shot.data, "base64"));
+      };
+      await ev(`sessionStorage.setItem("cd-flow-chat", "1")`);
+      await cmd("Page.reload");
+      const first_ = await note("html", "Make First stronger", "First", { page: first });
+      const same = await note("compatible", "Tone down Same pattern", "Same pattern");
+      await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 2 notes into a review?"`), "Notes card missing");
+      expect(await ev(`${card}.querySelector("small").textContent`)).toBe("On 2 frames");
+      await shoot("card");
+      await click("Not now");
+      await until(() => ev(`!${card}`), "Not now did not hide the card");
+      const third = await note("html", "Second needs work", "Second");
+      await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 3 notes into a review?"`), "A new note did not offer the review again");
+      await click("Start a review");
+      await ready("Start review");
+      expect((await comments()).map((c) => c.claim)).toEqual(["main", "main", "main"]);
+      const chatSend = await fetch(base + "/__cd/chat/send", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "Apply", provider: "codex", context: { comments: [first_] } }) });
+      expect(chatSend.status).toBe(409);
+      expect((await chatSend.json()).error).toContain("open review");
+      expect(await ev(`document.querySelector("#chat").textContent.includes("3 comments")`)).toBe(false);
+      expect((await (await fetch(base + "/__cd/send", { method: "POST" })).json()).count ?? 0).toBe(0);
+      await click("Start review");
+      await until(() => ev(`!!document.querySelector(".review-note-quote")`), "The note was not quoted");
+      const id = await reviewId();
+      expect((await api("/" + id)).findings).toHaveLength(3);
+      expect(await h2()).toBe("Address: Make First stronger");
+      await until(async () => (await pageColor())[0] === "rgb(185, 28, 28)", "Proposal was not previewed");
+
+      // Versions: the count stays inside 1..10 and nothing changes until one is chosen.
+      const count = `document.querySelector(".review-count-control output").textContent`;
+      const less = `document.querySelector('button[aria-label="Fewer versions"]')`, more = `document.querySelector('button[aria-label="More versions"]')`;
+      expect(await ev(count)).toBe("3");
+      await ev(`for (let i = 0; i < 12; i++) ${more}.click()`);
+      for (let i = 0; i < 12; i++) await ev(`${more}.click()`);
+      await until(() => ev(`${count} === "10" && ${more}.disabled`), "Count passed ten");
+      for (let i = 0; i < 12; i++) await ev(`${less}.click()`);
+      await until(() => ev(`${count} === "1" && ${less}.disabled`), "Count passed one");
+      for (let i = 0; i < 2; i++) await ev(`${more}.click()`);
+      await until(() => ev(`${count} === "3"`), "Count did not return to three");
+      await ev(`{const t=document.querySelector(".review-ask textarea");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(t,"warmer, one bad"); t.dispatchEvent(new Event("input",{bubbles:true}));}`);
+      await click("Versions");
+      const radios = () => ev(`[...document.querySelectorAll('.review-versions [role=radio]')].map(x => x.dataset.status)`) as Promise<string[]>;
+      await until(async () => (await radios()).join() === "ready,ready,ready,failed", "Versions did not arrive");
+      expect(await h2()).toBe("Address: Make First stronger");
+      await ev(`document.querySelector('.review-versions [aria-checked=true]').focus()`);
+      await key("ArrowRight", "ArrowRight", { windowsVirtualKeyCode: 39 });
+      await until(async () => (await h2()) === "Alternative 1 of 3", "Arrow keys did not preview a version");
+      expect(await ev(`document.querySelector(".review-count").textContent`)).toBe("1 of 3");
+      await until(async () => (await pageColor())[0] === "rgb(22, 101, 52)", "The version was not previewed on the board");
+      await ev(`document.activeElement.blur()`);
+      await cmd("Input.dispatchKeyEvent", { type: "keyDown", code: "KeyO", key: "o" });
+      await until(async () => (await pageColor())[0] === "rgb(119, 119, 119)", "Hold O did not show the original");
+      await cmd("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyO", key: "o" });
+      await shoot("versions");
+      await click("Retry");
+      await until(async () => (await radios()).every((s) => s === "ready"), "Retry did not fill the failed version");
+      expect((await api("/" + id)).findings[0]).toMatchObject({ correction: "Address: Make First stronger", revision: 1, activeVersion: "original" });
+      expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+      await click("Use this version");
+      await until(async () => (await api("/" + id)).findings[0].correction === "Alternative 1 of 3", "Selection was not saved");
+
+      // Accept the chosen version, reject the second, skip the third.
+      await until(() => ev(`!(${button("Use this version")}) && !document.querySelector(".review-decisions .review-primary").disabled`), "Selection did not reach the viewer");
+      await ev(`document.querySelector(".review-decisions .review-primary").click()`);
+      await until(async () => (await h2()) !== "Alternative 1 of 3", "Accept did not advance");
+      const rejected = (await h2()).includes("Same pattern") ? same : third;
+      await key("KeyR", "r");
+      await until(async () => (await api("/" + id)).findings.some((f: any) => f.decision === "dismissed"), "R did not reject");
+      await key("KeyS", "s");
+      expect((await stored(first_)).status).toBe("draft");
+      await until(() => ev(`!!(${button("Apply to prototype")}) && !(${button("Apply to prototype")}).disabled`), "Apply stayed disabled");
+      await click("Apply to prototype");
+      await until(async () => (await ev(`!!(${button("Confirm shared edits")})`)) || (await stored(first_)).status === "done", "Apply did not run");
+      if ((await stored(first_)).status !== "done") await click("Confirm shared edits");
+      await until(async () => (await stored(first_)).status === "done", "The applied note stayed open");
+      expect((await stored(first_)).resolution).toBe("implemented");
+      expect(readFileSync(join(root, first), "utf8")).toContain("#166534");
+      expect((await stored(rejected)).status).toBe("draft");
+      await click("End review");
+      await until(async () => (await stored(rejected)).status === "done", "End review did not resolve the rejected note");
+      expect((await stored(rejected)).resolution).toBe("rejected");
+      const skipped = [same, third].find((x) => x !== rejected)!;
+      expect((await stored(skipped)).status).toBe("draft");
+      await until(async () => !(await stored(skipped)).claim, "The skipped note stayed claimed");
+
+      // A standalone page offers the notes saved on it.
+      await ev(`location.hash = ${JSON.stringify(first)}`);
+      try {
+        await until(() => ev(`document.querySelector("#map")?.hidden === true && decodeURIComponent(document.getElementById("fr")?.contentWindow?.location.pathname ?? "") === "/p/" + ${JSON.stringify(first)}`), "");
+      } catch {
+        throw new Error("Page view did not open on the page: " + JSON.stringify(await ev(`({hash: location.hash, map: document.querySelector("#map")?.hidden, fr: document.getElementById("fr")?.contentWindow?.location.href, src: document.getElementById("fr")?.getAttribute("src")})`)));
+      }
+      const onPage = await note("", "Page note", "Second", { page: first });
+      await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 2 notes into a review?"`), "Notes card missing on the page view");
+      await shoot("page");
+      await click("Start a review");
+      await ready("Start review");
+      expect((await stored(onPage)).claim).toBe(first);
+      return;
+    }
 
     if (scenario === "preview") {
       const before = readFileSync(join(root, first), "utf8");
@@ -340,6 +468,21 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       expect(retried.generated.attempts).toBe(2);
       await until(async () => !(await ev(`!!document.querySelector('.review-gen-error')`)) && await ev(shows(variant, retried.generated.live)), "Retried preview was not shown");
       expect(await ev(generatedFrames)).toBe(0);
+
+      // Alternatives of a structural suggestion get their own generated copies, shown live when looked at.
+      await click("Versions");
+      const versions = await until(async () => {
+        const list = (await api("/" + pair.id)).findings[1].versions;
+        return list?.length === 4 && list.slice(1).every((v: any) => ["ready", "failed"].includes(v.generated?.status)) && list;
+      }, "Version previews did not settle", 60_000);
+      expect(versions.slice(1).map((v: any) => v.generated.status)).toEqual(["ready", "ready", "ready"]);
+      await until(() => ev(`document.querySelector('.review-versions [role=radio]:nth-child(2)')?.dataset.status === "ready"`), "Versions did not reach the viewer");
+      await ev(`document.querySelector('.review-versions [role=radio]:nth-child(2)').click()`);
+      await until(() => ev(shows(variant, versions[1].generated.live)), "The version's own live copy was not shown");
+      expect((await api("/" + pair.id)).findings[1].activeVersion).toBe("original");
+      await ev(`document.querySelector('.review-versions [role=radio]:nth-child(1)').click()`);
+      await until(() => ev(shows(variant, retried.generated.live)), "The original proposal's copy did not come back");
+      expect(variantFolders()).toEqual([]);
       await key("Escape", "Escape");
       expect(readFrames()).toEqual(framesBefore);
       expect(readFileSync(join(root, first), "utf8")).toBe(before);

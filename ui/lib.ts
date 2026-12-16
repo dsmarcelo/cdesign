@@ -58,6 +58,11 @@ export type CommentItem = {
   text: string;
   status: string;
   createdAt?: string;
+  uses?: string[];
+  /** Page (and URL state) the comment was left on. */
+  page?: string;
+  /** Scope of the open review that holds this comment. */
+  claim?: string;
 };
 
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
