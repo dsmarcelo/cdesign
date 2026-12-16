@@ -484,7 +484,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const [, id, action] = route;
       try {
         if (req.method === "GET" && !id) return json({ change: review.changeVersion });
-        if (req.method === "GET" && id && !action) return json(review.read(id));
+        if (req.method === "GET" && id && !action) return json(review.read(id, `http://${project.id}.localhost:${server.port}`));
         if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id) });
         if (req.method === "POST") {
           if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");

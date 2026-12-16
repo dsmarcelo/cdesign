@@ -155,7 +155,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
     const button = (label: string) => `[...document.querySelectorAll("button")].find(x=>x.textContent.trim()===${JSON.stringify(label)} && x.getClientRects().length)`;
     const click = (label: string) => ev(`${button(label)}.click()`);
     const ready = (label: string) => until(() => ev(`!!(${button(label)})`), `Missing button: ${label}`);
-    const reviewId = () => ev(`sessionStorage.getItem("cd-review:flow:main")`) as Promise<string>;
+    const reviewId = () => ev(`localStorage.getItem("cd-review:flow:main")`) as Promise<string>;
     const pageColor = () => ev(`(() => { const f=document.querySelector('[data-frame="html"] iframe'); return [...f.contentDocument.querySelectorAll('button')].map(x=>f.contentWindow.getComputedStyle(x).color); })()`);
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: base + "/" });
@@ -176,9 +176,9 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
       const settled = (f: any) => f?.generated && ["ready", "failed"].includes(f.generated.status);
       /** Open the stepper on a review the API started, as the viewer restores one after a reload. */
       const openStepper = async (scope: string, id: string, index: number) => {
-        await ev(`sessionStorage.setItem("cd-flow-chat", "1"); sessionStorage.setItem(${JSON.stringify("cd-review:" + scope)}, ${JSON.stringify(id)});
-          sessionStorage.setItem(${JSON.stringify("cd-review:" + scope + ":started")}, "1");
-          sessionStorage.setItem(${JSON.stringify("cd-review:" + scope + ":index")}, ${JSON.stringify(String(index))})`);
+        await ev(`sessionStorage.setItem("cd-flow-chat", "1"); localStorage.setItem(${JSON.stringify("cd-review:" + scope)}, ${JSON.stringify(id)});
+          localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":started")}, "1");
+          localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":index")}, ${JSON.stringify(String(index))})`);
         await cmd("Page.reload");
         try { await until(() => ev(`!!document.querySelector('.review-card')`), "Review stepper did not reopen"); }
         catch { throw new Error("Review stepper did not reopen for " + scope + ": " + JSON.stringify(await ev(`({ss:{...sessionStorage}, hash:location.hash, map:document.querySelector("#map")?.hidden, lside:document.querySelector("#lside")?.className, tab:document.querySelector("#lside")?.dataset.tab, shell:document.querySelector(".review-shell")?.outerHTML.slice(0,600), chat:document.querySelector("#chat")?.innerText.slice(0,400)})`))); }
@@ -261,7 +261,7 @@ async function runChecks(scenario: "review" | "takes" | "preview") {
           ? (window.__cdPollFailures++, Promise.reject(new TypeError("Failed to fetch"))) : window.__cdFetch(input, init)`);
       await until(() => ev(`window.__cdPollFailures >= 1`), "The review was not polled");
       await Bun.sleep(1_600);
-      expect(await ev(`sessionStorage.getItem("cd-review:flow:main")`)).toBe(report.id);
+      expect(await ev(`localStorage.getItem("cd-review:flow:main")`)).toBe(report.id);
       expect(await ev(`!!document.querySelector('.review-card')`)).toBe(true);
       expect(await ev(`window.__cdPollFailures`)).toBeGreaterThanOrEqual(2);
       await ev(`window.fetch = window.__cdFetch`);

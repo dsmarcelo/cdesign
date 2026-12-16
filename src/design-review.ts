@@ -16,6 +16,7 @@ import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
+import { loadReviews, removeReview, saveReview } from "./review-store";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
 import { IMPLEMENT_PROMPT, previewPending, REFINE_PROMPT, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewPreview, type ReviewSession } from "./review-contract";
 
@@ -418,7 +419,30 @@ export class DesignReview {
 
   get changeVersion() { return this.lastChange?.id ?? ""; }
 
-  constructor(private root: string, private chat: ProjectChat) {}
+  constructor(private root: string, private chat: ProjectChat) {
+    this.restore();
+  }
+
+  private save(s: Session) {
+    if (this.sessions.get(s.id) === s) saveReview(this.root, s.id, { session: s, owned: [...this.owned] });
+  }
+
+  /** Work that was running when the daemon stopped cannot resume: the review says so, and queued previews wait for a viewer. */
+  private restore() {
+    const saved = loadReviews<{ session: Session; owned: string[] }>(this.root)
+      .sort((a, b) => a.session.live.startedAt - b.session.live.startedAt);
+    for (const { session: s, owned } of saved) {
+      for (const folder of owned) this.owned.add(folder);
+      Object.assign(s, { applying: false, seen: 0 });
+      if (s.status === "capturing" || s.status === "reviewing")
+        Object.assign(s, { status: "failed", error: "The review was interrupted when cdesign closed. Run it again." });
+      for (const f of s.findings) {
+        f.refining = false;
+        if (f.generated?.status === "running") f.generated.status = "queued";
+      }
+      this.sessions.set(s.id, s);
+    }
+  }
 
   private get(id: string) {
     const s = this.sessions.get(id);
@@ -436,8 +460,10 @@ export class DesignReview {
   }
 
   /** A viewer read keeps the review active, so its queued previews continue. */
-  read(id: string) {
+  read(id: string, origin?: string) {
     const s = this.get(id);
+    // A restored review may be read through a daemon on another port.
+    if (origin) s.origin = origin;
     s.seen = Date.now();
     if (s.findings.some(previewQueued)) this.schedule();
     return this.view(id);
@@ -446,6 +472,7 @@ export class DesignReview {
   close(id: string) {
     const s = this.get(id);
     s.closed = true;
+    this.save(s);
     if (this.generating?.session === id) this.generating.abort.abort();
     return this.view(id);
   }
@@ -540,11 +567,12 @@ export class DesignReview {
       origin, seen: Date.now(), live: { startedAt: Date.now(), activityAt: Date.now(), batch: 0, batches: 0, frameIds: [], notes: [] } };
     for (const [key, previous] of this.sessions) {
       if (this.sessions.size < MAX_SESSIONS) break;
-      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.generated?.status === "running")) this.sessions.delete(key);
+      if (["complete", "failed"].includes(previous.status) && !previous.findings.some((f) => f.refining || f.generated?.status === "running")) { this.sessions.delete(key); removeReview(this.root, key); }
     }
     if (this.sessions.size >= MAX_SESSIONS) throw new ChatError(429, "Too many reviews are running.");
     this.sessions.set(id, s);
-    const fail = (e: unknown) => { s.status = "failed"; s.error = errorText(e); };
+    this.save(s);
+    const fail = (e: unknown) => { s.status = "failed"; s.error = errorText(e); this.save(s); };
     try { void this.chat.review(s.agent, (turn) => this.run(origin, s, turn, prepared?.evidence)).catch(fail); }
     catch (e) { fail(e); }
     return this.view(id);
@@ -666,6 +694,7 @@ export class DesignReview {
     s.findings = [...seen.values()].slice(0, MAX_FINDINGS);
     for (const f of s.findings) if (needsGenerated(f)) f.generated = { revision: f.revision, status: "queued", attempts: 0 };
     s.status = "complete";
+    this.save(s);
     this.schedule();
   }
 
@@ -679,6 +708,7 @@ export class DesignReview {
     f.decision = body.decision === "pending" ? undefined : body.decision;
     // A reset makes a dismissed finding's queued preview eligible again.
     if (previewQueued(f)) this.schedule();
+    this.save(s);
     return this.view(id);
   }
 
@@ -695,6 +725,7 @@ export class DesignReview {
     const finish = (e?: unknown) => {
       if (e) s.warnings.push(`Could not revise the finding: ${errorText(e)}`);
       f.refining = false;
+      this.save(s);
     };
     try {
       void this.chat.review(s.agent, async (turn) => {
@@ -798,7 +829,7 @@ export class DesignReview {
       };
       this.matches.clear();
       return this.view(id);
-    } finally { s.applying = false; }
+    } finally { s.applying = false; this.save(s); }
   }
 
   private rebase(session: Session, locations: Map<string, Record<string, string>>) {
@@ -906,6 +937,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (!this.current(s)) throw stale("The reviewed design changed. Start a fresh review.");
     s.closed = false;
     f.generated = { revision: f.revision, status: "queued", attempts: previous?.attempts ?? 0 };
+    this.save(s);
     return this.read(id);
   }
 
@@ -934,6 +966,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       batch.forEach((f, i) => { if (f.generated === attempts[i]) Object.assign(attempts[i], { status: "failed", error: `Preview generation failed: ${errorText(e)}` }); });
     } finally {
       this.generating = null;
+      this.save(s);
       this.schedule();
     }
   }
@@ -960,6 +993,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const variants = createReviewVariants(this.root, layout, frames.map((x) => x.source), ["Preview"], PREVIEW_OWNER + randomUUID());
     const folders = variants.added.map((f) => variantDir(baseFile(f.page))!);
     for (const folder of folders) this.owned.add(folder);
+    this.save(s);
     const results: Partial<ReviewGenerated>[] = batch.map(() => ({}));
     const issues = new Map<number, string>();
     const changed = new Set<number>();

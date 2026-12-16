@@ -5,7 +5,8 @@ import type { Compatible } from "../src/design-review";
 import type { LiveReviewState, ReviewAction, ReviewFrame, ReviewPreview, ReviewSession } from "../src/review-contract";
 import { previewPending } from "../src/review-contract";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
-import { ssGet, ssSet } from "./lib";
+/** localStorage, so reopening the app finds the review the daemon saved. */
+import { lsGet, lsSet } from "./lib";
 
 export type ReviewFocus = {
   frameId: string; page?: string; elementId?: string; elementIds?: string[]; componentSource?: { file: string; cdId: string };
@@ -165,9 +166,9 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
   const [exploration, setExploration] = useState("mixed");
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
-  const [id, setId] = useState(() => ssGet(storage) || "");
-  const [index, setIndex] = useState(() => Number(ssGet(storage + ":index")) || 0);
-  const [started, setStarted] = useState(() => ssGet(storage + ":started") === "1");
+  const [id, setId] = useState(() => lsGet(storage) || "");
+  const [index, setIndex] = useState(() => Number(lsGet(storage + ":index")) || 0);
+  const [started, setStarted] = useState(() => lsGet(storage + ":started") === "1");
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [offline, setOffline] = useState(false);
   const failedReads = useRef(0);
@@ -215,7 +216,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
         // A few misses in a row, so one aborted request does not raise the alarm.
         if (current && (e as { status?: number }).status !== 404 && ++failedReads.current >= 4) setOffline(true);
         // Only a review the server no longer has is forgotten. A failed or aborted request (a page reload) keeps the stored id.
-        if (current && version === sequence.current && (e as { status?: number }).status === 404) { setError((e as Error).message); setSession(null); setId(""); ssSet(storage, ""); }
+        if (current && version === sequence.current && (e as { status?: number }).status === 404) { setError((e as Error).message); setSession(null); setId(""); lsSet(storage, ""); }
       } finally { request = false; }
     };
     void read();
@@ -378,21 +379,21 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setSession(next);
     setId(next.id);
     setStarted(false);
-    ssSet(storage + ":started", "");
+    lsSet(storage + ":started", "");
     go(0);
-    ssSet(storage, next.id);
+    lsSet(storage, next.id);
   }
 
   function startStepping() {
     setStarted(true);
-    ssSet(storage + ":started", "1");
+    lsSet(storage + ":started", "1");
     setFocusTurn((n) => n + 1);
   }
 
   function exitStepping() {
     if (match) { setMatch(null); return; }
     setStarted(false);
-    ssSet(storage + ":started", "");
+    lsSet(storage + ":started", "");
   }
 
   function dismissReview() {
@@ -403,8 +404,8 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     setMatch(null);
     setId("");
     setStarted(false);
-    ssSet(storage, "");
-    ssSet(storage + ":started", "");
+    lsSet(storage, "");
+    lsSet(storage + ":started", "");
     setError("");
     setNotice("");
     setFeedbackText("");
@@ -412,7 +413,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
 
   function go(next: number) {
     setIndex(next);
-    ssSet(storage + ":index", String(next));
+    lsSet(storage + ":index", String(next));
     setConfirming(false);
     setClipboardFallback("");
     // Each finding opens on its preview. Original stays chosen until the user switches back or moves on.
@@ -452,7 +453,7 @@ export function Review({ visible, scopeKey, scopeTitle, flowId, page, frameCount
     if (target !== -1) go(target);
     else if (next.findings.every((f) => !isPending(f))) {
       setStarted(false);
-      ssSet(storage + ":started", "");
+      lsSet(storage + ":started", "");
     }
   };
 
