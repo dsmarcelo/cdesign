@@ -507,6 +507,19 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await ev("const w=document.querySelector('.__cd-insp .fw');w.value='700';w.dispatchEvent(new Event('change'))");
     await until(() => readFileSync(join(root, attrs.file), "utf8").includes("font-bold"));
     await until(() => ev("document.querySelector('.__cd-insp .status.ok')?.textContent.includes('saved to')"));
+    // An external change blocks undo without consuming the step; the inspector names the file and offers retry or discard
+    const edited = readFileSync(join(root, attrs.file), "utf8");
+    writeFileSync(join(root, attrs.file), edited + "\n// external\n");
+    await Bun.sleep(400);
+    await until(() => ev("!!document.querySelector('.__cd-insp .undo')"));
+    await until(() => ev("document.querySelector('.__cd-insp .undo').disabled===false"));
+    await ev("document.querySelector('.__cd-insp .undo').click()");
+    const blocked = await until(() => ev("document.querySelector('.__cd-insp .status.err')?.textContent"));
+    expect(blocked).toContain(attrs.file); expect(blocked).toContain("changed since that edit");
+    expect(await ev("!!document.querySelector('.__cd-insp .discard') && !document.querySelector('.__cd-insp .undo').disabled")).toBe(true);
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited + "\n// external\n");
+    writeFileSync(join(root, attrs.file), edited);
+    await Bun.sleep(400);
     for (let i = 0; i < 2 && readFileSync(join(root, attrs.file), "utf8") !== button; i++) expect((await (await fetch(`${base}/__cd/edit/undo`, {method: "POST"})).json() as any).ok).toBe(true);
     expect(readFileSync(join(root, attrs.file), "utf8")).toBe(button);
     await ev("document.querySelector('.__cd-insp .x').click()");

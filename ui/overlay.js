@@ -400,7 +400,7 @@
       <section><h4>Color${list.length ? " · design tokens" : ""}</h4><div class="seg">${Object.entries(COLORS).map(([p, l]) => `<button data-p="${p}" class="${p === s.prop ? "on" : ""}">${l}</button>`).join("")}</div>${picker}</section>
       <section><h4>Typography${sizes.length && opts.sizes.length ? " · type scale" : ""}</h4><div class="type"><label>Size ${sizeCtl}</label><label>Weight ${weightCtl}</label></div></section>
       ${st ? `<div class="status ${st.kind}"></div>` : ""}
-      <footer><button class="undo"${st?.undo ? "" : " disabled"} title="Undo the last saved edit">Undo</button><button class="go"${failed.length ? "" : " disabled"}>Add as comment${failed.length > 1 ? ` (${failed.length})` : ""}</button></footer>`;
+      <footer><button class="undo"${st?.undo ? "" : " disabled"} title="Undo the last saved edit">Undo</button>${st?.stale ? `<button class="discard" title="Forget this undo step without changing the file">Discard step</button>` : ""}<button class="go"${failed.length ? "" : " disabled"}>Add as comment${failed.length > 1 ? ` (${failed.length})` : ""}</button></footer>`;
     if (st) box.querySelector(".status").textContent = st.text;
     box.querySelector("header span").textContent = `${fileOf(el)}:${el.getAttribute("data-cd-id")}`;
     box.querySelector("header span").title = selectorOf(el);
@@ -426,11 +426,28 @@
     };
     const fw = box.querySelector(".fw");
     fw.onchange = () => commit({ prop: "font-weight", value: fw.value }, fw.value, fw.selectedOptions[0].textContent);
+    const undoCall = async (path) => {
+      const r = await fetch(path, { method: "POST" }).then((r) => r.json()).catch((e) => ({ ok: false, code: "network", reason: String(e) }));
+      if (insp !== s) return null;
+      return r;
+    };
     box.querySelector(".undo").onclick = async () => {
-      const r = await fetch("/__cd/edit/undo", { method: "POST" }).then((r) => r.json()).catch((e) => ({ ok: false, reason: String(e) }));
-      if (insp !== s) return;
-      s.status = r.ok ? { kind: "ok", text: `Undone in ${r.file}`, undo: r.undo > 0 } : { kind: "err", text: `Undo failed: ${r.reason}` };
+      const r = await undoCall("/__cd/edit/undo");
+      if (!r) return;
+      if (r.ok) s.status = { kind: "ok", text: r.undo > 0 ? `Undone in ${r.file}` : `Undone in ${r.file} · nothing left to undo`, undo: r.undo > 0 };
+      else if (r.code === "empty") s.status = { kind: "err", text: "Nothing to undo", undo: false };
+      // the step stays in history: retry after restoring the file, or discard it
+      else if (r.code === "conflict") s.status = { kind: "err", text: `Undo blocked: ${r.file} changed since that edit. Restore it and retry, or discard this step.`, undo: true, stale: true };
+      else if (r.code === "missing") s.status = { kind: "err", text: `Undo blocked: ${r.file} is missing. Restore it and retry, or discard this step.`, undo: true, stale: true };
+      else s.status = { kind: "err", text: `Undo failed${r.file ? ` in ${r.file}` : ""}: ${r.reason}. Retry, or discard this step.`, undo: true, stale: !!r.file };
       if (r.ok) { for (const p of Object.keys(s.orig)) s.saved.delete(p); remember(s); }
+      render();
+    };
+    const dis = box.querySelector(".discard");
+    if (dis) dis.onclick = async () => {
+      const r = await undoCall("/__cd/edit/undo/discard");
+      if (!r) return;
+      s.status = r.ok ? { kind: "ok", text: `Discarded the undo step for ${r.file}${r.undo ? "" : " · nothing left to undo"}`, undo: r.undo > 0 } : { kind: "err", text: "Nothing to undo", undo: false };
       render();
     };
     box.querySelector(".go").onclick = async () => {

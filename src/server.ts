@@ -46,6 +46,7 @@ type Project = {
   tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[] }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
   undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
+  editLock: Promise<unknown>; // serializes edits and undos so an undo only consumes the entry it verified
   watchers: FSWatcher[];
 };
 
@@ -55,6 +56,13 @@ const enc = new TextEncoder();
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 const alivePid = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const tunnelConfigHash = (cfg: ReturnType<typeof readTunnelConfig>) => createHash("sha1").update(JSON.stringify(cfg ?? null)).digest("hex");
+
+/** Runs `fn` after every earlier edit/undo of the same project has finished. */
+function serialEdit(project: Project, fn: () => Response): Promise<Response> {
+  const run = project.editLock.then(fn, fn);
+  project.editLock = run.catch(() => {});
+  return run;
+}
 
 /** One process serves every registered project. A request's project comes from its Host (`<id>.localhost`), or `?project=<id>` on the bare host (used by the CLI). */
 export async function serveDaemon(preferred = DEFAULT_PORT) {
@@ -102,7 +110,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), tabs: new Map(), on: false, watchers: [], undo: [] };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), tabs: new Map(), on: false, watchers: [], undo: [], editLock: Promise.resolve() };
     ensureDataDir(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
     const quiet = (w: FSWatcher) => (w.on("error", () => {}), w);
@@ -693,20 +701,39 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try { return json(editInfo(root, b.file, b.cdId, b.uses)); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
     }
     if (p === "/__cd/edit" && req.method === "POST") {
-      let r;
-      try { r = applyEdit(root, await req.json()); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
-      if (!r.ok) return json(r, 422);
-      if (r.before !== r.after) { project.undo.push({ file: r.file, before: r.before, after: r.after }); if (project.undo.length > 50) project.undo.shift(); }
-      return json({ ok: true, file: r.file, undo: project.undo.length });
+      const body = await req.json().catch(() => null);
+      return serialEdit(project, () => {
+        let r;
+        try { r = applyEdit(root, body); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
+        if (!r.ok) return json(r, 422);
+        if (r.before !== r.after) { project.undo.push({ file: r.file, before: r.before, after: r.after }); if (project.undo.length > 50) project.undo.shift(); }
+        return json({ ok: true, file: r.file, undo: project.undo.length });
+      });
     }
+    /** Undo checks the top entry without removing it; the entry is consumed only after its write succeeds, so a conflict can be retried. */
     if (p === "/__cd/edit/undo" && req.method === "POST") {
-      const last = project.undo.pop();
-      if (!last) return json({ ok: false, reason: "nothing to undo" }, 422);
-      const path = resolve(root, last.file);
-      if (!insideProject(root, last.file)) return json({ ok: false, reason: "outside the project" }, 422);
-      if (await Bun.file(path).text() !== last.after) return json({ ok: false, reason: `${last.file} changed since that edit` }, 409);
-      writeFileSync(path, last.before);
-      return json({ ok: true, file: last.file, undo: project.undo.length });
+      return serialEdit(project, () => {
+        const last = project.undo.at(-1);
+        if (!last) return json({ ok: false, code: "empty", reason: "nothing to undo", undo: 0 }, 422);
+        const fail = (code: string, reason: string, status: number) => json({ ok: false, code, file: last.file, reason, undo: project.undo.length }, status);
+        const path = resolve(root, last.file);
+        if (!existsSync(path)) return fail("missing", `${last.file} is missing or unreadable`, 409);
+        if (!insideProject(root, last.file)) return fail("outside", "outside the project", 422);
+        let now: string;
+        try { now = readFileSync(path, "utf8"); } catch { return fail("missing", `${last.file} is missing or unreadable`, 409); }
+        if (now !== last.after) return fail("conflict", `${last.file} changed since that edit`, 409);
+        try { writeFileSync(path, last.before); } catch (e) { return fail("write", `could not write ${last.file}: ${(e as Error).message}`, 500); }
+        project.undo.pop();
+        return json({ ok: true, file: last.file, undo: project.undo.length });
+      });
+    }
+    /** Drops the top undo entry without touching the file, for an entry that can no longer apply. */
+    if (p === "/__cd/edit/undo/discard" && req.method === "POST") {
+      return serialEdit(project, () => {
+        const last = project.undo.pop();
+        if (!last) return json({ ok: false, code: "empty", reason: "nothing to undo", undo: 0 }, 422);
+        return json({ ok: true, file: last.file, undo: project.undo.length });
+      });
     }
     if (p.startsWith("/__cd/react/")) {
       if (capture) {

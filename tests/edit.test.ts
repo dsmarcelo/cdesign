@@ -97,3 +97,44 @@ test("HTML: class and style attributes, self-closing components and instance ove
   expect(applyEdit(root, { file: badge, cdId: "1:1", changes: [{ prop: "color", token: "ink", value: "#111" }] }).ok).toBe(true);
   expect(read(badge)).toBe('<span class="badge" style="color: var(--color-ink);">{{label}}</span>');
 });
+
+test("daemon undo keeps the entry on conflict, missing file and empty history, retries once, and discards stale steps", async () => {
+  const { rmSync, existsSync } = await import("node:fs");
+  const { projectId } = await import("../src/store");
+  const { root, read } = project("react", false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
+  const home = mkdtempSync(join(tmpdir(), "cdesign-edit-home-"));
+  const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "serve", root, "--port", "0"], { env: { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "ignore" });
+  const f = "design/pages/Home.tsx";
+  try {
+    let port = 0;
+    for (let i = 0; i < 200 && !port; i++) { try { port = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")).port; } catch { await Bun.sleep(50); } }
+    const call = async (p: string, body?: unknown) => { const r = await fetch(`http://127.0.0.1:${port}/__cd/${p}?project=${projectId(root)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }); return { status: r.status, ...(await r.json() as any) }; };
+    const original = read(f);
+    expect(await call("edit/undo")).toMatchObject({ ok: false, code: "empty", undo: 0, status: 422 });
+    expect(await call("edit/undo/discard")).toMatchObject({ ok: false, code: "empty", status: 422 });
+    expect((await call("edit", { file: f, cdId: "2:1", changes: [{ prop: "color", value: "#111111" }] })).undo).toBe(1);
+    expect((await call("edit", { file: f, cdId: "3:1", changes: [{ prop: "color", value: "#222222" }] })).undo).toBe(2);
+    const second = read(f);
+    // conflict: external content stays, entry stays
+    writeFileSync(join(root, f), second + "// x\n");
+    expect(await call("edit/undo")).toMatchObject({ ok: false, code: "conflict", file: f, undo: 2, status: 409 });
+    expect(read(f)).toBe(second + "// x\n");
+    // missing file: entry stays
+    rmSync(join(root, f));
+    expect(await call("edit/undo")).toMatchObject({ ok: false, code: "missing", file: f, undo: 2, status: 409 });
+    expect(existsSync(join(root, f))).toBe(false);
+    // restore exact post-edit content: retry succeeds exactly once, concurrently
+    writeFileSync(join(root, f), second);
+    const [a, b] = await Promise.all([call("edit/undo"), call("edit/undo")]);
+    expect(a).toMatchObject({ ok: true, undo: 1 });
+    expect(b).toMatchObject({ ok: true, undo: 0 });
+    expect(read(f)).toBe(original);
+    // stale top entry can be discarded; the file is untouched
+    expect((await call("edit", { file: f, cdId: "2:1", changes: [{ prop: "color", value: "#333333" }] })).undo).toBe(1);
+    writeFileSync(join(root, f), "export default function Home(){return <p/>}");
+    expect(await call("edit/undo")).toMatchObject({ code: "conflict", undo: 1 });
+    expect(await call("edit/undo/discard")).toMatchObject({ ok: true, file: f, undo: 0 });
+    expect(read(f)).toBe("export default function Home(){return <p/>}");
+    expect(await call("edit/undo")).toMatchObject({ code: "empty" });
+  } finally { daemon.kill(); await daemon.exited; rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
