@@ -220,7 +220,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('#files-toggle').click()");
     await until(() => ev("getComputedStyle(document.querySelector('#chat')).display !== 'none'"));
 
-    // 2. Mobile (390x844) checks
+    // 2. Mobile (390x844) checks: the page fills the width above the bottom bar
     await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await ev("document.querySelector('#w button[data-w=phone]').click()");
     await ev("if (!document.querySelector('#fit').classList.contains('on')) document.querySelector('#fit').click()");
@@ -230,22 +230,16 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("document.querySelector('#d1').getBoundingClientRect().width")).toBeGreaterThanOrEqual(380);
     expect(await ev("document.querySelector('#fr').getBoundingClientRect().width")).toBeGreaterThanOrEqual(380);
 
-    // Real pointer click on #pl opens the drawer, second click closes it
-    const plPos = await ev(`(() => {
-      const r = document.querySelector('#pl').getBoundingClientRect();
+    // A real tap on the chat pill opens the chat sheet; the close button collapses it back into the bar
+    const pill = await ev(`(() => {
+      const r = document.querySelector('#chat textarea').getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`);
-    await clickAt(plPos.x, plPos.y);
-    await until(() => ev("!document.body.classList.contains('hl')"));
-    expect(await ev("getComputedStyle(document.querySelector('aside.l')).display")).not.toBe("none");
-    await clickAt(plPos.x, plPos.y);
-    await until(() => ev("document.body.classList.contains('hl')"));
-
-    // Back to the canvas: compact mobile head and toolbar
-    await ev("document.querySelector('#back').click()");
-    await until(() => ev("!document.querySelector('#map').hidden && !!document.querySelector('.cv-head')"));
-    expect(await ev("document.querySelector('.cv-head').getBoundingClientRect().height")).toBeLessThanOrEqual(60);
-    expect(await ev("document.querySelector('.cv-toolbar').getBoundingClientRect().right <= innerWidth + 1")).toBe(true);
+    await clickAt(pill.x, pill.y);
+    await until(() => ev("!document.body.classList.contains('hl') && !document.querySelector('#lside').classList.contains('minimized')"));
+    expect(await ev("document.activeElement === document.querySelector('#chat textarea')")).toBe(true);
+    await ev("document.querySelector('.cc-close').click()");
+    await until(() => ev("document.body.classList.contains('hl') && document.querySelector('#lside').classList.contains('minimized')"));
 
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();

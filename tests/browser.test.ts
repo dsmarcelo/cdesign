@@ -72,7 +72,8 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       put("design/flows/other.json", JSON.stringify({title: "Other", frames: [{id: "cart", page: "design/pages/Cart.html", x: 0, y: 0, w: 402, h: 874}]}));
       put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
       const saleFile = readFileSync(join(root, "design/flows/sale.json"), "utf8");
-      await cmd("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+      // Touch canvas: tablets keep it (phones open pages full-screen, checked at the end).
+      await cmd("Emulation.setDeviceMetricsOverride", {width: 768, height: 1024, deviceScaleFactor: 2, mobile: true});
       await cmd("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5});
       await navigate("/#flow:sale", "#map .frame iframe");
       const key = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({key, code, shiftKey, cancelable: true})}))`);
@@ -82,9 +83,8 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
         const r = document.querySelector('[data-frame="${id}"] .frame-body').getBoundingClientRect(), v = document.querySelector('.cv-viewport').getBoundingClientRect();
         return r.left >= v.left - 1 && r.right <= v.right + 1 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
       })()`);
-      // A fresh narrow viewport starts on the first frame, not the whole tab.
+      // A fresh touch viewport starts on the first frame, not the whole tab.
       expect(await onScreen("cart")).toBe(true);
-      expect(await onScreen("payment")).toBe(false);
       expect(await scale()).toBeGreaterThan(0.5);
       const card = (id: string) => ev(`(() => {
         const f = document.querySelector('[data-frame="${id}"] iframe'), doc = f.contentDocument, cta = doc?.querySelector("#cta");
@@ -166,9 +166,9 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await touch("touchEnd", []);
       expect(await camera()).not.toBe(before);
       await key("d", "KeyD");
-      // Every camera control fits on the toolbar without scrolling, clear of the browser chrome, at 390 and 320px.
+      // Every camera control fits on the toolbar without scrolling, clear of the browser chrome, down to the smallest canvas width.
       const click = (selector: string) => ev(`document.querySelector(${JSON.stringify(selector)}).click()`);
-      for (const width of [390, 320]) {
+      for (const width of [768, 701]) {
         await cmd("Emulation.setDeviceMetricsOverride", {width, height: 700, deviceScaleFactor: 2, mobile: true});
         await until(() => ev(`innerWidth === ${width}`));
         expect(await ev(`(() => {
@@ -215,6 +215,40 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       expect([await camera(), await scale()]).toEqual(saved);
       // Camera moves never edit the flow.
       expect(readFileSync(join(root, "design/flows/sale.json"), "utf8")).toBe(saleFile);
+
+      // Phones: no canvas and no top bars. A flow opens its first screen full-screen above a black bottom bar.
+      await cmd("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
+      await until(() => ev(`location.hash === "#design/pages/Cart.html" && !!document.querySelector('#mdock')`));
+      expect(await ev(`[".viewer-bar", "#bar", "#map"].map(s => getComputedStyle(document.querySelector(s)).display)`)).toEqual(["none", "none", "none"]);
+      expect(await ev(`(() => { const d = document.querySelector('#mdock').getBoundingClientRect(), f = document.querySelector('#fr').getBoundingClientRect(), c = document.querySelector('#lside').getBoundingClientRect();
+        return {bottom: Math.round(d.bottom) === innerHeight, above: f.bottom <= d.top + 1, wide: f.width >= 380, pill: c.top >= d.top && c.right <= innerWidth && c.left > 80, black: getComputedStyle(document.querySelector('#mdock')).backgroundColor}; })()`))
+        .toEqual({bottom: true, above: true, wide: true, pill: true, black: "rgb(0, 0, 0)"});
+      // The menu is a bottom sheet listing the flow's screens; a screen opens full-screen and closes the sheet.
+      await click("#mdock-menu");
+      await until(() => ev(`document.querySelector('#project-tools').matches(':popover-open')`));
+      expect(await ev(`(() => { const r = document.querySelector('#project-tools').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right), Math.round(r.bottom)]; })()`)).toEqual([0, 390, 844]);
+      expect(await ev(`[...document.querySelectorAll('#project-tools .pt-screen')].map(b => [b.textContent, b.getAttribute('aria-current')])`))
+        .toEqual([["1Cart", "page"], ["2Payment", null], ["3Edit", null]]);
+      await ev(`[...document.querySelectorAll('#project-tools .pt-screen')][1].click()`);
+      await until(() => ev(`location.hash === "#design/pages/Payment.html" && !document.querySelector('#project-tools').matches(':popover-open') && document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent === "Payment"`));
+      // Another flow from the menu opens its first screen.
+      await click("#mdock-menu");
+      await ev(`[...document.querySelectorAll('#project-tools [role=menuitem]')].find(b => b.textContent.startsWith("Other")).click()`);
+      await until(() => ev(`location.hash === "#design/pages/Cart.html"`));
+      // One button switches Select and Play.
+      const pressed = () => ev(`document.querySelector('#mdock-mode').getAttribute('aria-pressed')`);
+      const startPlay = await pressed();
+      await click("#mdock-mode");
+      expect(await pressed()).toBe(startPlay === "true" ? "false" : "true");
+      await click("#mdock-mode");
+      expect(await pressed()).toBe(startPlay);
+      // The chat pill opens a full-width sheet on focus; the close button beside the composer collapses it.
+      await ev(`document.querySelector('#chat textarea').focus()`);
+      await until(() => ev(`!document.querySelector('#lside').classList.contains('minimized')`));
+      expect(await ev(`(() => { const r = document.querySelector('#lside').getBoundingClientRect(), x = document.querySelector('.cc-close').getBoundingClientRect(), t = document.querySelector('#chat textarea').getBoundingClientRect();
+        return [Math.round(r.left), Math.round(r.right), Math.round(r.bottom), x.left >= t.right]; })()`)).toEqual([0, 390, 844, true]);
+      await click(".cc-close");
+      await until(() => ev(`document.querySelector('#lside').classList.contains('minimized') && !document.querySelector('.cc-close')`));
       return;
     }
     if (mapsOnly) {
@@ -658,5 +692,5 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
 }
 
 test.skipIf(!chrome)("browser: canvas tabs, frame drag/resize/size, Design and Preview modes, element comments", () => runBrowserChecks(true), 60000);
-test.skipIf(!chrome)("browser: mobile canvas renders full-frame previews and navigates by touch", () => runBrowserChecks(true, true), 60000);
+test.skipIf(!chrome)("browser: touch canvas on tablets, full-screen pages and bottom bar on phones", () => runBrowserChecks(true, true), 60000);
 test.skipIf(!chrome)("browser: React hooks, styling, original source comments, reloads, errors, screenshots and conversion parity", () => runBrowserChecks(), 60000);

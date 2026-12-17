@@ -335,7 +335,15 @@ export function App() {
   const corner = inMap && !!activeFlow;
   const leftHidden = corner ? !cornerOpen : mob ? mobHideLeft : deskHideLeft;
   /** The file tree is a full-page tool; the canvas always shows the chat. */
-  const sideTab: SidebarTab = inMap ? "chat" : activeTab;
+  const sideTab: SidebarTab = inMap || mob ? "chat" : activeTab; // phones have no file tree: the menu switches screens
+  /** Phones show one page at a time; the menu lists the screens of the flow the page belongs to (the last opened one first). */
+  const curRoute = cur ? cur + (curFragment ? "#" + curFragment : "") : null;
+  const phoneFlow = useMemo(() => {
+    if (!mob || !cur) return null;
+    const has = (f: FlowsData["flows"][number]) => f.frames.some((fr) => splitState(fr.page)[0] === cur);
+    const last = flowOfHash(lastMapRef.current || ssGet("cd-last-map"));
+    return flowsData.flows.find((f) => f.id === last && has(f)) ?? flowsData.flows.find(has) ?? null;
+  }, [mob, cur, flowsData]);
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
   const scopeKey = corner ? "flow:" + activeFlow.id : sheet ? "components" : "page:" + (cur ?? "") + "#" + curFragment;
@@ -781,6 +789,7 @@ export function App() {
     if (!pop) return;
     const onBeforeToggle = (event: Event) => {
       if ((event as ToggleEvent).newState !== "open") return;
+      if (matchMedia("(max-width:700px)").matches) { pop.style.left = pop.style.top = pop.style.bottom = ""; return; } // bottom sheet (CSS)
       const trigger = toolsToggleRef.current?.getBoundingClientRect();
       if (!trigger) return;
       const below = trigger.top < innerHeight / 2;
@@ -1062,6 +1071,28 @@ export function App() {
     };
   }, [allFrames, goMap, report, setCur, setMode]);
 
+  /** Phones never show the canvas: a flow route opens its first screen full-screen instead. */
+  useEffect(() => {
+    if (!mob || !inMap || !flowsData.flows.length) return;
+    const first = activeFlow?.frames[0]?.page;
+    if (!first) return;
+    lastMapRef.current = "flow:" + activeFlow.id;
+    ssSet("cd-last-map", lastMapRef.current);
+    location.replace("#" + pagePath(first));
+  }, [mob, inMap, activeFlow, flowsData]);
+
+  const openFlowPage = (flowId: string, page: string) => {
+    lastMapRef.current = "flow:" + flowId;
+    ssSet("cd-last-map", lastMapRef.current);
+    setCur(page);
+  };
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    lsSet("cd-theme", next);
+    setTheme(next);
+  };
+
   const toggleLeft = () => {
     if (boardRef.current.corner) return boardRef.current.toggle();
     if (mob) setMobHideLeft((h) => !h);
@@ -1263,30 +1294,6 @@ export function App() {
             <path d="M6 3v10" />
           </svg>
         </button>}
-        {/* Phone only: opens/minimizes the chat drawer on both the canvas and full-page views. */}
-        <button
-          id="pl"
-          type="button"
-          className={`ic${!leftHidden && sideTab === "chat" ? " on" : ""}`}
-          title="Chat"
-          aria-label="Chat"
-          aria-expanded={!leftHidden}
-          onClick={() => {
-            const isMob = matchMedia("(max-width:700px)").matches;
-            if (isMob && !mob) setMob(true);
-            if (corner) {
-              selectTab("chat");
-              cornerToggle();
-              return;
-            }
-            if (leftHidden) selectTab("chat");
-            setMobHideLeft((h) => !h);
-          }}
-        >
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H8l-3.25 2.5v-2.5H3.5A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z" />
-          </svg>
-        </button>
         {!inMap && (
           <button
             type="button"
@@ -1393,11 +1400,7 @@ export function App() {
             aria-label="Dark preview"
             aria-pressed={theme === "dark"}
             title="Toggle light/dark preview"
-            onClick={() => {
-              const next = theme === "dark" ? "light" : "dark";
-              lsSet("cd-theme", next);
-              setTheme(next);
-            }}
+            onClick={toggleTheme}
           >
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="8" cy="8" r="2.75" />
@@ -1407,7 +1410,30 @@ export function App() {
         </div>
       </header>
 
-      <aside className={`l${corner ? ` review-corner${cornerOpen ? "" : " minimized"}` : ""}`} id="lside" ref={lsideRef} data-tab={sideTab}>
+      {mob && (
+        <nav id="mdock" aria-label="Viewer controls">
+          <button id="mdock-menu" type="button" className="md-b" popoverTarget="project-tools" aria-haspopup="menu" aria-label="Menu" title="Screens, flows, projects and tools">
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></svg>
+          </button>
+          <button
+            id="mdock-mode"
+            type="button"
+            className={`md-b${mode ? "" : " play"}`}
+            aria-pressed={!mode}
+            aria-label={mode ? "Select mode: tap to use the page" : "Play mode: tap to select elements"}
+            title={mode ? "Select" : "Play"}
+            onClick={() => setMode(mode ?? "select")}
+          >
+            {mode ? (
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"><path d="M3.5 2.5l9 4.2-3.9 1.3-1.3 3.9z" /></svg>
+            ) : (
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6L12.6 8z" /></svg>
+            )}
+          </button>
+        </nav>
+      )}
+
+      <aside className={`l${corner ? ` review-corner${cornerOpen ? "" : " minimized"}` : mob ? ` mchat${mobHideLeft ? " minimized" : ""}` : ""}`} id="lside" ref={lsideRef} data-tab={sideTab}>
         <div id="files" role="region" aria-label="Project files">
           {!files.length ? (
             "No preview entries. Add a page or component preview."
@@ -1463,10 +1489,10 @@ export function App() {
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
           onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
-          corner={corner} minimized={corner && !cornerOpen}
-          chatScope={chatScope} onRunningScopes={setRunningScopes}
-          onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : undefined}
-          onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
+          corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
+          chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner}
+          onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
+          onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : mob ? () => setMobHideLeft(true) : undefined} />
 
         <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
       </aside>
@@ -1704,6 +1730,28 @@ export function App() {
       </div>
 
       <div id="project-tools" ref={toolsPopoverRef} popover="auto" role="menu" aria-label="Components, projects and tools">
+        {mob && phoneFlow && (
+          <div className="pt-sec" role="group" aria-labelledby="pt-screens">
+            <div className="pt-lbl" id="pt-screens">{phoneFlow.title}</div>
+            {phoneFlow.frames.map((fr, i) => (
+              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr.page === curRoute ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr.page)}>
+                <span className="pt-num" aria-hidden="true">{i + 1}</span>
+                <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "")}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {mob && flowsData.flows.some((f) => f !== phoneFlow) && (
+          <div className="pt-sec" role="group" aria-labelledby="pt-flows">
+            <div className="pt-lbl" id="pt-flows">Flows</div>
+            {flowsData.flows.filter((f) => f !== phoneFlow).map((f) => (
+              <button key={f.id} type="button" role="menuitem" disabled={!f.frames.length} onClick={() => openFlowPage(f.id, f.frames[0].page)}>
+                <span>{f.title}</span>
+                <small className="pt-count">{f.frames.length}</small>
+              </button>
+            ))}
+          </div>
+        )}
         {isReact && (
           <div className="pt-sec">
             <button type="button" role="menuitem" id="components-open" aria-current={sheet ? "page" : undefined} onClick={() => { location.hash = "components"; }}>
@@ -1748,6 +1796,16 @@ export function App() {
             </svg>
             <span>Export website</span>
           </button>
+          {mob && (
+            <button id="theme-menu" type="button" role="menuitemcheckbox" aria-checked={theme === "dark"} onClick={toggleTheme}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="8" r="2.75" />
+                <path d="M8 1v2m0 10v2M1 8h2m10 0h2M3 3l1.5 1.5m7 7L13 13m0-10-1.5 1.5m-7 7L3 13" />
+              </svg>
+              <span>Dark preview</span>
+              {theme === "dark" && <svg className="pt-chk" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>}
+            </button>
+          )}
           <div className={`pt-tun${tunnel?.url ? " on" : tunnel?.error ? " bad" : ""}`} role="status" aria-live="polite">
             <span className="pt-dot" aria-hidden="true" />
             <span className="pt-tun-text">

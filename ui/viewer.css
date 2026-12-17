@@ -83,26 +83,15 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 #update-dialog{max-width:min(420px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg,#fafafa);padding:20px}
 #update-dialog::backdrop{background:#0008}
 #update-message{overflow-wrap:anywhere;white-space:pre-wrap}
-#pl{display:none!important}
 @media (max-width:700px){
-  body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-  /* Two rows on phones: project + actions, then the flow tabs at full width so their names stay readable. */
-  :root{--bar-h:86px}
-  .viewer-bar{grid-column:1;grid-row:1;position:relative;z-index:25;flex-wrap:wrap;height:auto!important;padding:0 4px!important;gap:0 2px}
-  .viewer-bar .bar-right{margin-left:auto}
-  .viewer-bar .tabs-wrap{order:1;flex:1 0 100%;height:40px;padding:4px 0 0;border-top:1px solid var(--line)}
-  .viewer-bar .tabs{padding:0}
-  .viewer-bar .tab{flex:0 0 auto;min-width:0;max-width:62vw;font-size:14px;padding-left:14px}
-  .viewer-bar .tabs .tab .x{opacity:1;width:32px;height:32px}
-  #tl,.bar-right>:not(#agent,#project-tools-toggle,#theme,#insp-toggle){display:none!important}
-  .viewer-bar .bar-right>button,.viewer-bar #pl,.viewer-bar #files-toggle{width:44px;height:44px;min-width:44px}
-  .viewer-bar #agent{width:32px}
-  #pl{display:inline-flex!important}
-  #mob-backdrop{position:fixed;inset:0;top:calc(var(--bar-h) + env(safe-area-inset-top));z-index:15;background:#0008}
-  aside#lside{position:fixed;top:calc(var(--bar-h) + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);left:env(safe-area-inset-left);z-index:20;width:min(360px,92vw)}
-  main{grid-area:2/1;padding:0}
+  /* Phones: one page full-screen above a black bottom bar (menu, Select/Play, chat); no top bars and no canvas. */
+  body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+  .viewer-bar,main>.page-bar{display:none!important}
+  main{grid-area:1/1;padding:0}
   iframe{border:0;border-radius:0}
   summary{font-size:15px;padding:12px 10px;gap:8px} .f{font-size:15px;padding:12px 10px;line-height:1.3} .kids{margin-left:12px;padding-left:8px}
+  #mob-backdrop{position:fixed;inset:0;z-index:25;background:#0008}
+  #toast{bottom:calc(64px + env(safe-area-inset-bottom))}
 }
 @media (max-width:480px){
   main{overflow:hidden}
@@ -124,7 +113,7 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 .pt-sec:first-child{border-top:0}
 .pt-lbl{padding:6px 10px 4px;color:#737373;font-size:11px;font-weight:500}
 #project-tools .pt-sec>button{width:100%;height:32px;display:flex;align-items:center;gap:9px;text-align:left;background:none;border:0;border-radius:7px;padding:0 10px;color:#d4d4d4}
-#project-tools .pt-sec>button>span:not(.proj-av){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#project-tools .pt-sec>button>span:not(.proj-av,.pt-num){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #project-tools .pt-sec>button[aria-current]{color:#fafafa}
 #project-tools button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 @media (hover:hover){#project-tools .pt-sec>button:hover{background:#222;color:#fafafa}}
@@ -162,3 +151,23 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 #d1 .review-variant iframe{display:block;width:100%;height:100%;border:0}
+
+/* Phone bottom bar: always black, even with a light preview, with lighter grey controls. */
+#mdock{grid-area:2/1;display:flex;align-items:center;gap:5px;min-width:0;padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:#000;border-top:1px solid #1a1a1a}
+.md-b{position:relative;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:0;border-radius:9px;background:#262626;color:#d4d4d4;touch-action:manipulation}
+.md-b::after{content:"";position:absolute;inset:-4px -2px}
+.md-b svg{width:16px;height:16px}
+.md-b.play{color:#4ade80}
+.md-b:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+@media (hover:hover){.md-b:hover{background:#303030;color:#fafafa}}
+#project-tools .pt-num{flex:none;width:18px;height:18px;display:grid;place-items:center;border-radius:5px;background:#262626;color:#a3a3a3;font-size:10px;font-variant-numeric:tabular-nums}
+#project-tools [aria-current=page] .pt-num{background:#fafafa;color:#0a0a0a}
+#project-tools .pt-count{flex:none;color:#6b6b6b;font-size:11px;font-variant-numeric:tabular-nums}
+#project-tools .pt-sec>button:disabled{opacity:.45}
+#project-tools .pt-screen[aria-current=page]{background:#222}
+@media (max-width:700px){
+  #project-tools{inset:auto 0 0 0!important;width:100%;max-width:none;max-height:min(80dvh,640px);border-width:1px 0 0;border-radius:16px 16px 0 0;padding:6px 6px calc(10px + env(safe-area-inset-bottom))}
+  #project-tools::before{content:"";display:block;width:32px;height:4px;border-radius:2px;background:#3a3a3a;margin:2px auto 6px}
+  #project-tools::backdrop{background:#0008}
+  #project-tools .pt-sec>button{height:36px;font-size:13.5px}
+}

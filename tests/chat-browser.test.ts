@@ -49,21 +49,21 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     await cmd("Emulation.setDeviceMetricsOverride", { width: 760, height: 800, deviceScaleFactor: 1, mobile: false });
     expect(await ev("document.querySelector('#mode').getBoundingClientRect().right <= innerWidth")).toBe(true);
     await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 700, deviceScaleFactor: 1, mobile: true });
-    await ev("document.querySelector('#pl').click()");
     // iOS zooms into fields under 16px: on touch screens every field is 16px
     await cmd("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     expect(await ev("matchMedia('(pointer:coarse)').matches && [...document.querySelectorAll('textarea,select,input:not([type=checkbox],[type=radio],[type=file],[type=hidden])')].every((e) => getComputedStyle(e).fontSize === '16px')")).toBe(true);
     await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
-    // the top bar fits the phone: no page overflow, project tools and theme stay reachable
-    expect(await ev("document.documentElement.scrollWidth <= innerWidth && ['#project-tools-toggle', '#theme'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width >= 40 && r.height >= 40 && r.right <= innerWidth; })")).toBe(true);
-    await ev("document.querySelector('#project-tools-toggle').click()");
+    // the bottom bar fits the phone: no page overflow; the menu reaches the tunnel and the preview theme
+    expect(await ev("document.documentElement.scrollWidth <= innerWidth && ['#mdock-menu', '#mdock-mode'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width >= 36 && r.height >= 36 && r.right <= innerWidth && r.bottom <= innerHeight; })")).toBe(true);
+    await ev("document.querySelector('#mdock-menu').click()");
     expect(await ev("document.querySelector('#project-tools').matches(':popover-open')")).toBe(true);
     await ev("document.querySelector('#tunnel').click()");
     expect(await ev("document.querySelector('#tunnel-dialog').open")).toBe(true);
     await ev("document.querySelector('#tunnel-dialog form button').click()");
-    await ev("document.querySelector('#theme').click()");
-    expect(await ev("!!document.querySelector('#theme svg')")).toBe(true);
-    await ev("document.querySelector('#theme').click(); document.querySelector('#pl').click()");
+    const dark = await ev("document.documentElement.dataset.theme");
+    await ev("document.querySelector('#theme-menu').click()");
+    await until(() => ev(`document.documentElement.dataset.theme !== ${JSON.stringify(dark)}`));
+    await ev("document.querySelector('#theme-menu').click()");
     await cmd("Emulation.clearDeviceMetricsOverride");
     await until(() => ev("innerWidth > 700 && document.querySelector('#chat').offsetParent !== null"));
 

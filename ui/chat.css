@@ -54,7 +54,7 @@
 /* One line when empty, up to three, then it scrolls. */
 .cc-form textarea{width:100%;box-sizing:border-box;field-sizing:content;min-height:32px;max-height:calc(3lh + 8px);overflow-y:auto;resize:none;background:none;color:var(--aui-fg);border:0;border-radius:8px;padding:4px 10px;font:inherit;font-size:14px;line-height:24px}
 .cc-form textarea::placeholder{color:color-mix(in oklab,var(--aui-muted-fg) 70%,transparent)}
-.cc-form textarea:focus-visible{outline:none}
+#chat .cc-form textarea:focus-visible{outline:none} /* the form border shows focus */
 .cc-tools{display:flex;gap:4px;align-items:center}
 .cc-attach{flex:none}
 .cc-form.dropping{border-color:var(--acc);border-style:dashed}
@@ -402,3 +402,24 @@ body:not(.review-board):has(.has-review) #lrs{display:none}
 .cc-login-btn{margin-top:6px;padding:4px 9px;border-radius:6px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-size:11.5px;cursor:pointer}
 .cc-login-btn:hover:not(:disabled){background:rgba(255,255,255,.12)}
 .cc-login-btn:disabled{opacity:.5;cursor:default}
+
+/* Phones: the chat is the pill in the bottom bar; tapping it opens a full-width sheet over the keyboard, closed with the ✕ beside the composer. */
+.cc-formrow{display:contents}
+.cc-close{flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:0;border-radius:9px;background:#262626;color:#d4d4d4}
+.cc-close svg{width:16px;height:16px}
+@media (max-width:700px){
+  body.hl #lside.mchat{display:flex}
+  #lside.mchat{grid-area:2/1;align-self:start;position:relative;z-index:2;margin:6px 8px 0 90px;width:auto;height:auto;border:0;background:none;overflow:visible}
+  .mchat.minimized #chat{padding:0;gap:0;overflow:visible;background:none}
+  .mchat.minimized #chat>:not(.cc-formrow),.mchat.minimized .review-surface,.mchat.minimized .cc-chips,.mchat.minimized .cc-mini-hit{display:none}
+  .mchat.minimized .cc-form{flex-direction:row;align-items:center;gap:4px;min-height:36px;padding:2px 3px 2px 2px;border:0;border-radius:9px;background:#262626}
+  .mchat.minimized .cc-form textarea{min-height:32px;max-height:32px;padding:4px 8px;line-height:24px;overflow:hidden;white-space:nowrap}
+  .mchat.minimized .cc-tools{flex:none}
+  .mchat.minimized .cc-tools>:not(.go.cc-send){display:none}
+  .mchat.minimized .cc-send{width:30px;height:30px;border-radius:7px;background:#3a3a3a;color:#a3a3a3}
+  #lside.mchat:not(.minimized){position:fixed;inset:auto 0 0 0;z-index:30;margin:0;max-height:min(78dvh,calc(100dvh - 40px));background:#000;border-top:1px solid #1f1f1f;border-radius:14px 14px 0 0;padding-bottom:env(safe-area-inset-bottom)}
+  .mchat:not(.minimized) #chat{padding:8px;gap:6px;background:#000}
+  .mchat:not(.minimized) .cc-logwrap:has(.cc-empty){display:none}
+  .mchat:not(.minimized) .cc-formrow{display:flex;align-items:flex-end;gap:6px}
+  .mchat:not(.minimized) .cc-form{flex:1;min-width:0;padding:4px;border-radius:12px;background:#1a1a1a;border-color:#333}
+}

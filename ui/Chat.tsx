@@ -82,6 +82,7 @@ export function ChatPane({
   onRunningScopes,
   onExpand,
   onMinimize,
+  closeBeside = false,
 }: {
   tabId: string;
   activeTab: SidebarTab;
@@ -98,6 +99,8 @@ export function ChatPane({
   onRunningScopes?: (scopes: Set<string>) => void;
   onExpand?: () => void;
   onMinimize?: () => void;
+  /** Phones: the close button sits beside the composer instead of a minimize button in the header. */
+  closeBeside?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -1017,7 +1020,7 @@ export function ChatPane({
           >
             <Icon name="terminal" />
           </button>
-          {!minimized && onMinimize && (
+          {!minimized && onMinimize && !closeBeside && (
             <button
               type="button"
               className="cc-icon review-launch"
@@ -1095,6 +1098,7 @@ export function ChatPane({
 
         <ChatThread key={conv?.id ?? "new"} items={conv?.items ?? []} running={mine} onSuggestSlot={onSuggestSlot} />
 
+        <div className="cc-formrow">
         <ComposerPrimitive.Root
           className={`cc-form${dropping ? " dropping" : ""}`}
           onClick={(e) => {
@@ -1454,6 +1458,23 @@ export function ChatPane({
             ))}
           </div>
         </ComposerPrimitive.Root>
+        {closeBeside && !minimized && onMinimize && (
+          <button
+            type="button"
+            className="cc-close"
+            aria-controls="lside"
+            aria-label="Close chat"
+            title="Close chat"
+            onClick={() => {
+              setMenu(null);
+              boxRef.current?.blur();
+              onMinimize();
+            }}
+          >
+            <Icon name="x" />
+          </button>
+        )}
+        </div>
       </div>
     </AssistantRuntimeProvider>
   );
