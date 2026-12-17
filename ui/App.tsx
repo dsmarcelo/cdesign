@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
-import { placementVersion } from "../src/board-layout";
+import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
@@ -242,7 +242,12 @@ export function App() {
     const h = pageHash();
     return isMapHash(h) ? h : null;
   });
-  const [flowsData, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const [serverFlows, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const flowSaver = useMemo(() => new FlowSaver(httpFlowTransport()), []);
+  const [saveTick, setSaveTick] = useState(0);
+  useEffect(() => flowSaver.subscribe(() => setSaveTick((n) => n + 1)), [flowSaver]);
+  /** Confirmed server flows with unsaved layouts overlaid (see ui/flow-save.ts). */
+  const flowsData = useMemo(() => flowSaver.view(serverFlows), [flowSaver, serverFlows, saveTick]);
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -597,9 +602,10 @@ export function App() {
     const key = JSON.stringify(d);
     const changed = key !== mapKeyRef.current;
     mapKeyRef.current = key;
+    flowSaver.receive(d);
     if (changed || force) setFlowsData(d);
     return { changed, hasFlows: d.flows.length > 0 };
-  }, []);
+  }, [flowSaver]);
 
   /** A source file changed: reload the canvas previews (flow layout changes arrive as "flows" and keep them). */
   const refreshMap = useCallback(async () => {
@@ -633,11 +639,8 @@ export function App() {
   );
 
   const saveFrames = useCallback(
-    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => {
-      setFlowsData((d) => ({ flows: d.flows.map((f) => (f.id === id ? { ...f, frames } : f)) }));
-      flowRequest("/" + id, { frames, placementVersion: placementVersion(previous) });
-    },
-    [flowRequest]
+    (id: string, frames: FlowFrame[]) => flowSaver.save(id, frames),
+    [flowSaver]
   );
 
   const newTab = useCallback(async () => {
@@ -664,12 +667,19 @@ export function App() {
       const f = flowsData.flows.find((x) => x.id === id);
       if (!f || !confirm(`Delete the tab “${f.title}”? Its pages stay; only design/flows/${id}.json is removed.`)) return;
       if (!(await flowRequest(`/${id}/delete`, {}))) return;
+      flowSaver.forget(id);
       const rest = flowsData.flows.filter((x) => x.id !== id);
       await fetchMap();
       if (flowOfHash(mapRouteRef.current) === id || !mapRouteRef.current) location.hash = rest[0] ? "flow:" + rest[0].id : "map:flows";
     },
-    [flowRequest, fetchMap, flowsData]
+    [flowRequest, fetchMap, flowsData, flowSaver]
   );
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (flowSaver.pendingCount()) e.preventDefault(); };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [flowSaver]);
 
   // Sync body classes and CSS variables
   useEffect(() => {
@@ -1363,6 +1373,7 @@ export function App() {
           })}
         </ScrollTabs>
         </div>
+        {inMap && activeFlow && <FlowSaveStatus saver={flowSaver} id={activeFlow.id} tick={saveTick} />}
         <div className="bar-right">
           <button type="button" className="install-app" hidden={!installVisible} onClick={triggerInstall}>
             Install app
@@ -1849,5 +1860,24 @@ export function App() {
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
       <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
     </>
+  );
+}
+
+/** Save state of the active flow's layout: saving, unsaved (retry) or conflict/invalid (reload or reapply). */
+function FlowSaveStatus({ saver, id }: { saver: FlowSaver; id: string; tick: number }) {
+  const st = saver.state(id);
+  if (!st) return null;
+  const label = st.status === "saving" ? "Saving…" : st.status === "unsaved" ? "Unsaved" : st.status === "conflict" ? "Layout conflict" : "Not saved";
+  return (
+    <div className={`flow-save ${st.status}`} role="status" aria-live="polite" title={st.error}>
+      <span>{label}</span>
+      {st.status === "unsaved" && <button type="button" onClick={() => void saver.retry(id)}>Retry</button>}
+      {(st.status === "conflict" || st.status === "invalid") && (
+        <>
+          <button type="button" title="Discard your layout and show the saved one" onClick={() => void saver.reload(id)}>Reload</button>
+          {st.status === "conflict" && <button type="button" title="Write your layout over the newer saved one" onClick={() => void saver.reapply(id)}>Keep mine</button>}
+        </>
+      )}
+    </div>
   );
 }

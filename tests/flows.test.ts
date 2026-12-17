@@ -6,6 +6,8 @@ import { listFlows, readFlow, newFlow, createFlow, updateFlow, deleteFlow, addFr
 import { createReviewVariants, stagedVariantEntry, visibleVariantEntry } from "../src/review-variants";
 import { configure } from "../src/project";
 import { projectId } from "../src/store";
+import { FlowSaver, type FlowTransport } from "../ui/flow-save";
+import type { FlowFrame } from "../ui/lib";
 
 const cli = join(import.meta.dir, "..", "src", "cli.ts");
 const dirs: string[] = [];
@@ -159,6 +161,9 @@ test("CLI and daemon expose flows", async () => {
     const moved = await (await fetch(url("flows/checkout"), { method: "POST", body: JSON.stringify({ frames: [{ id: "a", page: "design/pages/vendas/lista.tsx", x: 5, y: 6, w: 768, h: 1024 }] }) })).json() as any;
     expect(moved.flow.frames[0]).toEqual({ id: "a", page: "design/pages/vendas/lista.tsx", x: 5, y: 6, w: 768, h: 1024 });
     expect((await fetch(url("flows/checkout"), { method: "POST", body: JSON.stringify({ frames: [{ page: "../x.tsx" }] }) })).status).toBe(400);
+    const stale = await fetch(url("flows/checkout"), { method: "POST", body: JSON.stringify({ frames: moved.flow.frames, placementVersion: "[]" }) });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as any).conflict).toBe(true);
     expect((await fetch(url("flows/checkout/delete"), { method: "POST", body: "{}" })).status).toBe(200);
     expect(existsSync(join(root, "design/flows/checkout.json"))).toBe(false);
     expect((await fetch(url("app/main.js").replace(/\?.*/, ""))).status).toBe(200);
@@ -188,4 +193,139 @@ test("stackFrame stacks variations, reports unknown frames, and unstages staged 
   const revised = stackFrame(root, "nova-venda", "lista", stagedPage, "Vendas v2 final");
   expect(revised.stack).toHaveLength(2);
   expect(revised.stack![1].title).toBe("Vendas v2 final");
+});
+
+/** A transport over the real updateFlow on disk, with switches for offline and dropped replies. */
+function diskTransport(root: string) {
+  const t = { offline: false, dropReply: false, posts: 0, gate: null as Promise<void> | null };
+  const transport: FlowTransport = {
+    async post(id, body) {
+      if (t.gate) await t.gate;
+      if (t.offline) return { ok: false, kind: "network", error: "offline" };
+      t.posts++;
+      try {
+        const flow = updateFlow(root, id, body);
+        if (t.dropReply) return { ok: false, kind: "network", error: "dropped" };
+        return { ok: true, frames: flow.frames };
+      } catch (e) {
+        return { ok: false, kind: (e as any).conflict ? "conflict" : "invalid", error: (e as Error).message };
+      }
+    },
+    async get(id) {
+      if (t.offline) return undefined;
+      return listFlows(root).find((f) => f.id === id)?.frames ?? null;
+    },
+  };
+  return { t, transport };
+}
+const settle = () => Bun.sleep(5);
+const moved = (frames: FlowFrame[], dx: number, w?: number) => frames.map((f, i) => (i === 0 ? { ...f, x: f.x + dx, ...(w ? { w } : {}) } : f));
+
+test("flow saver serializes, coalesces and ends at the final layout on disk", async () => {
+  const { root } = project();
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  let release!: () => void;
+  t.gate = new Promise((r) => (release = r));
+  saver.save("nova-venda", moved(base, 10));          // move (in flight)
+  saver.save("nova-venda", moved(base, 20));          // intermediate drag, coalesced away
+  saver.save("nova-venda", moved(base, 30, 450));     // resize
+  expect(saver.state("nova-venda")?.status).toBe("saving");
+  // switching tabs re-fetches; the stale echo must not replace pending work
+  saver.receive({ flows: listFlows(root) });
+  expect(saver.view({ flows: listFlows(root) }).flows[0].frames[0]).toMatchObject({ x: 30, w: 450 });
+  t.gate = null; release();
+  for (let i = 0; i < 20 && saver.state("nova-venda"); i++) await settle();
+  expect(t.posts).toBe(2);
+  expect(saver.state("nova-venda")).toBeNull();
+  const disk = readFlow(root, "nova-venda").frames;  // "after restart": read from disk
+  expect(disk[0]).toMatchObject({ x: 30, w: 450 });
+  expect(disk[1].page).toBe("design/pages/vendas/nova-venda.tsx#venda/cliente");
+});
+
+test("flow saver keeps offline saves pending and a dropped reply does not duplicate frames on retry", async () => {
+  const { root } = project();
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  const added = [...moved(base, 40), { id: "extra", page: "design/pages/vendas/lista.tsx", x: 1000, y: 0, w: 402, h: 874 }];
+
+  t.offline = true;
+  saver.save("nova-venda", added);
+  await settle();
+  expect(saver.state("nova-venda")?.status).toBe("unsaved");
+  expect(saver.view({ flows: listFlows(root) }).flows[0].frames).toHaveLength(3);
+  expect(readFlow(root, "nova-venda").frames).toHaveLength(2);
+  await saver.retry("nova-venda");
+  expect(saver.state("nova-venda")?.status).toBe("unsaved");
+
+  // Back online, the write lands but its reply is lost
+  t.offline = false; t.dropReply = true;
+  await saver.retry("nova-venda");
+  expect(saver.state("nova-venda")?.status).toBe("unsaved");
+  expect(readFlow(root, "nova-venda").frames).toHaveLength(3);
+  t.dropReply = false;
+  const posts = t.posts;
+  await saver.retry("nova-venda");                     // refetch sees the write landed: no resend
+  expect(t.posts).toBe(posts);
+  expect(saver.state("nova-venda")).toBeNull();
+  expect(readFlow(root, "nova-venda").frames.map((f) => f.id)).toEqual(["lista", "cliente", "extra"]);
+});
+
+test("flow saver reports conflicts from another viewer and never overwrites them silently", async () => {
+  const { root } = project();
+  const a = diskTransport(root), b = diskTransport(root);
+  const va = new FlowSaver(a.transport), vb = new FlowSaver(b.transport);
+  va.receive({ flows: listFlows(root) }); vb.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  va.save("nova-venda", moved(base, 50));
+  await settle();
+  vb.save("nova-venda", moved(base, -50));
+  await settle();
+  expect(vb.state("nova-venda")?.status).toBe("conflict");
+  expect(readFlow(root, "nova-venda").frames[0].x).toBe(50);
+  // Retry after an ambiguous failure also refuses to overwrite an external change
+  b.t.offline = true;
+  const vc = new FlowSaver(b.transport);
+  vc.receive({ flows: listFlows(root) });
+  vc.save("nova-venda", moved(readFlow(root, "nova-venda").frames, 5));
+  await settle();
+  b.t.offline = false;
+  va.save("nova-venda", moved(readFlow(root, "nova-venda").frames, 1));
+  await settle();
+  await vc.retry("nova-venda");
+  expect(vc.state("nova-venda")?.status).toBe("conflict");
+  expect(readFlow(root, "nova-venda").frames[0].x).toBe(51);
+  // Explicit choices: reload shows disk, reapply writes the local layout
+  await vc.reload("nova-venda");
+  expect(vc.state("nova-venda")).toBeNull();
+  expect(vc.view({ flows: listFlows(root) }).flows[0].frames[0].x).toBe(51);
+  await vb.reapply("nova-venda");
+  expect(vb.state("nova-venda")).toBeNull();
+  expect(readFlow(root, "nova-venda").frames[0].x).toBe(-50);
+});
+
+test("flow saver ignores replies for deleted flows and keeps stack metadata", async () => {
+  const { root, put } = project();
+  put("design/pages/vendas/lista-b.tsx", "export default function P(){return <main>b</main>}");
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  const stacked = [{ ...base[0], stack: [{ page: "design/pages/vendas/lista.tsx" }, { page: "design/pages/vendas/lista-b.tsx" }] }, base[1]] as FlowFrame[];
+  saver.save("nova-venda", stacked);
+  await settle();
+  expect(readFlow(root, "nova-venda").frames[0].stack?.map((s) => s.page)).toEqual(["design/pages/vendas/lista.tsx", "design/pages/vendas/lista-b.tsx"]);
+  let release!: () => void;
+  t.gate = new Promise((r) => (release = r));
+  saver.save("nova-venda", moved(readFlow(root, "nova-venda").frames, 7));
+  saver.forget("nova-venda");
+  deleteFlow(root, "nova-venda");
+  release(); t.gate = null;
+  await settle();
+  expect(saver.state("nova-venda")).toBeNull();
+  expect(saver.pendingCount()).toBe(0);
 });

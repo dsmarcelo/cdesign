@@ -682,7 +682,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (!m[1]) return json({ flow: createFlow(root, typeof b.title === "string" ? b.title : "Untitled") });
         if (m[2]) { deleteFlow(root, m[1]); return json({ ok: true }); }
         return json({ flow: updateFlow(root, m[1], b) });
-      } catch (e) { return json({ error: (e as Error).message }, 400); }
+      } catch (e) { return json({ error: (e as Error).message, ...((e as { conflict?: boolean }).conflict ? { conflict: true } : {}) }, (e as { conflict?: boolean }).conflict ? 409 : 400); }
     }
     if (p === "/__cd/style-options") {
       const safe = <T,>(f: () => T[]) => { try { return f(); } catch { return []; } };
