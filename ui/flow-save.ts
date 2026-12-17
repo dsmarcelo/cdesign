@@ -157,10 +157,12 @@ export class FlowSaver {
     const stale = previous && placementVersion(previous) !== placementVersion(e.pending ?? e.confirmed);
     e.pending = frames;
     if (stale) this.conflict(e);
-    if (e.status === "conflict" || e.status === "invalid") return this.emit();
+    if (e.status === "conflict") return this.emit();
     // After an ambiguous failure the last write may have landed: retry refetches first.
     if (e.status === "unsaved") return void this.retry(id);
+    // A new edit may correct a rejected one: it is written against the same base.
     e.status = "saving";
+    e.error = undefined;
     this.emit();
     void this.flush(id);
   }
@@ -168,7 +170,7 @@ export class FlowSaver {
   private async flush(id: string) {
     const e = this.flows.get(id);
     if (!e || e.busy || !e.pending || e.status === "conflict" || e.status === "invalid") return;
-    if (same(e.pending, e.confirmed)) { e.pending = null; e.status = null; this.emit(); return; }
+    if (same(e.pending, e.confirmed)) { e.pending = null; e.status = null; e.error = undefined; this.emit(); return; }
     const sent = e.pending;
     e.busy = true;
     e.sent = sent;
@@ -188,6 +190,8 @@ export class FlowSaver {
     }
     const f = r as Extract<Reply, { ok: false }>;
     if (f.kind !== "network") e.sent = null; // the server rejected it
+    // Edited again while a rejected layout was out: try the newer one, once. The same payload is never resent.
+    if (!conflicted && f.kind === "invalid" && e.pending !== sent) return void this.flush(id);
     if (!conflicted) { e.status = f.kind === "network" ? "unsaved" : f.kind; e.error = f.error; }
     this.emit();
   }
@@ -243,6 +247,7 @@ export class FlowSaver {
     if (server === undefined) e.error = UNREACHABLE;
     else if (e.pending === dropped) this.settle(e, server);
     this.emit();
+    await this.flush(id); // a correction made during the fetch
   }
 
   /** Conflict resolution after comparing: write the local layout over the latest server layout. */

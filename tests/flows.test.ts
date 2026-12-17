@@ -436,3 +436,51 @@ test("flow saver ignores delayed data, catches up on skipped echoes and rejects 
   expect(t.posts).toBe(posts);
   expect(readFlow(root, "nova-venda").frames[0].x).toBe(-99);
 });
+
+test("flow saver writes a correction after a rejection against the original base, without looping", async () => {
+  for (const during of [false, true]) {
+    const { root } = project();
+    const { t, transport } = diskTransport(root);
+    const saver = new FlowSaver(transport);
+    saver.receive({ flows: listFlows(root) });
+    const base = readFlow(root, "nova-venda").frames;
+    let release!: () => void;
+    if (during) t.gate = new Promise((r) => (release = r));
+    saver.save("nova-venda", moved(base, 200)); // overlaps the second frame
+    if (during) { saver.save("nova-venda", moved(base, -20)); t.gate = null; release(); }
+    await settle();
+    if (!during) {
+      expect(saver.state("nova-venda")?.status).toBe("invalid");
+      saver.receive({ flows: listFlows(root) });
+      await saver.retry("nova-venda");
+      expect(t.posts).toBe(1);
+      saver.save("nova-venda", moved(base, -20));
+      await settle();
+    }
+    expect(t.posts).toBe(2);
+    expect(saver.state("nova-venda")).toBeNull();
+    expect(readFlow(root, "nova-venda").frames[0].x).toBe(-20);
+  }
+});
+
+test("flow saver stops on an invalid correction and never corrects over another viewer's write", async () => {
+  const { root } = project();
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  let release!: () => void;
+  t.gate = new Promise((r) => (release = r));
+  saver.save("nova-venda", moved(base, 200));
+  saver.save("nova-venda", moved(base, 210));
+  t.gate = null; release();
+  await Bun.sleep(30);
+  expect(t.posts).toBe(2);
+  expect(saver.state("nova-venda")?.status).toBe("invalid");
+
+  updateFlow(root, "nova-venda", { frames: moved(base, -99) });
+  saver.save("nova-venda", moved(base, -20)); // no SSE echo yet: the server's version check catches it
+  await settle();
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  expect(readFlow(root, "nova-venda").frames[0].x).toBe(-99);
+});
