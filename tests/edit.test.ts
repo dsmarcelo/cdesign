@@ -99,7 +99,7 @@ test("HTML: class and style attributes, self-closing components and instance ove
 });
 
 test("daemon undo keeps the entry on conflict, missing file and empty history, retries once, and discards stale steps", async () => {
-  const { rmSync, existsSync } = await import("node:fs");
+  const { rmSync, existsSync, chmodSync } = await import("node:fs");
   const { projectId } = await import("../src/store");
   const { root, read } = project("react", false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
   const home = mkdtempSync(join(tmpdir(), "cdesign-edit-home-"));
@@ -129,12 +129,34 @@ test("daemon undo keeps the entry on conflict, missing file and empty history, r
     expect(a).toMatchObject({ ok: true, undo: 1 });
     expect(b).toMatchObject({ ok: true, undo: 0 });
     expect(read(f)).toBe(original);
-    // stale top entry can be discarded; the file is untouched
-    expect((await call("edit", { file: f, cdId: "2:1", changes: [{ prop: "color", value: "#333333" }] })).undo).toBe(1);
-    writeFileSync(join(root, f), "export default function Home(){return <p/>}");
-    expect(await call("edit/undo")).toMatchObject({ code: "conflict", undo: 1 });
-    expect(await call("edit/undo/discard")).toMatchObject({ ok: true, file: f, undo: 0 });
-    expect(read(f)).toBe("export default function Home(){return <p/>}");
+    // failed write keeps the entry; retry after the file is writable succeeds once
+    const w = await call("edit", { file: f, cdId: "2:1", changes: [{ prop: "color", value: "#444444" }] });
+    const afterW = read(f);
+    chmodSync(join(root, f), 0o444);
+    if (process.getuid?.() !== 0) {
+      expect(await call("edit/undo", { id: w.id })).toMatchObject({ ok: false, code: "write", file: f, undo: 1, id: w.id, status: 500 });
+      expect(read(f)).toBe(afterW);
+    }
+    chmodSync(join(root, f), 0o644);
+    expect(await call("edit/undo", { id: w.id })).toMatchObject({ ok: true, undo: 0, id: null });
+    expect(read(f)).toBe(original);
+    expect(await call("edit/undo", { id: w.id })).toMatchObject({ ok: false, code: "empty" });
+    // A sees a conflict, B makes a newer edit: A's bound retry/discard are refused, history and disk unchanged
+    const a1 = await call("edit", { file: f, cdId: "2:1", changes: [{ prop: "color", value: "#333333" }] });
+    writeFileSync(join(root, f), read(f) + "// ext\n");
+    expect(await call("edit/undo", { id: a1.id })).toMatchObject({ code: "conflict", undo: 1, id: a1.id });
+    const b1 = await call("edit", { file: f, cdId: "3:1", changes: [{ prop: "color", value: "#555555" }] });
+    expect(b1).toMatchObject({ ok: true, undo: 2 });
+    const afterB = read(f);
+    expect(await call("edit/undo/discard", { id: a1.id })).toMatchObject({ ok: false, code: "stale", undo: 2, id: b1.id, status: 409 });
+    expect(await call("edit/undo", { id: a1.id })).toMatchObject({ ok: false, code: "stale", undo: 2, id: b1.id });
+    expect(await call("edit/undo/discard")).toMatchObject({ ok: false, code: "stale", undo: 2 });
+    expect(read(f)).toBe(afterB);
+    // discard is bound and happens once; a double discard is refused
+    expect(await call("edit/undo/discard", { id: b1.id })).toMatchObject({ ok: true, file: f, undo: 1, id: a1.id });
+    expect(await call("edit/undo/discard", { id: b1.id })).toMatchObject({ ok: false, code: "stale", undo: 1 });
+    expect(await call("edit/undo/discard", { id: a1.id })).toMatchObject({ ok: true, undo: 0, id: null });
+    expect(read(f)).toBe(afterB);
     expect(await call("edit/undo")).toMatchObject({ code: "empty" });
   } finally { daemon.kill(); await daemon.exited; rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });

@@ -268,7 +268,7 @@
     const hasText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
     const bg0 = resolve(cs0.backgroundColor);
     const state = insp = {
-      el, box, info: null, orig: {}, saved: new Set(), failed: {}, filter: "", status: again?.status ?? null,
+      el, box, info: null, orig: {}, saved: new Set(), failed: {}, filter: "", status: again?.status ?? null, undoId: again?.undoId ?? null,
       prop: again?.prop ?? (hasText || !(bg0 && bg0[3]) ? "color" : "background-color"),
       scope: "element", obs: new MutationObserver(() => render()),
     };
@@ -297,7 +297,7 @@
     el.style.setProperty(prop, value, "important");
   }
   // after a saved edit the file watcher reloads the page: reopen this panel there
-  const remember = (s) => ss.set(REOPEN, JSON.stringify({ file: fileOf(s.el), cdId: s.el.getAttribute("data-cd-id"), prop: s.prop, scope: s.scope, status: s.status, pos: [s.box.offsetLeft, s.box.offsetTop], at: Date.now() }));
+  const remember = (s) => ss.set(REOPEN, JSON.stringify({ file: fileOf(s.el), cdId: s.el.getAttribute("data-cd-id"), prop: s.prop, scope: s.scope, status: s.status, undoId: s.undoId, pos: [s.box.offsetLeft, s.box.offsetTop], at: Date.now() }));
   function reopen(el) {
     const r = JSON.parse(ss.get(REOPEN) || "null");
     ss.set(REOPEN, null);
@@ -317,7 +317,9 @@
     if (r.ok) {
       s.saved.add(ch.prop);
       delete s.failed[ch.prop];
-      s.status = { kind: "ok", text: `${LABEL[ch.prop]} → ${label} · saved to ${r.file}`, undo: true };
+      // a no-op save has no step of its own: stay bound to the one this panel already had
+      if (r.id) s.undoId = r.id;
+      s.status = { kind: "ok", text: `${LABEL[ch.prop]} → ${label} · saved to ${r.file}`, undo: !!s.undoId };
       remember(s);
     } else {
       s.failed[ch.prop] = { ...ch, label };
@@ -427,8 +429,13 @@
     const fw = box.querySelector(".fw");
     fw.onchange = () => commit({ prop: "font-weight", value: fw.value }, fw.value, fw.selectedOptions[0].textContent);
     const undoCall = async (path) => {
-      const r = await fetch(path, { method: "POST" }).then((r) => r.json()).catch((e) => ({ ok: false, code: "network", reason: String(e) }));
+      if (s.undoing) return null; // a double click must not report its own first request as a newer edit
+      s.undoing = true;
+      const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: s.undoId || null }) }).then((r) => r.json()).catch((e) => ({ ok: false, code: "network", reason: String(e) }));
+      s.undoing = false;
       if (insp !== s) return null;
+      // follow the server's top entry so the next Undo targets what is actually there, never a newer edit made elsewhere
+      if (r.ok) s.undoId = r.id;
       return r;
     };
     box.querySelector(".undo").onclick = async () => {
@@ -436,18 +443,23 @@
       if (!r) return;
       if (r.ok) s.status = { kind: "ok", text: r.undo > 0 ? `Undone in ${r.file}` : `Undone in ${r.file} · nothing left to undo`, undo: r.undo > 0 };
       else if (r.code === "empty") s.status = { kind: "err", text: "Nothing to undo", undo: false };
+      else if (r.code === "stale") s.status = { kind: "err", text: "Undo skipped: a newer edit was made since. Nothing was changed.", undo: false };
       // the step stays in history: retry after restoring the file, or discard it
       else if (r.code === "conflict") s.status = { kind: "err", text: `Undo blocked: ${r.file} changed since that edit. Restore it and retry, or discard this step.`, undo: true, stale: true };
       else if (r.code === "missing") s.status = { kind: "err", text: `Undo blocked: ${r.file} is missing. Restore it and retry, or discard this step.`, undo: true, stale: true };
       else s.status = { kind: "err", text: `Undo failed${r.file ? ` in ${r.file}` : ""}: ${r.reason}. Retry, or discard this step.`, undo: true, stale: !!r.file };
-      if (r.ok) { for (const p of Object.keys(s.orig)) s.saved.delete(p); remember(s); }
+      if (r.ok) for (const p of Object.keys(s.orig)) s.saved.delete(p);
+      remember(s); // an external change reloads the page; keep the outcome and its bound step visible
       render();
     };
     const dis = box.querySelector(".discard");
     if (dis) dis.onclick = async () => {
       const r = await undoCall("/__cd/edit/undo/discard");
       if (!r) return;
-      s.status = r.ok ? { kind: "ok", text: `Discarded the undo step for ${r.file}${r.undo ? "" : " · nothing left to undo"}`, undo: r.undo > 0 } : { kind: "err", text: "Nothing to undo", undo: false };
+      s.status = r.ok ? { kind: "ok", text: `Discarded the undo step for ${r.file}${r.undo ? "" : " · nothing left to undo"}`, undo: r.undo > 0 }
+        : r.code === "stale" ? { kind: "err", text: "Discard skipped: a newer edit was made since. Nothing was changed.", undo: false }
+        : { kind: "err", text: "Nothing to undo", undo: false };
+      remember(s);
       render();
     };
     box.querySelector(".go").onclick = async () => {

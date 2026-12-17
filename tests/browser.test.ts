@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, cpSync, symlinkSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, symlinkSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { projectId } from "../src/store";
@@ -518,6 +518,55 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     expect(blocked).toContain(attrs.file); expect(blocked).toContain("changed since that edit");
     expect(await ev("!!document.querySelector('.__cd-insp .discard') && !document.querySelector('.__cd-insp .undo').disabled")).toBe(true);
     expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited + "\n// external\n");
+    // A newer edit made elsewhere (B) makes the visible Discard stale: clicking it changes neither history nor disk
+    const api = async (p: string, body: unknown) => await (await fetch(`${base}/__cd/${p}`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)})).json() as any;
+    const b = await api("edit", {file: attrs.file, cdId: attrs.id, changes: [{prop: "font-size", value: "21px"}]});
+    expect(b.ok).toBe(true);
+    const afterB = readFileSync(join(root, attrs.file), "utf8");
+    await Bun.sleep(400);
+    await until(() => ev("!!document.querySelector('.__cd-insp .discard')"));
+    await ev("document.querySelector('.__cd-insp .discard').click()");
+    expect(await until(() => ev("document.querySelector('.__cd-insp .status.err')?.textContent.includes('Discard skipped') && document.querySelector('.__cd-insp .status').textContent"))).toContain("Nothing was changed");
+    expect(await ev("document.querySelector('.__cd-insp .undo').disabled")).toBe(true);
+    expect(await api("edit/undo/discard", {})).toMatchObject({ok: false, code: "stale", undo: b.undo, id: b.id});
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(afterB);
+    expect((await api("edit/undo/discard", {id: b.id})).ok).toBe(true);
+    writeFileSync(join(root, attrs.file), edited);
+    await Bun.sleep(400);
+    // Inspector buttons on a fresh step: failed write keeps it, retry undoes once, a double Discard drops one step
+    const status = (kind: string, text: string) => until(() => ev(`document.querySelector('.__cd-insp .status.${kind}')?.textContent.includes(${JSON.stringify(text)})`));
+    const press = (cls: string) => ev(`document.querySelector('.__cd-insp .${cls}').click()`);
+    const weight = async (value: string, has: string) => {
+      await until(() => ev("!!document.querySelector('.__cd-insp .fw')"));
+      await ev(`(w => { w.value='${value}'; w.dispatchEvent(new Event('change')); })(document.querySelector('.__cd-insp .fw'))`);
+      await until(() => readFileSync(join(root, attrs.file), "utf8").includes(has));
+      await Bun.sleep(400); // the file watcher reloads the page and reopens the panel
+      await status("ok", "saved to");
+    };
+    await weight("500", "font-medium");
+    const medium = readFileSync(join(root, attrs.file), "utf8");
+    if (process.getuid?.() !== 0) {
+      chmodSync(join(root, attrs.file), 0o444);
+      await press("undo");
+      await status("err", "Undo failed");
+      expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium);
+      chmodSync(join(root, attrs.file), 0o644);
+      await Bun.sleep(400);
+    }
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    await weight("500", "font-medium");
+    writeFileSync(join(root, attrs.file), medium + "\n// external\n");
+    await Bun.sleep(400);
+    await press("undo");
+    await status("err", "Undo blocked");
+    await ev("(d => { d.click(); d.click(); })(document.querySelector('.__cd-insp .discard'))");
+    await status("ok", "Discarded the undo step");
+    await Bun.sleep(200);
+    expect(await ev("document.querySelector('.__cd-insp .status').textContent")).toContain("Discarded");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium + "\n// external\n");
     writeFileSync(join(root, attrs.file), edited);
     await Bun.sleep(400);
     for (let i = 0; i < 2 && readFileSync(join(root, attrs.file), "utf8") !== button; i++) expect((await (await fetch(`${base}/__cd/edit/undo`, {method: "POST"})).json() as any).ok).toBe(true);
