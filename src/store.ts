@@ -104,7 +104,8 @@ export function writeProjects(roots: string[]) {
 /** No access control: anyone who knows the domain can open it */
 export type TunnelConfig =
   | { provider: "ngrok"; domain: string; port: number }
-  | { provider: "cloudflare"; domain: string; token: string; port: number };
+  | { provider: "cloudflare"; domain: string; token: string; port: number }
+  | { provider: "tailscale"; domain?: string; port: number; httpsPort?: number };
 const tunnelPath = () => join(homeDir(), "tunnel.json");
 export function readTunnelConfig(): TunnelConfig | null {
   try { return JSON.parse(readFileSync(tunnelPath(), "utf8")) as TunnelConfig; } catch { return null; }

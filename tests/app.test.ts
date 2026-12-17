@@ -132,3 +132,91 @@ test("restart replaces the daemon on the same port, keeps the tunnel alive, and 
     rmSync(home, { recursive: true, force: true });
   }
 }, 20000);
+
+test("tailscale tunnel set auto-detects domain and starts tailscale serve on the configured https port", async () => {
+  const home = mkdtempSync(join(tmpdir(), "cdesign-ts-"));
+  const argsFile = join(home, "ts-args");
+  const fake = join(home, "tailscale");
+  writeFileSync(fake, `#!/bin/sh
+if [ "$1" = "status" ]; then
+  echo '{"Self":{"DNSName":"box.tail1234.ts.net."}}'
+  exit 0
+fi
+printf '%s\\n' "$@" > "${argsFile}"
+echo "Available within your tailnet:"
+echo ""
+echo "https://box.tail1234.ts.net:8443/"
+echo "|-- proxy http://127.0.0.1:4748"
+exec sleep 300
+`);
+  chmodSync(fake, 0o755);
+
+  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const localPort = probe.port!;
+  probe.stop(true);
+
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  const env = { ...process.env, PATH: `${home}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" };
+  let daemon: ReturnType<typeof Bun.spawn> | null = null;
+  let tsPid = 0;
+  try {
+    const set = Bun.spawnSync([process.execPath, cli, "tunnel", "set", "--provider", "tailscale", "--port", String(localPort), "--https-port", "8443"], { env, stderr: "pipe" });
+    expect(set.exitCode).toBe(0);
+    expect(set.stdout.toString()).toContain("https://box.tail1234.ts.net:8443");
+
+    const cfg = JSON.parse(readFileSync(join(home, "tunnel.json"), "utf8")) as { provider: string; domain?: string; port: number; httpsPort?: number };
+    expect(cfg).toEqual({ provider: "tailscale", domain: "box.tail1234.ts.net", port: localPort, httpsPort: 8443 });
+
+    const show = Bun.spawnSync([process.execPath, cli, "tunnel", "show"], { env, stderr: "pipe" });
+    expect(show.exitCode).toBe(0);
+    expect(show.stdout.toString()).toContain("https://box.tail1234.ts.net:8443");
+    expect(show.stdout.toString()).toContain("tailnet only");
+
+    daemon = Bun.spawn([process.execPath, cli, "daemon", "--port", "0"], { env, stdout: "ignore", stderr: "pipe" });
+    let port = 0;
+    for (let i = 0; i < 100 && !port; i++) {
+      try { port = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")).port; } catch { await Bun.sleep(50); }
+    }
+    expect(port).toBeGreaterThan(0);
+
+    const base = `http://127.0.0.1:${port}`;
+    const started = await (await fetch(base + "/__cd/tunnel", { method: "POST" })).json() as { url?: string; error?: string };
+    expect(started.url).toBe("https://box.tail1234.ts.net:8443");
+    expect(readFileSync(argsFile, "utf8").trim().split("\n")).toEqual(["serve", "--https=8443", `http://127.0.0.1:${localPort}`]);
+
+    const runtime = JSON.parse(readFileSync(join(home, "tunnel-runtime.json"), "utf8")) as { pid: number; url: string };
+    tsPid = runtime.pid;
+    expect(runtime.url).toBe("https://box.tail1234.ts.net:8443");
+
+    const stopped = await fetch(base + "/__cd/tunnel/stop", { method: "POST" });
+    expect(stopped.ok).toBe(true);
+    expect((await (await fetch(base + "/__cd/tunnel")).json()).url).toBeNull();
+
+    // Changing tunnel config and running `restart` must replace the old tunnel instead of adopting it.
+    const startedAgain = await (await fetch(base + "/__cd/tunnel", { method: "POST" })).json() as { url?: string };
+    expect(startedAgain.url).toBe("https://box.tail1234.ts.net:8443");
+    const beforeRestart = JSON.parse(readFileSync(join(home, "tunnel-runtime.json"), "utf8")) as { pid: number; url: string };
+    tsPid = beforeRestart.pid;
+
+    const fakeCf = join(home, "cloudflared");
+    writeFileSync(fakeCf, "#!/bin/sh\necho https://switched.trycloudflare.com >&2\nexec sleep 300\n");
+    chmodSync(fakeCf, 0o755);
+    expect(Bun.spawnSync([process.execPath, cli, "tunnel", "unset"], { env, stderr: "pipe" }).exitCode).toBe(0);
+
+    const restarted = Bun.spawnSync([process.execPath, cli, "restart", "--port", String(port)], { env, stderr: "pipe" });
+    expect(restarted.exitCode).toBe(0);
+    expect(restarted.stdout.toString()).toContain("https://switched.trycloudflare.com");
+    const afterRestart = JSON.parse(readFileSync(join(home, "tunnel-runtime.json"), "utf8")) as { pid: number; url: string };
+    tsPid = afterRestart.pid;
+    expect(afterRestart.pid).not.toBe(beforeRestart.pid);
+    expect(afterRestart.url).toBe("https://switched.trycloudflare.com");
+
+    expect(Bun.spawnSync([process.execPath, cli, "close", "--all"], { env, stderr: "pipe" }).exitCode).toBe(0);
+    daemon = null;
+    tsPid = 0;
+  } finally {
+    if (tsPid) try { process.kill(tsPid); } catch { /* already gone */ }
+    if (daemon) { daemon.kill(); await daemon.exited; }
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20000);

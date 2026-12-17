@@ -419,17 +419,44 @@ switch (cmd) {
       const sub = rest.shift();
       const cfg = readTunnelConfig();
       if (sub === "show") {
-        console.log(cfg ? `fixed tunnel domain: https://${cfg.domain} (${cfg.provider}, local port ${cfg.port})` : "no fixed domain: `cdesign tunnel` uses a random cloudflared quick-tunnel URL. Set one with `cdesign tunnel set`.");
+        if (!cfg) console.log("no fixed domain: `cdesign tunnel` uses a random cloudflared quick-tunnel URL. Set one with `cdesign tunnel set`.");
+        else if (cfg.provider === "tailscale") {
+          const hp = cfg.httpsPort ?? cfg.port;
+          const loc = cfg.domain ? `https://${cfg.domain}${hp === 443 ? "" : `:${hp}`}` : `https://<node>.<tailnet>.ts.net${hp === 443 ? "" : `:${hp}`}`;
+          console.log(`fixed tunnel domain: ${loc} (tailscale, https port ${hp}, local port ${cfg.port}, tailnet only)`);
+        } else console.log(`fixed tunnel domain: https://${cfg.domain} (${cfg.provider}, local port ${cfg.port})`);
         break;
       }
       if (sub === "unset") { writeTunnelConfig(null); console.log("fixed domain removed; `cdesign tunnel` uses a random quick-tunnel URL again"); break; }
       const provider = flag("--provider") ?? "ngrok", domain = (flag("--domain") ?? flag("--hostname") ?? "").replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
       const token = flag("--token"), port = +(flag("--port") ?? 4748);
+      const httpsPortRaw = flag("--https-port"), httpsPort = httpsPortRaw ? +httpsPortRaw : port;
       const fail = (m: string): never => { console.error(m); process.exit(1); };
-      if (provider !== "ngrok" && provider !== "cloudflare") fail("--provider must be ngrok or cloudflare");
+      if (provider !== "ngrok" && provider !== "cloudflare" && provider !== "tailscale") fail("--provider must be ngrok, cloudflare, or tailscale");
+      if (!(port > 1023 && port < 65536)) fail("--port must be between 1024 and 65535");
+      if (provider === "tailscale") {
+        if (!(Number.isInteger(httpsPort) && httpsPort >= 1 && httpsPort < 65536)) fail("--https-port must be between 1 and 65535");
+        if (domain && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain)) fail("invalid --domain, e.g. --domain my-box.tail1234.ts.net");
+        let resolvedDomain = domain || undefined;
+        if (!resolvedDomain) {
+          try {
+            const r = Bun.spawnSync(["tailscale", "status", "--json"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+            if (r.exitCode === 0) {
+              const dns = (JSON.parse(r.stdout.toString()) as { Self?: { DNSName?: string } }).Self?.DNSName;
+              if (dns) resolvedDomain = dns.replace(/\.$/, "").toLowerCase();
+            }
+          } catch { /* tailscale may not be installed or running yet */ }
+        }
+        writeTunnelConfig({ provider: "tailscale", ...(resolvedDomain ? { domain: resolvedDomain } : {}), port, httpsPort });
+        const url = `https://${resolvedDomain ?? "<node>.<tailnet>.ts.net"}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
+        console.log(`fixed tunnel saved: ${url} (tailscale, tailnet only)
+Run \`cdesign tunnel\` (or \`cdesign restart\`) to serve the viewer at it on your tailnet.
+Only devices signed into your Tailscale network can reach it.
+Needs Tailscale running with Serve enabled${process.platform === "linux" ? " (on Linux, run `sudo tailscale set --operator=$USER` once so cdesign can run `tailscale serve` without sudo)" : ""}.`);
+        break;
+      }
       if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain)) fail("give the domain with --domain, e.g. --domain my-name.ngrok-free.dev");
       if (provider === "cloudflare" && !token) fail("--provider cloudflare needs --token <tunnel token> (Zero Trust > Networks > Tunnels)");
-      if (!(port > 1023 && port < 65536)) fail("--port must be between 1024 and 65535");
       writeTunnelConfig(provider === "ngrok" ? { provider, domain, port } : { provider: "cloudflare", domain, token: token!, port });
       console.log(`fixed tunnel domain saved: https://${domain} (${provider})
 Run \`cdesign tunnel\` to share the viewer (all your open projects, switchable from the header) at it.\nNo auth: anyone who knows https://${domain} can view your open projects and send comments to your agent while the tunnel runs.${provider === "cloudflare" ? `
@@ -864,7 +891,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   app                                   open the project picker and start the tunnel (used by the desktop launcher)
   open [dir] [--mode react|html] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--browser] [--tunnel] [--full]  open the viewer (in the desktop app when it runs; --browser or CDESIGN_BROWSER=1 forces the system browser) with compact agent directions; --full opts into the old guide/inventories
   tunnel [dir] | tunnel stop [dir]      share the project (random link, no auth): fixed domain if set, else a random cloudflared quick tunnel
-  tunnel set --provider ngrok --domain <name.ngrok-free.dev> | --provider cloudflare --hostname <h> --token <t> [--port n]
+  tunnel set --provider tailscale [--https-port n] [--port n] | --provider ngrok --domain <name.ngrok-free.dev> | --provider cloudflare --hostname <h> --token <t> [--port n]
                                         use a fixed domain; tunnel show | tunnel unset
   close [dir] [--all]                   close the project in the viewer; --all stops the viewer for every project
   page                                  what the user has open in the viewer (page + selected element)

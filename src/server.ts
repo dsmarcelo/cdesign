@@ -146,7 +146,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   });
 
   // ----- tunnel: a second listener for the whole viewer (every project, switchable in the UI), exposed by `cloudflared` quick tunnel (random URL) or the fixed domain from `tunnel set`; no auth: whoever has the link can open it -----
-  type Tunnel = { url: string; pid: number; port: number; srv: ReturnType<typeof Bun.serve>; proc?: ReturnType<typeof Bun.spawn> };
+  type Tunnel = { url: string; pid: number; port: number; srv: ReturnType<typeof Bun.serve>; proc?: ReturnType<typeof Bun.spawn>; configHash: string };
   let tunnel: Tunnel | null = null;
   let tunnelStarting: Promise<Tunnel> | null = null;
   let tunnelError = "";
@@ -189,8 +189,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     tunnel = null;
     t.srv.stop(true);
     if (preserveProcess) {
-      const cfg = readTunnelConfig();
-      writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: tunnelConfigHash(cfg) });
+      writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: t.configHash });
       return;
     }
     try { process.kill(t.pid); } catch { /* already gone */ }
@@ -209,7 +208,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     try {
       const srv = await bindTunnelPort(saved.port, false);
       tunnelHome = saved.home ?? "";
-      tunnel = { url: saved.url, pid: saved.pid, port: srv.port!, srv };
+      tunnel = { url: saved.url, pid: saved.pid, port: srv.port!, srv, configHash: saved.configHash };
     } catch {
       try { process.kill(saved.pid); } catch { /* ignore */ }
       writeTunnelRuntime(null);
@@ -220,19 +219,29 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (tunnel) return tunnel;
     const cfg = readTunnelConfig(); // fixed domain, else a random quick tunnel
     const srv = await bindTunnelPort(cfg?.port ?? DEFAULT_TUNNEL_PORT, !cfg);
-    const bin = cfg?.provider === "ngrok" ? "ngrok" : "cloudflared";
+    const bin = cfg?.provider === "ngrok" ? "ngrok" : cfg?.provider === "tailscale" ? "tailscale" : "cloudflared";
+    const tsHttpsPort = cfg?.provider === "tailscale" ? (cfg.httpsPort ?? cfg.port) : 0;
     const args =
       cfg?.provider === "ngrok" ? ["http", `--url=https://${cfg.domain}`, "--log=stdout", "--log-format=json", String(srv.port)]
       : cfg?.provider === "cloudflare" ? ["tunnel", "--no-autoupdate", "run", "--token", cfg.token]
+      : cfg?.provider === "tailscale" ? ["serve", `--https=${tsHttpsPort}`, `http://127.0.0.1:${srv.port}`]
       : ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${srv.port}`];
-    // what the tool prints when the tunnel is up (quick tunnels also print their random URL)
-    const ready = cfg?.provider === "ngrok" ? /started tunnel|obj=tunnels/ : cfg?.provider === "cloudflare" ? /Registered tunnel connection/ : /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+    // what the tool prints when the tunnel is up (quick tunnels and tailscale also print their URL)
+    const ready =
+      cfg?.provider === "ngrok" ? /started tunnel|obj=tunnels/
+      : cfg?.provider === "cloudflare" ? /Registered tunnel connection/
+      : cfg?.provider === "tailscale" ? /https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?/i
+      : /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
     let proc: ReturnType<typeof Bun.spawn>;
     try {
-      proc = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: bin === "ngrok" ? "pipe" : "ignore", stderr: "pipe", detached: true });
+      proc = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: bin === "cloudflared" ? "ignore" : "pipe", stderr: "pipe", detached: true });
     } catch {
       srv.stop(true);
-      throw new Error(bin === "ngrok" ? "ngrok not found. Install it: https://ngrok.com/download (then `ngrok config add-authtoken <token>`)" : "cloudflared not found. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/");
+      throw new Error(
+        bin === "ngrok" ? "ngrok not found. Install it: https://ngrok.com/download (then `ngrok config add-authtoken <token>`)"
+        : bin === "tailscale" ? "tailscale not found. Install it: https://tailscale.com/download"
+        : "cloudflared not found. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+      );
     }
     const url = await new Promise<string>((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`${bin} did not report a tunnel within 30s${tail ? `: ${tail.trim().slice(-300)}` : ""}`)), 30000);
@@ -245,20 +254,25 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           tail = (tail + text).slice(-2000);
           seen = (seen + text).slice(-2000);
           const m = seen.match(ready);
-          if (m) { clearTimeout(timer); ok(cfg ? `https://${cfg.domain}` : m[0]); seen = ""; }
+          if (m) {
+            clearTimeout(timer);
+            ok(cfg?.provider === "tailscale" ? m[0].toLowerCase() : cfg ? `https://${cfg.domain}` : m[0]);
+            seen = "";
+          }
         }
       };
       watch(proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
-      if (bin === "ngrok") watch(proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
+      if (bin !== "cloudflared") watch(proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     }).catch((e) => {
       try { proc.kill(); } catch { /* ignore */ }
       srv.stop(true);
       throw e;
     });
     proc.unref();
-    const t: Tunnel = { url, pid: proc.pid, port: srv.port!, srv, proc };
+    const configHash = tunnelConfigHash(cfg);
+    const t: Tunnel = { url, pid: proc.pid, port: srv.port!, srv, proc, configHash };
     tunnel = t;
-    writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: tunnelConfigHash(cfg) });
+    writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash });
     proc.exited.then(() => tunnel === t && stopTunnel());
     return t;
   }

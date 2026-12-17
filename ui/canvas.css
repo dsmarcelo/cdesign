@@ -138,7 +138,7 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
 .page-bar .grp{flex:none;gap:2px}
 
 @media (max-width:700px){
-  #map{grid-area:2/1}
+  #map{grid-area:1/1}
   .cv-toolbar{left:8px;padding:3px}
   .cv-toolbar button{width:36px;height:36px}
   .cv-toolbar .sep{margin:2px 0}

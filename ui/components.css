@@ -52,7 +52,7 @@ html[data-theme=dark] .cmp-frame{background:#000}
 .cmp-used{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
 .cmp-used button{width:100%;text-align:left;border:0;background:none;padding:4px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:700px){
-  #cmp{grid-area:2/1}
+  #cmp{grid-area:1/1}
   .cmp-insp{position:fixed;inset:auto 0 0 0;max-height:45vh;border-left:0;border-top:1px solid #262626;z-index:20}
   .cmp-head{left:8px;right:8px;justify-content:flex-end;flex-wrap:wrap}
   .cmp-sheet{padding:56px 16px 48px}
