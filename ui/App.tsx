@@ -596,13 +596,18 @@ export function App() {
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
+  const mapSeqRef = useRef({ sent: 0, applied: 0 });
   const fetchMap = useCallback(async (force = false) => {
+    const seq = ++mapSeqRef.current.sent, since = flowSaver.stamp();
     const d: FlowsData | null = await fetch("/__cd/flows").then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!d) return { changed: false, hasFlows: false };
+    // Responses can arrive out of order: never apply one older than what is already shown.
+    if (seq < mapSeqRef.current.applied) return { changed: false, hasFlows: d.flows.length > 0 };
+    mapSeqRef.current.applied = seq;
     const key = JSON.stringify(d);
     const changed = key !== mapKeyRef.current;
     mapKeyRef.current = key;
-    flowSaver.receive(d);
+    flowSaver.receive(d, since);
     if (changed || force) setFlowsData(d);
     return { changed, hasFlows: d.flows.length > 0 };
   }, [flowSaver]);
@@ -639,7 +644,7 @@ export function App() {
   );
 
   const saveFrames = useCallback(
-    (id: string, frames: FlowFrame[]) => flowSaver.save(id, frames),
+    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => flowSaver.save(id, frames, previous),
     [flowSaver]
   );
 
@@ -1359,6 +1364,7 @@ export function App() {
                 ) : (
                   <span>{f.title}</span>
                 )}
+                <FlowSaveMark state={flowSaver.state(f.id)} />
                 <button
                   type="button"
                   className="x"
@@ -1861,6 +1867,13 @@ export function App() {
       <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
     </>
   );
+}
+
+/** Marks a tab whose layout did not save, so a failure on an inactive tab is not missed. */
+function FlowSaveMark({ state }: { state: ReturnType<FlowSaver["state"]> }) {
+  if (!state || state.status === "saving") return null;
+  const label = state.status === "conflict" ? "Layout conflict" : state.status === "unsaved" ? "Unsaved layout" : "Layout not saved";
+  return <span className="flow-mark" role="img" aria-label={label} title={label}>!</span>;
 }
 
 /** Save state of the active flow's layout: saving, unsaved (retry) or conflict/invalid (reload or reapply). */

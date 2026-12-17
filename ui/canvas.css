@@ -313,3 +313,4 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .flow-save{flex:none;display:flex;align-items:center;gap:6px;margin:0 8px;font-size:12px;color:var(--muted,#888);white-space:nowrap}
 .flow-save.unsaved,.flow-save.conflict,.flow-save.invalid{color:#c2410c}
 .flow-save button{font:inherit;padding:2px 8px;border-radius:6px;border:1px solid currentColor;background:none;color:inherit;cursor:pointer}
+.flow-mark{margin-left:4px;color:#c2410c;font-weight:700}

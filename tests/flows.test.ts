@@ -329,3 +329,110 @@ test("flow saver ignores replies for deleted flows and keeps stack metadata", as
   expect(saver.state("nova-venda")).toBeNull();
   expect(saver.pendingCount()).toBe(0);
 });
+
+/** A saver whose move failed offline, after which another viewer moved the same frame. */
+async function unsavedThenExternal() {
+  const { root } = project();
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  t.offline = true;
+  saver.save("nova-venda", moved(base, -10));
+  await settle();
+  t.offline = false;
+  updateFlow(root, "nova-venda", { frames: moved(base, -99) });
+  const x = () => readFlow(root, "nova-venda").frames[0].x;
+  return { root, t, saver, base, x };
+}
+
+test("flow saver keeps the original base when the SSE fetch delivers another viewer's write", async () => {
+  const { root, t, saver, base, x } = await unsavedThenExternal();
+  saver.receive({ flows: listFlows(root) });
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  // Neither repeated retries, another echo (reconnect) nor a new drag may write over it
+  await Promise.all([saver.retry("nova-venda"), saver.retry("nova-venda")]);
+  saver.receive({ flows: listFlows(root) });
+  saver.save("nova-venda", moved(base, -20));
+  await settle();
+  await saver.retry("nova-venda");
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  expect(x()).toBe(-99);
+  expect(t.posts).toBe(0);
+  // An unreachable server keeps the local layout for either choice
+  t.offline = true;
+  await saver.reload("nova-venda");
+  await saver.reapply("nova-venda");
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  expect(saver.pendingCount()).toBe(1);
+  t.offline = false;
+  await Promise.all([saver.reapply("nova-venda"), saver.reapply("nova-venda")]);
+  expect(t.posts).toBe(1);
+  expect(x()).toBe(-20);
+});
+
+test("flow saver retry without an SSE echo, and with a drag during its GET, still conflicts", async () => {
+  const { saver, base, x, t } = await unsavedThenExternal();
+  const retrying = saver.retry("nova-venda");
+  saver.save("nova-venda", moved(base, -20));
+  await retrying;
+  await settle();
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  expect(x()).toBe(-99);
+  expect(t.posts).toBe(0);
+});
+
+test("flow saver recognizes its own lost write under a newer drag", async () => {
+  for (const echo of [true, false]) {
+    const { root } = project();
+    const { t, transport } = diskTransport(root);
+    const saver = new FlowSaver(transport);
+    saver.receive({ flows: listFlows(root) });
+    const base = readFlow(root, "nova-venda").frames;
+    t.dropReply = true;
+    saver.save("nova-venda", moved(base, -10));
+    await settle();
+    t.dropReply = false;
+    if (echo) saver.receive({ flows: listFlows(root) });
+    saver.save("nova-venda", moved(base, -20), moved(base, -10));
+    await settle();
+    expect(saver.state("nova-venda")).toBeNull();
+    expect(readFlow(root, "nova-venda").frames[0].x).toBe(-20);
+  }
+});
+
+test("flow saver ignores delayed data, catches up on skipped echoes and rejects a stale drag", async () => {
+  const { root } = project();
+  const { t, transport } = diskTransport(root);
+  const saver = new FlowSaver(transport);
+  saver.receive({ flows: listFlows(root) });
+  const base = readFlow(root, "nova-venda").frames;
+  const view = () => saver.view({ flows: listFlows(root) }).flows[0].frames[0].x;
+
+  const since = saver.stamp(), delayed = { flows: listFlows(root) };
+  saver.save("nova-venda", moved(base, -10));
+  await settle();
+  saver.receive(delayed, since);
+  expect(saver.view(delayed).flows[0].frames[0].x).toBe(-10);
+
+  // Our write lands, another viewer writes, and the echo arrives before our reply
+  let release!: () => void;
+  const post = transport.post;
+  transport.post = async (id, body) => { const r = await post(id, body); await new Promise<void>((done) => (release = done)); return r; };
+  saver.save("nova-venda", moved(base, -20));
+  await settle();
+  updateFlow(root, "nova-venda", { frames: moved(base, -99) });
+  saver.receive({ flows: listFlows(root) });
+  release();
+  await settle();
+  transport.post = post;
+  expect(view()).toBe(-99);
+
+  // A drag that started from the layout shown before that change arrived
+  const posts = t.posts;
+  saver.save("nova-venda", moved(base, -30), moved(base, -20));
+  await settle();
+  expect(saver.state("nova-venda")?.status).toBe("conflict");
+  expect(t.posts).toBe(posts);
+  expect(readFlow(root, "nova-venda").frames[0].x).toBe(-99);
+});
