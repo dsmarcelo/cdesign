@@ -21,7 +21,7 @@ import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { loadReviews, removeReview, saveReview } from "./review-store";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
-import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, REVIEW_CATEGORIES, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewCategory, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
+import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, REVIEW_CATEGORIES, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ApplyPlan, type ApplyReport, type ReviewAction, type ReviewCategory, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const BATCH_SIZE = 5;
@@ -537,7 +537,7 @@ export class DesignReview {
 
   view(id: string): ReviewSession {
     const s = this.get(id);
-    const { scopeLabel, frames, status, error, findings, warnings, category, canceled } = s;
+    const { scopeLabel, frames, status, error, findings, warnings, category, canceled, lastApplyReport } = s;
     const notes = s.noteLinks && this.notes(s);
     const { startedAt, activityAt, ...live } = s.live;
     const running = !canceled && !s.closed && (status === "capturing" || status === "reviewing");
@@ -549,6 +549,7 @@ export class DesignReview {
       ...(category ? { category } : {}),
       ...(canceled ? { canceled: true } : {}),
       ...(staleState ? { stale: true } : {}),
+      ...(lastApplyReport ? { lastApplyReport } : {}),
       ...(running ? { progress: { ...live, elapsedMs: Date.now() - startedAt, quietMs: Date.now() - activityAt } } : {}),
     };
   }
@@ -1188,6 +1189,58 @@ export class DesignReview {
       throw stale("The reviewed frame, entry or viewport changed. Run a fresh review.");
   }
 
+  /** Pre-apply summary: counts, affected files, notes and revision conflicts checked before writing. */
+  applyPlan(id: string): ApplyPlan {
+    const s = this.get(id);
+    const accepted = s.findings.filter((f) => f.decision === "accepted");
+    const applicable = accepted.filter((f) => !!f.operation && !f.refining);
+    const deferred = s.findings.filter((f) => !f.decision);
+    const rejected = s.findings.filter((f) => f.decision === "dismissed");
+    const applied = s.findings.filter((f) => f.decision === "applied");
+
+    const fileSet = new Set<string>();
+    for (const f of applicable) {
+      const frame = s.evidence.find((e) => e.id === f.frameId);
+      const ids = f.elementIds?.length ? f.elementIds : f.elementId ? [f.elementId] : [];
+      for (const eid of ids) {
+        const node = frame?.nodes.find((n) => n.id === eid);
+        if (!node) continue;
+        if (f.operation?.scope === "instance" && node.uses[0]) {
+          fileSet.add(node.uses[0].replace(/:\d+:\d+$/, ""));
+        } else {
+          fileSet.add(node.file);
+        }
+      }
+    }
+
+    const conflicts: { file: string; reason: string }[] = [];
+    const ignore = this.ignore(s);
+    for (const [file, rev] of s.sources) {
+      if (ignore(file)) continue;
+      const cur = inputVersion(this.root, file);
+      if (cur !== rev) {
+        conflicts.push({ file, reason: cur === null ? "File was deleted since capture" : "File changed since capture" });
+      }
+    }
+    try { this.assertFrames(s); } catch (e) {
+      conflicts.push({ file: s.key, reason: errorText(e) });
+    }
+
+    const notes = (s.noteLinks ? this.notes(s) : []).map((n) => ({ id: n.id, text: n.text, outcome: n.outcome }));
+    return {
+      counts: {
+        accepted: accepted.length,
+        applicable: applicable.length,
+        deferred: deferred.length,
+        rejected: rejected.length,
+        applied: applied.length,
+      },
+      files: [...fileSet].sort(),
+      notes,
+      conflicts,
+    };
+  }
+
   async apply(origin: string, id: string, body: any) {
     const s = this.get(id);
     if (s.status !== "complete" || s.applying || s.ended || this.chat.busy) throw stale("Wait for the project agent before applying.");
@@ -1248,8 +1301,18 @@ export class DesignReview {
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
       const revisions = commitReviewEdits(this.root, plans, s.sources, inputs, this.ignore(s));
+      const appliedIds = accepted.map((f) => f.id);
+      const skippedIds = s.findings.filter((f) => f.decision === "accepted" && (!f.operation || f.refining)).map((f) => f.id);
       for (const f of accepted) f.decision = "applied";
+      const dueNotes = (s.noteLinks ?? []).filter((link) => noteImplemented(s, link)).map((link) => link.id);
       this.resolveNotes(s, "implemented");
+      s.lastApplyReport = {
+        applied: appliedIds,
+        skipped: skippedIds,
+        failed: [],
+        files: [...revisions.keys()].sort(),
+        settledNotes: dueNotes,
+      };
       this.rebase(s, locations);
       this.rebaseNotes(locations);
       for (const [file, next] of revisions) {

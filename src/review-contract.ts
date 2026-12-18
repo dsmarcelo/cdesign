@@ -124,6 +124,21 @@ export type ReviewProgress = {
   notes: { frameId: string; target?: string; text: string }[];
 };
 
+export type ApplyPlan = {
+  counts: { accepted: number; applicable: number; deferred: number; rejected: number; applied: number };
+  files: string[];
+  notes: { id: string; text: string; outcome: ReviewNote["outcome"] }[];
+  conflicts: { file: string; reason: string }[];
+};
+
+export type ApplyReport = {
+  applied: string[];
+  skipped: string[];
+  failed: { id: string; reason: string }[];
+  files: string[];
+  settledNotes: string[];
+};
+
 export type ReviewSession = {
   progress?: ReviewProgress;
   id: string;
@@ -137,6 +152,7 @@ export type ReviewSession = {
   category?: ReviewCategory;
   canceled?: boolean;
   stale?: boolean;
+  lastApplyReport?: ApplyReport;
 };
 
 export type ReviewEvidence = ReviewFrame & { nodes: ReviewNode[] };

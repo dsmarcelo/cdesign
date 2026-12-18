@@ -212,7 +212,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
         writeFileSync(`${process.env.CDESIGN_REVIEW_PROOF}-${name}.png`, Buffer.from(shot.data, "base64"));
       };
       await ev(`sessionStorage.setItem("cd-flow-chat", "1")`);
-      await cmd("Page.reload");
+      await reload();
       const first_ = await note("html", "Make First stronger", "First", { page: first });
       const same = await note("compatible", "Tone down Same pattern", "Same pattern");
       await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 2 notes into a review?"`), "Notes card missing");
@@ -323,7 +323,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
         await ev(`sessionStorage.setItem("cd-flow-chat", "1"); localStorage.setItem(${JSON.stringify("cd-review:" + scope)}, ${JSON.stringify(id)});
           localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":started")}, "1");
           localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":index")}, ${JSON.stringify(String(index))})`);
-        await cmd("Page.reload");
+        await reload();
         try { await until(() => ev(`!!document.querySelector('.review-card')`), "Review stepper did not reopen"); }
         catch { throw new Error("Review stepper did not reopen for " + scope + ": " + JSON.stringify(await ev(`({ss:{...sessionStorage}, hash:location.hash, map:document.querySelector("#map")?.hidden, lside:document.querySelector("#lside")?.className, tab:document.querySelector("#lside")?.dataset.tab, shell:document.querySelector(".review-shell")?.outerHTML.slice(0,600), chat:document.querySelector("#chat")?.innerText.slice(0,400)})`))); }
       };
