@@ -1579,7 +1579,7 @@ export function App() {
       ...(isReact ? [{ id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } }] : []),
       { id: "tokens.open", label: "Design tokens", run: () => setTokensReq((prev) => ({ seq: prev.seq + 1 })) },
       { id: "theme.toggle", label: "Toggle light/dark preview", run: toggleTheme },
-      { id: "share.open", label: "Share screen", disabled: cur ? undefined : "No page is open", run: () => setShareSeq((s) => s + 1) },
+      { id: "share.open", label: "Share flow", disabled: corner ? undefined : "No flow is open", run: () => setShareSeq((s) => s + 1) },
       { id: "website.open", label: "Export website", run: () => setWebsiteSeq((s) => s + 1) },
       ...(!remote ? [{ id: "project.add", label: "Add project folder", run: addFolder }] : []),
       { id: "palette.shortcuts", label: "Keyboard shortcuts", keys: ["?"], run: () => setPalette("shortcuts") },
@@ -2252,11 +2252,11 @@ export function App() {
           )}
         </div>
         <div className="pt-sec">
-          <button id="share" type="button" role="menuitem" title="Create a private link to the open screen" onClick={() => setShareSeq((s) => s + 1)}>
+          <button id="share" type="button" role="menuitem" title="Create an unlisted link to this flow" onClick={() => setShareSeq((s) => s + 1)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M8 10V2m-3 3 3-3 3 3M4 8H2.5v6h11V8H12" />
             </svg>
-            <span>Share screen</span>
+            <span>Share flow</span>
           </button>
           <button id="search-open" type="button" role="menuitem" onClick={() => { toolsPopoverRef.current?.hidePopover(); setPalette("search"); }}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="7" cy="7" r="4.25" /><path d="m10.5 10.5 3 3" /></svg>
@@ -2346,7 +2346,7 @@ export function App() {
         }
       />
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
-      <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
+      <ShareDialog openSeq={shareSeq} flow={corner ? activeFlow : null} onToast={toast} />
       <TokensDialog request={tokensReq} onToast={toast} />
     </>
   );
