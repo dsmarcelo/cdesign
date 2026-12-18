@@ -93,7 +93,7 @@ export const projectId = (root: string) =>
   `${(basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "project").slice(0, 40)}-${createHash("sha1").update(root).digest("hex").slice(0, 6)}`;
 
 export function readProjects(): string[] {
-  try { return (JSON.parse(readFileSync(projectsPath(), "utf8")) as string[]).filter((r) => existsSync(r)); } catch { return []; }
+  try { return JSON.parse(readFileSync(projectsPath(), "utf8")) as string[]; } catch { return []; }
 }
 export function writeProjects(roots: string[]) {
   mkdirSync(homeDir(), { recursive: true });

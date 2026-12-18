@@ -4,11 +4,11 @@ import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
+import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
   flowOfHash,
-  chooseProjectFolder,
   isMapHash,
   isComponentsHash,
   lsGet,
@@ -231,6 +231,8 @@ export function App() {
   const [currentProject, setCurrentProject] = useState<string | null | undefined>(undefined);
   const [projectList, setProjectList] = useState<ProjectInfo[]>([]);
   const [remote, setRemote] = useState(false);
+  const [missing, setMissing] = useState<Omit<ProjectInfo, "url">[]>([]);
+  const [setup, setSetup] = useState<SetupRequest>({ seq: 0 });
 
   const [files, setFiles] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState("");
@@ -949,12 +951,13 @@ export function App() {
     const tunnelTimer = setInterval(fetchTunnelStatus, 5000);
 
     (async () => {
-      const { current, projects: l, remote: rem, instance } = await (await fetch("/__cd/projects")).json();
+      const { current, projects: l, missing: gone, remote: rem, instance } = await (await fetch("/__cd/projects")).json();
       if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
       if (instance) viewerInstanceRef.current = instance;
       remoteRef.current = !!rem;
       setRemote(!!rem);
       setProjectList(l);
+      setMissing(gone ?? []);
       setCurrentProject(current || null);
       fetchTunnelStatus();
       fetchUpdateStatus();
@@ -1294,32 +1297,14 @@ export function App() {
     addEventListener("pointerup", up);
   };
 
-  const addFolder = async () => {
-    const { root, native } = await chooseProjectFolder(window.cdesignDesktop, prompt);
-    if (!root) return;
-    const setupRes = await fetch("/__cd/setup?root=" + encodeURIComponent(root));
-    const setup = await setupRes.json();
-    if (!setupRes.ok) return alert(setup.error);
-    const options: Record<string, unknown> = {};
-    if (!setup.existing && !native) { // Electron has no prompt(): the app creates new projects with the default mode
-      const m = prompt("Project mode: react or html", "react");
-      if (m === null) return;
-      if (!["react", "html"].includes(m.trim().toLowerCase())) return alert("Choose react or html");
-      options.mode = m.trim().toLowerCase();
-      const tw = prompt("Use Tailwind CSS? yes or no", "yes");
-      if (tw === null) return;
-      if (!["yes", "no", "y", "n"].includes(tw.trim().toLowerCase())) return alert("Choose yes or no");
-      options.tailwind = ["yes", "y"].includes(tw.trim().toLowerCase());
-    }
-    const r = await fetch("/__cd/projects", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ root, ...options }),
-    });
-    const j = await r.json();
-    if (!r.ok) return toast(j.error || "could not add folder");
-    location.href = j.url;
+  const addFolder = (replace?: SetupRequest["replace"]) => setSetup((s) => ({ seq: s.seq + 1, replace }));
+  const forgetProject = async (id: string) => {
+    const r = await fetch(`/__cd/projects/${id}/remove`, { method: "POST" }).catch(() => null);
+    if (r?.ok) setMissing((list) => list.filter((p) => p.id !== id));
+    else toast("Could not forget that project");
   };
+  /** Folders sharing a name need their path to be told apart. */
+  const sharedName = (name: string) => projectList.filter((p) => p.name === name).length > 1;
 
   const tunnelAction = async (path: string, label: string) => {
     if (tunnelBusy) return;
@@ -1374,6 +1359,7 @@ export function App() {
   return (
     <>
       <UpdateDialog dialogRef={updateDialogRef} message={updateMessage} />
+      <ProjectSetup request={setup} />
 
       {conn !== "connected" && conn !== "connecting" && (
         <div className={`conn-status ${conn}`} role="status" aria-live="polite">
@@ -1833,7 +1819,14 @@ export function App() {
                 <small>{p.root}</small>
               </button>
             ))}
-            <button onClick={addFolder}>Add folder…</button>
+            {missing.map((p) => (
+              <div key={p.id} className="pt-moved">
+                {p.name} was moved or deleted
+                <small>{p.root}</small>
+                <button type="button" onClick={() => addFolder(p)}>Locate…</button> <button type="button" onClick={() => void forgetProject(p.id)}>Forget</button>
+              </div>
+            ))}
+            <button onClick={() => addFolder()}>Add folder…</button>
             <InstallCliButton />
           </>
         )}
@@ -1879,12 +1872,19 @@ export function App() {
           {projectList.map((p) => (
             <button key={p.id} type="button" role="menuitem" className="pt-proj" aria-current={p.id === currentProject ? "true" : undefined} title={p.root} onClick={() => { if (p.id !== currentProject) location.href = p.url; }}>
               <span className="proj-av" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>
-              <span>{p.name}</span>
+              <span>{p.name}{sharedName(p.name) && <small>{p.root}</small>}</span>
               {p.id === currentProject && <svg className="pt-chk" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>}
             </button>
           ))}
+          {missing.map((p) => (
+            <div key={p.id} className="pt-moved">
+              <button type="button" role="menuitem" onClick={() => addFolder(p)}>Locate moved project {p.name}…</button>
+              <small>{p.root}</small>
+              <button type="button" role="menuitem" onClick={() => void forgetProject(p.id)}>Forget {p.name}</button>
+            </div>
+          ))}
           {!remote && (
-            <button type="button" role="menuitem" onClick={addFolder}>
+            <button type="button" role="menuitem" onClick={() => addFolder()}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
               <span>Add folder…</span>
             </button>

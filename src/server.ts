@@ -15,6 +15,7 @@ import { historyState, newHistory, record, step, type History } from "./history"
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
+import { createStarterPage } from "./starter";
 import { PREVIEW_HOST, siteResponse } from "./review-sites";
 import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
@@ -116,6 +117,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (old) return old;
     const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve() };
     ensureDataDir(root);
+    moved.delete(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
     const quiet = (w: FSWatcher) => (w.on("error", () => {}), w);
     p.watchers.push(quiet(watch(dataDir(root), (_e, f) => {
@@ -150,11 +152,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     reviews.delete(p.id);
     persist();
   }
-  const persist = () => writeProjects([...projects.values()].map((p) => p.root));
+  /** Registered folders that were gone at startup: kept until the user relocates or forgets them. */
+  const moved = new Set<string>();
+  const persist = () => writeProjects([...projects.values()].map((p) => p.root).concat([...moved]));
   const list = (current: Project | null) => ({
     current: current?.id ?? null,
     instance,
-    projects: [...projects.values()].map((p) => ({ id: p.id, root: p.root, name: basename(p.root), url: `http://${p.id}.localhost:${server.port}/`, tabs: p.clients.size })),
+    projects: [...projects.values()].filter((p) => existsSync(p.root)).map((p) => ({ id: p.id, root: p.root, name: basename(p.root), url: `http://${p.id}.localhost:${server.port}/`, tabs: p.clients.size })),
+    missing: [...moved, ...[...projects.values()].map((p) => p.root).filter((r) => !existsSync(r))].map((root) => ({ id: projectId(root), root, name: basename(root) })),
   });
 
   // ----- tunnel: a second listener for the whole viewer (every project, switchable in the UI), exposed by `cloudflared` quick tunnel (random URL) or the fixed domain from `tunnel set`; no auth: whoever has the link can open it -----
@@ -450,13 +455,13 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try { return json({ url: (await ensureTunnel()).url }); }
       catch (e) { return json({ error: (e as Error).message }, 500); }
     }
-    if (via && (p.startsWith("/__cd/projects") || p === "/__cd/shutdown" || p === "/__cd/setup")) return new Response("forbidden", { status: 403 });
+    if (via && (p.startsWith("/__cd/projects") || p === "/__cd/shutdown" || p === "/__cd/setup" || p === "/__cd/starter")) return new Response("forbidden", { status: 403 });
     if (p === "/__cd/setup" && req.method === "GET") {
       const root = url.searchParams.get("root") ?? "";
       if (!isAbsolute(root) || !existsSync(root) || !statSync(root).isDirectory()) return json({ error: "root must be an existing absolute folder" }, 400);
       try {
         const config = readConfig(root);
-        return json({ config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || config.mode === "html" });
+        return json({ root: resolve(root), config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || config.mode === "html" });
       } catch (e) { return json({ error: String(e) }, 400); }
     }
     if (p === "/__cd/projects" && req.method === "POST") {
@@ -477,6 +482,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const rm = p.match(/^\/__cd\/projects\/([^/]+)\/remove$/);
     if (rm && req.method === "POST") {
       const a = projects.get(rm[1]);
+      for (const root of moved) if (projectId(root) === rm[1]) (moved.delete(root), persist());
       if (a) {
         await removeProject(a);
         if (!projects.size) stopTunnel();
@@ -507,6 +513,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (!project) return json({ error: "no project: open one via its <id>.localhost address or pass ?project=<id>" }, 404);
     const { root } = project;
+    if (p === "/__cd/starter" && req.method === "POST") {
+      try { return json(createStarterPage(root)); }
+      catch (e) { return json({ error: (e as Error).message }, 409); }
+    }
     lastActive = Date.now();
     const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null, selections: [] }), project!.tabs.get(id)!);
     /** A tab with picks on the Components sheet counts too: it has no open page, but "these" still refers to its picks. */
@@ -967,7 +977,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
   }
   if (!bound) server = bind(0);
-  for (const root of readProjects()) addProject(root);
+  const known = readProjects();
+  for (const root of known) if (!existsSync(root)) moved.add(root);
+  for (const root of known) if (existsSync(root)) addProject(root);
   await adoptTunnel();
   mkdirSync(homeDir(), { recursive: true });
   writeFileSync(daemonPath(), JSON.stringify({ port: server.port, pid: process.pid, startedAt, instance, fingerprint }));

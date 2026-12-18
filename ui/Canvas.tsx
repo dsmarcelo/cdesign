@@ -162,6 +162,27 @@ function AddPage({ files, onAdd, onClose }: { files: string[]; onAdd: (file: str
   );
 }
 
+function FirstPage() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const create = async () => {
+    setBusy(true);
+    setError("");
+    const r = await fetch("/__cd/starter", { method: "POST" }).catch(() => null);
+    const b = await r?.json().catch(() => null);
+    setBusy(false);
+    if (r?.ok) location.hash = "flow:" + b.flow;
+    else setError(b?.error ?? "Could not create the page.");
+  };
+  return (
+    <div className="cv-empty">
+      <p>This project has no pages yet. Ask your agent to design one, or start from a blank page.</p>
+      <button type="button" disabled={busy} onClick={create}>{busy ? "Creating…" : "Create a first page"}</button>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+
 const Icon = ({ d, fill }: { d: string; fill?: boolean }) => (
   <svg aria-hidden="true" viewBox="0 0 16 16" fill={fill ? "currentColor" : "none"} stroke={fill ? "none" : "currentColor"} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path d={d} />
@@ -1207,7 +1228,9 @@ export function Canvas({
               </div>
             </div>
 
-            {!flow ? (
+            {!files.length ? (
+              <FirstPage />
+            ) : !flow ? (
               <div className="cv-empty">
                 <p>No tabs yet. Each tab is a flow: a set of pages you arrange on the canvas.</p>
                 <button type="button" onClick={onNewTab}>New tab</button>

@@ -151,7 +151,9 @@ Review uses the installed agent selected in Chat and shares its project turn lim
 
 ## React or HTML mode
 
-New projects default to **React with Tailwind CSS**. First-time terminal setup and the viewer's Add folder flow offer React/HTML and Tailwind/plain CSS choices. Noninteractive setup uses the defaults; MCP `open` accepts `mode` and `tailwind` options.
+New projects default to **React with Tailwind CSS**. First-time terminal setup offers React/HTML and Tailwind/plain CSS choices. Noninteractive setup uses the defaults; MCP `open` accepts `mode` and `tailwind` options.
+
+In the viewer (browser or desktop), **Add folder…** shows the selected folder and what it contains. An existing design is opened with its own configuration; an empty folder gets React or HTML, with or without Tailwind, and nothing is written until you choose **Create project**. A project without pages offers **Create a first page** on the canvas. Folders that were moved or deleted stay listed with **Locate…** and **Forget**.
 
 ```bash
 cdesign init --mode react --tailwind     # default
