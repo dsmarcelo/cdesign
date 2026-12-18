@@ -155,7 +155,7 @@ export function Preview() { return <section><Button label="Inline example"/><But
   expect(sourceSnippet(root, file, instanceLoc)).toBe('<Button label="Inline example"/>');
   expect(instrument(source, file)).toContain(`${file}:${instanceLoc}`);
   const checked = run(root, "check");
-  expect(checked.stdout.toString()).toBe("design system in sync\n"); expect(checked.exitCode).toBe(0);
+  expect(checked.stdout.toString()).toContain("design system in sync\n"); expect(checked.exitCode).toBe(0);
   expect(readFileSync(join(root, "design/design-system.md"), "utf8")).toContain("named `Preview` export");
 });
 

@@ -113,13 +113,14 @@ test.skipIf(!chrome)("browser: pending text and images stay with the chat they w
     await open(a); await draft("for a", "a.png,slow.png");
 
     // After a reload the reminder shows only where the images were.
+    await ev("window.__beforeReload = 1");
     await cmd("Page.reload");
-    await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#chat .cc-row.on')"));
-    await until(() => ev("document.body.textContent.includes('Attach again: a.png, slow.png')"));
+    await until(() => ev("document.readyState === 'complete' && !window.__beforeReload && !!document.querySelector('#chat textarea') && !!document.querySelector('#chat .cc-row.on')").catch(() => false));
+    await until(() => ev("!!document.body?.textContent?.includes('Attach again: a.png, slow.png')"));
     await open(b);
-    await until(() => ev("!document.body.textContent.includes('Attach again')"));
+    await until(() => ev("!document.body?.textContent?.includes('Attach again')"));
     await newChat();
-    await until(() => ev("document.body.textContent.includes('Attach again: new.png')"));
+    await until(() => ev("!!document.body?.textContent?.includes('Attach again: new.png')"));
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);
