@@ -106,7 +106,10 @@ test.skipIf(!chrome)("browser: pending text and images stay with the chat they w
     await ready();
     const bImage = await ev("__log.filter((x)=>x.path==='image')[1].id");
     await ev("__log.length=0");
+    const beforeSend = prompts().length;
     await send_();
+    // Context collection can leave the daemon idle until the send reaches it.
+    await until(() => prompts().length > beforeSend);
     await idle();
     expect(await ev("JSON.parse(__log.find((x)=>x.path==='send').body).images")).toEqual([bImage]);
     await draft("", "");
