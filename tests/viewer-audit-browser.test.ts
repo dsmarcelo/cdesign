@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { projectId } from "../src/store";
+import { OVERFLOW_PROBE } from "./viewer-harness";
 
 const chrome = process.env.CDESIGN_CHROME ?? Bun.which("google-chrome") ?? Bun.which("chromium");
 const cli = join(import.meta.dir, "../src/cli.ts");
@@ -124,6 +125,13 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await until(() => ev("document.readyState==='complete' && document.querySelectorAll('.cv-canvas .frame').length === 2"));
     expect(await ev("document.querySelector('.tabs .tab.on')?.textContent")).toContain("Main Flow");
     expect(consoleErrors.some((e) => /ResizeObserver/i.test(e))).toBe(false);
+
+    // The baseline's geometry probe reports a deliberate overflow and nothing once it is removed
+    const offRight = async () => ((await ev(OVERFLOW_PROBE)) as { sel: string; kind: string }[]).filter((f) => f.sel.includes("cd-wide")).map((f) => f.kind);
+    await ev("document.body.insertAdjacentHTML('beforeend', '<div id=cd-wide style=\"position:absolute;top:0;left:0;width:1600px;height:4px\"></div>')");
+    expect(await offRight()).toContain("off-right");
+    await ev("document.querySelector('#cd-wide').remove()");
+    expect(await offRight()).toEqual([]);
 
     // Zoom in steps smoothly around content instead of jumping into empty space (keyboard: zoom has no toolbar buttons)
     const keyDown = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({ key, code, shiftKey, cancelable: true })}))`);
