@@ -121,9 +121,9 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
     const page = await (await fetch(`${base}/__cd/page`)).json() as any;
     expect(page.selections.map((p: any) => p.kind)).toEqual(["element", "component", "element"]);
 
-    // Chips are removed one by one; Send attaches the rest and the agent receives them.
+    // Chips are removed one by one; Send attaches the rest and the agent receives them, even when Send beats the (delayed) removal write.
+    await ev("window.__realFetch=fetch;window.fetch=(u,o)=>String(u).includes('/__cd/selection')?new Promise((r)=>setTimeout(r,800)).then(()=>__realFetch(u,o)):__realFetch(u,o)");
     await ev("[...document.querySelectorAll('#chat .cc-chip.sel')].find((c) => c.dataset.kind === 'element' && c.textContent.startsWith('h2')).querySelector('button').click()");
-    await until(async () => (await chips()).length === 2);
     await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Tighten these');t.dispatchEvent(new Event('input',{bubbles:true}))}");
     await until(() => ev("!document.querySelector('.cc-form .go')?.disabled"));
     await ev("document.querySelector('.cc-form .go').click()");
@@ -134,6 +134,9 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
     expect(prompt).toContain(`Selected component: Button (${BUTTON})`);
     expect(prompt).toContain(`Selected element: ${CARD} at ${divId} <div>`);
     expect(prompt).not.toContain(`${CARD} at 3:5 <h2>`); // the removed chip was not sent on its own
+    expect(prompt.indexOf(`${CARD} at ${divId}`)).toBeLessThan(prompt.indexOf(`Selected component: Button`)); // picks keep their order
+    expect(prompt.match(/Selected (element|component)/g)).toHaveLength(2);
+    await ev("window.fetch=__realFetch");
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
     await ev("document.querySelector('#chat .cc-chip.clear').click()");
     await until(async () => (await chips()).length === 0);

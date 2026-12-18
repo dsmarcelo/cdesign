@@ -294,6 +294,13 @@ export function Canvas({
     if (canvasRef.current?.parentElement) canvasRef.current.parentElement.style.translate = `${x}px ${y}px`;
   };
 
+  /** A camera that was only fitted is not stored; a reload after a daemon restart must still come back to it. */
+  useEffect(() => {
+    const keep = () => { if (visible) panTo(position.current.x, position.current.y); };
+    addEventListener("cd-save-view", keep);
+    return () => removeEventListener("cd-save-view", keep);
+  }, [visible, cameraKey]);
+
   const setZoomAt = (z: number, x?: number, y?: number, dx = 0, dy = 0) => {
     const viewport = viewportRef.current;
     if (!viewport) return;

@@ -145,7 +145,7 @@ export function updateFlow(root: string, id: string, patch: { title?: unknown; f
   if (!existsSync(flowPath(root, id))) throw new Error(`${FLOWS_DIR}/${id}.json does not exist`);
   const cur = readFlow(root, id);
   if (patch.placementVersion !== undefined && patch.placementVersion !== placementVersion(cur.frames))
-    throw new Error("The flow changed in another viewer. Try again with the updated layout.");
+    throw Object.assign(new Error("The flow changed in another viewer. Try again with the updated layout."), { conflict: true });
   const title = str(patch.title) ?? cur.title;
   let frames = cur.frames;
   if (patch.frames !== undefined) {
