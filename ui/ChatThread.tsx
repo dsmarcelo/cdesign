@@ -243,22 +243,30 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
  */
 export function createImageAdapter() {
   const ids = new Map<string, string>();
+  /** One upload per file: a chat switch takes the file out of the composer and adds it back on return. */
+  const uploads = new WeakMap<File, Promise<{ id?: string; error?: string }>>();
+  const upload = async (file: File) => {
+    try {
+      const r = await fetch("/__cd/chat/image", { method: "POST", headers: { "content-type": file.type }, body: file });
+      const j = await r.json().catch(() => ({}));
+      return r.ok && j.id ? { id: j.id as string } : { error: (j.error as string) || "Upload failed" };
+    } catch {
+      return { error: "Could not reach cdesign" };
+    }
+  };
   const adapter: AttachmentAdapter = {
     accept: IMAGE_TYPES.join(","),
     async *add({ file }) {
       const base = { id: Math.random().toString(36).slice(2), type: "image", name: file.name || "pasted image", contentType: file.type, file };
       yield { ...base, status: { type: "running", reason: "uploading", progress: 0 } };
-      let error = "Could not reach cdesign";
-      try {
-        const r = await fetch("/__cd/chat/image", { method: "POST", headers: { "content-type": file.type }, body: file });
-        const j = await r.json().catch(() => ({}));
-        if (r.ok && j.id) {
-          ids.set(base.id, j.id);
-          yield { ...base, status: { type: "requires-action", reason: "composer-send" } };
-          return;
-        }
-        error = j.error || "Upload failed";
-      } catch {}
+      let done = uploads.get(file);
+      if (!done) uploads.set(file, (done = upload(file)));
+      const { id, error = "Upload failed" } = await done;
+      if (id) {
+        ids.set(base.id, id);
+        yield { ...base, status: { type: "requires-action", reason: "composer-send" } };
+        return;
+      }
       yield { ...base, status: { type: "incomplete", reason: "error", message: error } };
     },
     async remove(a) {

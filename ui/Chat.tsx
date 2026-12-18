@@ -133,7 +133,7 @@ export function ChatPane({
   /** Session-storage key of the draft now in the composer: project plus conversation, or plus scope before one exists. */
   const draftKeyRef = useRef<string | null>(null);
   const [projectKey] = useState(() => new URLSearchParams(location.search).get("project") ?? location.hostname);
-  const [reattach, setReattach] = useState("");
+  const [reattach, setReattach] = useState<Record<string, string>>({});
   const scopeConvRef = useRef<Map<string, string>>(new Map());
   const prevScopeRef = useRef<string | null>(null);
   const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
@@ -791,14 +791,23 @@ export function ChatPane({
   const onNew = async (m: AppendMessage) => {
     const text = m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
     const ids = (m.attachments ?? []).flatMap((a) => imageIdOf(a.content) ?? []);
+    const sending = new Set((m.attachments ?? []).map((a) => a.id));
     const key = draftKeyRef.current;
     if (!(await sendTurn(text, ids))) {
       // The composer takes the refused text back. If another chat is open by now, that chat keeps its own draft;
       // the refused one stays stored under the chat it was written in.
       const here = draftKeyRef.current;
-      if (here && here !== key) {
+      if (key && here && here !== key) {
         const own = ssGet(here) ?? "";
-        setTimeout(() => { ssSet(here, own); setText(own); });
+        setTimeout(() => {
+          ssSet(here, own);
+          setText(own);
+          const atts = runtime.thread.composer.getState().attachments;
+          const back = atts.flatMap((a) => (sending.has(a.id) && a.file ? [a.file] : []));
+          if (!back.length) return;
+          stashRef.current.set(key, [...back, ...(stashRef.current.get(key) ?? [])]);
+          swapImages(atts.flatMap((a) => (!sending.has(a.id) && a.file ? [a.file] : [])));
+        });
       }
       throw new MessageNotSentError();
     }
@@ -920,25 +929,45 @@ export function ChatPane({
   }, [runtime]);
   const getText = () => runtime.thread.composer.getState().text;
   const setText = (text: string) => runtime.thread.composer.setText(text);
+  /** Pending images belong to one draft, like its text: those of the chats not on screen wait here. */
+  const stashRef = useRef(new Map<string, File[]>());
+  const pendingFiles = () => runtime.thread.composer.getState().attachments.flatMap((a) => (a.file ? [a.file] : []));
+  const swapImages = (files: File[]) => {
+    const composer = runtime.thread.composer;
+    void composer.clearAttachments().catch(() => {});
+    for (const f of files) void composer.addAttachment(f).catch(() => {});
+  };
 
   const draftKey = stateRef.current.loaded ? `cd-draft:${projectKey}:${conv ? conv.id : "new:" + (chatScope?.key ?? "")}` : null;
   useEffect(() => {
     const prev = draftKeyRef.current;
     if (!draftKey || prev === draftKey) return;
     draftKeyRef.current = draftKey;
-    const cur = getText();
-    // Typed before the chat loaded, or while the first send was creating this conversation: it belongs here.
-    const carry = cur && (!prev || (prev.includes(":new:") && conv && stateRef.current.posting && !openingRef.current));
-    if (carry) ssSet(draftKey, cur);
-    else setText(ssGet(draftKey) ?? "");
+    const cur = getText(), files = pendingFiles();
+    // Typed or attached before the chat loaded, or while the first send was creating this conversation: it belongs here.
+    const carry = (cur || files.length) && (!prev || (prev.includes(":new:") && conv && stateRef.current.posting && !openingRef.current));
+    if (carry) {
+      if (cur) ssSet(draftKey, cur);
+      return;
+    }
+    // text first: the composer's subscriber files whatever it holds under the new key
+    setText(ssGet(draftKey) ?? "");
+    if (prev) stashRef.current.set(prev, files);
+    const next = stashRef.current.get(draftKey) ?? [];
+    stashRef.current.delete(draftKey);
+    if (files.length || next.length) swapImages(next);
   }, [draftKey]);
 
-  /** Images cannot survive a reload; name them so they can be attached again. */
+  /** Images cannot survive a reload; each draft names its own so they can be attached there again. */
   useEffect(() => {
     const key = "cd-att:" + projectKey;
-    setReattach(ssGet(key) ?? "");
+    try { setReattach(JSON.parse(ssGet(key) || "{}")); } catch {}
     ssSet(key, "");
-    const keep = () => ssSet(key, runtime.thread.composer.getState().attachments.map((a) => a.name).join(", "));
+    const keep = () => {
+      const all = new Map(stashRef.current);
+      if (draftKeyRef.current) all.set(draftKeyRef.current, pendingFiles());
+      ssSet(key, JSON.stringify(Object.fromEntries([...all].flatMap(([k, f]) => (f.length ? [[k, f.map((x) => x.name).join(", ")]] : [])))));
+    };
     addEventListener("pagehide", keep);
     return () => removeEventListener("pagehide", keep);
   }, [runtime]);
@@ -1005,12 +1034,14 @@ export function ChatPane({
       setConv(null);
       lsSet("cd-conv", "");
       ssSet(`cd-draft:${projectKey}:${c.id}`, "");
+      stashRef.current.delete(`cd-draft:${projectKey}:${c.id}`);
       if (chatScope?.key) {
         scopeConvRef.current.delete(chatScope.key);
         lsSet("cd-conv:" + chatScope.key, "");
       }
       await load().catch(() => {});
     } else {
+      stashRef.current.delete(`cd-draft:${projectKey}:${c.id}`);
       await refreshList();
     }
   };
@@ -1178,9 +1209,9 @@ export function ChatPane({
           </div>
         </div>
 
-        {reattach && <div className="cc-note" role="status">
-          Attach again: {reattach}{" "}
-          <button type="button" onClick={() => setReattach("")}>Dismiss</button>
+        {draftKey && reattach[draftKey] && <div className="cc-note" role="status">
+          Attach again: {reattach[draftKey]}{" "}
+          <button type="button" onClick={() => setReattach(({ [draftKey]: _, ...rest }) => rest)}>Dismiss</button>
         </div>}
         {disconnected && !offline && <div className="cc-note err" role="status">
           Connection to cdesign lost. The agent's status is unknown.
