@@ -264,7 +264,7 @@ export function WebsiteDialog({
         <h2 id="website-title">Export website</h2>
         <p>
           <b>Export &amp; preview</b> writes files to .cdesign/export and opens them on this computer only. <b>Publish</b> puts them
-          on a public address. To send a single screen privately, use Share screen.
+          at a named public address. For a removable unlisted link (anyone with it can view), use Share in the project menu.
         </p>
         <label>
           Website name{" "}
