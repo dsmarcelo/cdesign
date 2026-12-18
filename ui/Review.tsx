@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
-import type { LiveReviewState, ReviewAction, ReviewFinding, ReviewFrame, ReviewPreview, ReviewSession, ReviewVersion } from "../src/review-contract";
-import { DEFAULT_ALTERNATIVES, findingPending, MAX_ALTERNATIVES, previewPending } from "../src/review-contract";
+import type { LiveReviewState, ReviewAction, ReviewCategory, ReviewFinding, ReviewFrame, ReviewPreview, ReviewSession, ReviewVersion } from "../src/review-contract";
+import { DEFAULT_ALTERNATIVES, findingPending, MAX_ALTERNATIVES, previewPending, REVIEW_CATEGORIES } from "../src/review-contract";
 import { MAX_NOTES, noteOnNode, noteOnPage, noteTiers } from "../src/review-notes";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 /** localStorage, so reopening the app finds the review the daemon saved. */
@@ -156,6 +156,7 @@ type ReviewProps = {
   flowId?: string;
   page?: string;
   frameCount: number;
+  flowFrames?: { id: string; title?: string; page: string }[];
   getFrameStates?: () => LiveReviewState[];
   getViewport?: () => { w: number; h: number };
   theme: string;
@@ -209,9 +210,12 @@ const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
   return [...pinned, ...[...extra, ...rest].slice(0, Math.max(0, 3 - pinned.length))];
 };
 
-export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
+export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle, flowId, page, frameCount, flowFrames, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
   const [intensity, setIntensity] = useState("improve");
   const [exploration, setExploration] = useState("mixed");
+  const [category, setCategory] = useState<ReviewCategory | "">("");
+  const [frameSubset, setFrameSubset] = useState<Set<string> | null>(null);
+  const [retryingCaptures, setRetryingCaptures] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => lsGet(storage) || "");
@@ -436,11 +440,37 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
     setStarting(true);
     sequence.current++;
     try {
+      const subsetIds = !noteIds && !picks.length && flowFrames?.length && frameSubset && frameSubset.size > 0 && frameSubset.size < flowFrames.length
+        ? flowFrames.filter((f) => frameSubset.has(f.id)).map((f) => f.id)
+        : undefined;
       const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, agent, brief: getIntent?.(), liveStates: getFrameStates?.(),
+        ...(category ? { category } : {}),
+        ...(subsetIds?.length ? { frameIds: subsetIds } : {}),
         ...(noteIds ? { intent: "notes", notes: noteIds } : { picks }) });
       openReview(next);
     } catch (e) { setError((e as Error).message); }
     finally { setStarting(false); }
+  }
+
+  async function cancelRunning() {
+    if (!id) return;
+    try {
+      const next: ReviewSession = await reviewAPI(`/${id}/close`, {});
+      setSession(next);
+      setNotice("Review canceled. Completed work was kept.");
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  async function retryFailedCaptures() {
+    if (!id || retryingCaptures) return;
+    setRetryingCaptures(true);
+    setError("");
+    try {
+      const next: ReviewSession = await reviewAPI(`/${id}/retry-captures`, {});
+      setSession(next);
+      setNotice("Retried failed frame captures.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setRetryingCaptures(false); }
   }
 
   function openReview(next: ReviewSession) {
@@ -749,6 +779,7 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
               : "No actionable changes found";
       const previews = session.findings.filter((f) => f.generated);
       const previewsLeft = previews.filter(previewPending).length;
+      const failedFrames = session.frames.filter((f) => f.error || f.captureStatus === "failed");
       return createPortal(<>
         <div className={`review-ready${running ? " is-running" : ""}${failedStatus ? " is-error" : ""}`} role="region" aria-label="Suggested changes">
           <span className="review-ready-ic" aria-hidden="true">
@@ -765,10 +796,18 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
             </span>
           </div>
           <div className="review-ready-acts">
+            {running && <button type="button" className="review-ready-dismiss" onClick={() => void cancelRunning()}>Cancel</button>}
+            {!running && failedFrames.length > 0 && <button type="button" className="review-ready-dismiss" disabled={retryingCaptures} onClick={() => void retryFailedCaptures()}>{retryingCaptures ? "Retrying…" : `Retry failed (${failedFrames.length})`}</button>}
             {!running && <button type="button" className="review-ready-dismiss" onClick={dismissReview}>Dismiss</button>}
             {done && count > 0 && <button type="button" className="review-ready-start" onClick={startStepping}>{partial ? "Resume review" : "Start review"}</button>}
           </div>
         </div>
+        {session.stale && <small role="status" className="review-error">Source files changed since capture. Re-run review to refresh stale findings.</small>}
+        {failedFrames.length > 0 && (
+          <ul className="review-frame-status" aria-label="Frame capture status">
+            {failedFrames.map((f) => <li key={f.id}>{f.title || f.page.split("/").pop()}: {f.error || "Capture failed"}</li>)}
+          </ul>
+        )}
         {running && <ReviewActivity session={session} offline={offline} />}
         {done && previewsLeft > 0 && <small role="status">{offline ? "Lost contact with cdesign." : `Generating previews: ${previews.length - previewsLeft} of ${previews.length} finished…`}</small>}
         {done && session.warnings.length > 0 && <small className="review-error">{session.warnings.length} {session.warnings.length === 1 ? "problem" : "problems"} during the review: {session.warnings.at(-1)}</small>}
@@ -795,6 +834,33 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
         <button type="button" role="listitem" disabled={starting} onClick={() => void start()}>
           {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
         </button>
+        {flowFrames && flowFrames.length > 0 && !picks.length && <details className="review-setup">
+          <summary>Review setup ({frameSubset ? flowFrames.filter((f) => frameSubset.has(f.id)).length : flowFrames.length}/{flowFrames.length} frames{notes.ids.length ? ` · ${notes.ids.length} notes` : ""})</summary>
+          <label>Focus category
+            <select aria-label="Focus category" value={category} onChange={(e) => setCategory(e.currentTarget.value as ReviewCategory | "")}>
+              <option value="">All areas</option>
+              {REVIEW_CATEGORIES.map((c) => <option key={c} value={c}>{c[0].toUpperCase() + c.slice(1)}</option>)}
+            </select>
+          </label>
+          <div className="review-frame-picks" role="group" aria-label="Frames to capture">
+            {flowFrames.map((f) => {
+              const checked = !frameSubset || frameSubset.has(f.id);
+              return (
+                <label key={f.id}>
+                  <input type="checkbox" checked={checked} onChange={() => {
+                    setFrameSubset((prev) => {
+                      const next = new Set(prev ?? flowFrames.map((x) => x.id));
+                      if (next.has(f.id)) { if (next.size > 1) next.delete(f.id); }
+                      else next.add(f.id);
+                      return next.size === flowFrames.length ? null : next;
+                    });
+                  }} />
+                  <span>{f.title || f.page.split("/").pop()}</span>
+                </label>
+              );
+            })}
+          </div>
+        </details>}
         {ranked.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
         {actions.some(a => a.actionId === "duplicate") && <details className="review-settings">
           <summary>Design options</summary>

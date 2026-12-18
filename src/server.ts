@@ -553,6 +553,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
             push(project, "comments");
             return json(closed);
           }
+          if (action === "retry-captures") return json(await review.retryCaptures(origin, id, body));
           if (action === "alternatives") return json(review.alternatives(id, body), 202);
           if (action === "select") return json(review.select(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);

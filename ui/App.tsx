@@ -1700,6 +1700,7 @@ export function App() {
           scopeTitle={corner ? activeFlow.title : sheet ? "Components" : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && !sheet && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
           frameCount={corner ? activeFlow.frames.length : 0}
+          flowFrames={corner ? activeFlow.frames : undefined}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
           getViewport={!inMap && !sheet ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
           comments={comments}
