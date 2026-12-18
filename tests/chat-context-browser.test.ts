@@ -41,6 +41,8 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
     await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#fr').contentDocument?.querySelector('h1[data-cd-id]')"));
+    /** Visual evidence for the reviewer when CDESIGN_SHOTS names a folder. */
+    const shot = async (name: string) => { const out = process.env.CDESIGN_SHOTS; if (!out) return; const { data } = await cmd("Page.captureScreenshot", { format: "png" }); writeFileSync(join(out, name), Buffer.from(data, "base64")); };
     const chips = () => ev("[...document.querySelectorAll('.cc-chip')].map((c) => (c.classList.contains('sel') ? 'sel:' : 'cm:') + c.textContent.trim())");
 
     // no chip for the open page (it is still sent); nothing selected yet is fine
@@ -116,6 +118,52 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect(third).not.toContain("Use the brand color");
     expect(applied.status).toBe("sent");
     expect(await ev("document.querySelector('#chat textarea').value")).toBe("keep me");
+    await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+    await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
+
+    // A→B→Send with reversed response timing: A's write is held back so it lands after B; the turn carries B once, never A.
+    await ev("window.__realFetch=window.__realFetch||fetch;window.fetch=(u,o)=>String(u).includes('/__cd/selection')&&String(o?.body).includes('\"2:1\"')?new Promise((r)=>setTimeout(r,1200)).then(()=>__realFetch(u,o)):__realFetch(u,o)");
+    await ev("document.querySelector('#sel').click()");
+    const setText = (t: string) => ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t," + JSON.stringify(t) + ");t.dispatchEvent(new Event('input',{bubbles:true}))}");
+    await until(() => ev("(() => {const d=document.querySelector('#fr').contentDocument;const h=d?.querySelector('h1[data-cd-id]'),p=d?.querySelector('p[data-cd-id]');if(!h||!p)return false;h.click();p.click();return true})()"));
+    await setText("which one");
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => prompts().length === 4);
+    const fourth = prompts()[3].params.input[0].text as string;
+    expect(fourth).toStartWith("which one");
+    expect(fourth.match(/Selected element/g)).toHaveLength(1);
+    expect(fourth).toContain("design/pages/Page.html at 3:1 <p>");
+    expect(fourth).not.toContain("at 2:1 <h1>");
+    expect(((await (await fetch(`${base}/__cd/page`)).json()) as any).selection?.cdId).toBe("3:1");
+    await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+    await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
+
+    // Context that cannot be confirmed sends nothing, keeps the draft and offers Retry and Send without selection.
+    await ev("window.fetch=(u,o)=>String(u).includes('/__cd/chat/context')?Promise.reject(new TypeError('offline')):__realFetch(u,o)");
+    await setText("after a failure");
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => ev("[...document.querySelectorAll('.cc-note button')].some((b)=>b.textContent==='Send without selection')"));
+    await Bun.sleep(300);
+    expect(prompts()).toHaveLength(4);
+    expect(await ev("document.querySelector('#chat textarea').value")).toBe("after a failure");
+    await shot("ctx-failed.png");
+    await ev("window.fetch=__realFetch");
+    await ev("[...document.querySelectorAll('.cc-note button')].find((b)=>b.textContent==='Retry').click()");
+    await until(() => prompts().length === 5);
+    expect(prompts()[4].params.input[0].text).toStartWith("after a failure");
+    expect(prompts()[4].params.input[0].text).toContain("at 3:1 <p>");
+    await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+    await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
+
+    await ev("window.fetch=(u,o)=>String(u).includes('/__cd/chat/context')?Promise.reject(new TypeError('offline')):__realFetch(u,o)");
+    await setText("skip it");
+    await ev("document.querySelector('.cc-form .go').click()");
+    await until(() => ev("[...document.querySelectorAll('.cc-note button')].some((b)=>b.textContent==='Send without selection')"));
+    await ev("[...document.querySelectorAll('.cc-note button')].find((b)=>b.textContent==='Send without selection').click()");
+    await until(() => prompts().length === 6);
+    expect(prompts()[5].params.input[0].text).toStartWith("skip it");
+    expect(prompts()[5].params.input[0].text).not.toContain("Selected element");
+    await ev("window.fetch=__realFetch");
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);

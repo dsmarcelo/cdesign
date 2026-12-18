@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
 import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
-import { lsGet, lsSet, type CommentItem, type SidebarTab } from "./lib";
+import { lsGet, lsSet, selectionSettled, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
@@ -53,6 +53,16 @@ const PROV_STATE: Record<string, string> = {
   error: "error",
 };
 const WHY: Record<string, string> = { missing: "file no longer exists", stale: "element no longer exists" };
+type AutoCtx = { page: ContextItem | null; selection: ContextItem | null; selections?: PickItem[] };
+/** What the composer shows and Send delivers, from one context snapshot: the open page, and either the sheet picks or the single selection unless its chip was dismissed. */
+const deriveCtx = (c: AutoCtx, dismissed: Set<string>) => {
+  const pageCtx = c.page?.state === "ok" ? c.page : null;
+  const selKey = c.selection ? "el:" + c.selection.file + ":" + c.selection.cdId : "";
+  /** Several picks, or any component, come from the Components space: one chip each, removable one by one. */
+  const sheetPicks = (c.selections ?? []).length > 1 || c.selections?.some((p) => p.kind === "component") ? c.selections! : [];
+  const selection = !sheetPicks.length && c.selection && !dismissed.has(selKey) ? c.selection : null;
+  return { pageCtx, selKey, sheetPicks, selection };
+};
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -141,8 +151,13 @@ export function ChatPane({
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [autoCtx, setAutoCtx] = useState<{ page: ContextItem | null; selection: ContextItem | null; selections?: PickItem[] }>({ page: null, selection: null });
+  const [autoCtx, setAutoCtx] = useState<AutoCtx>({ page: null, selection: null });
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  const dismissedRef = useRef(dismissed);
+  dismissedRef.current = dismissed;
+  /** Set when Send could not confirm the selection: the draft stays and the note offers Retry or Send without it. */
+  const [ctxFailed, setCtxFailed] = useState(false);
+  const skipCtxRef = useRef(false);
 
   const [slashAt, setSlashAt] = useState(0);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -213,15 +228,11 @@ export function ChatPane({
     model ? c.models.find((m) => m.id === model)?.efforts ?? c.efforts : c.efforts;
 
   /** The open page still travels with each message, without a chip; the composer shows only the selection and the draft comments. */
-  const pageCtx = autoCtx.page?.state === "ok" ? autoCtx.page : null;
-  const selKey = autoCtx.selection ? "el:" + autoCtx.selection.file + ":" + autoCtx.selection.cdId : "";
-  /** Several picks, or any component, come from the Components space: one chip each, removable one by one. */
-  const sheetPicks = (autoCtx.selections ?? []).length > 1 || autoCtx.selections?.some((p) => p.kind === "component") ? autoCtx.selections! : [];
+  const { pageCtx, selKey, sheetPicks, selection } = deriveCtx(autoCtx, dismissed);
   const pickLabel = (p: PickItem) => p.kind === "component" ? p.name : `${p.tag || "element"}${p.text ? " · " + p.text : ""}`;
   const setSheetPicks = (next: PickItem[]) => dispatchEvent(new CustomEvent("cd-sheet-picks", {
     detail: next.map(({ state: _, ...p }) => p),
   }));
-  const selection = !sheetPicks.length && autoCtx.selection && !dismissed.has(selKey) ? autoCtx.selection : null;
   const selectionLabel = selection
     ? `${selection.tag || "element"}${selection.text ? " · " + selection.text : selection.selector ? " · " + selection.selector : ""}`
     : "";
@@ -397,18 +408,28 @@ export function ChatPane({
     } catch {}
   };
 
-  const refreshContext = async () => {
-    if (document.hidden || activeTab !== "chat") return;
+  /** Only the newest request for the current tab may set the chips; a late answer for an older one or another tab is dropped. */
+  const ctxReqRef = useRef({ n: 0, tabId });
+  ctxReqRef.current.tabId = tabId;
+  /** Returns the snapshot it applied, or null when it could not be confirmed (or was superseded); `force` reads even while hidden, for Send. */
+  const refreshContext = async (force = false): Promise<AutoCtx | null> => {
+    if (!force && (document.hidden || activeTab !== "chat")) return null;
+    const n = ++ctxReqRef.current.n, forTab = tabId;
     try {
-      const r = await fetch("/__cd/chat/context?tab=" + encodeURIComponent(tabId));
-      if (!r.ok) return;
-      const next = await r.json();
+      const r = await fetch("/__cd/chat/context?tab=" + encodeURIComponent(forTab), { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return null;
+      const next = (await r.json()) as AutoCtx;
+      if (!next || typeof next !== "object" || !("page" in next)) return null;
+      if (n !== ctxReqRef.current.n || forTab !== ctxReqRef.current.tabId) return null;
       setAutoCtx((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-    } catch {}
+      return next;
+    } catch {
+      return null;
+    }
   };
 
   useEffect(() => {
-    const id = setInterval(refreshContext, 1000);
+    const id = setInterval(() => void refreshContext(), 1000);
     return () => clearInterval(id);
   }, [tabId, activeTab]);
 
@@ -689,13 +710,37 @@ export function ChatPane({
     setPosting(true);
     stateRef.current.posting = true;
     let sent = false;
+    const skipCtx = skipCtxRef.current;
+    skipCtxRef.current = false;
     try {
-      await refreshContext();
+      /** Build the turn from one confirmed snapshot taken after every pending pick landed, never from the last render. */
+      const scopeAt = stateRef.current.scopeKey;
+      let snap: AutoCtx | null = { page: autoCtx.page, selection: null };
+      if (!skipCtx) {
+        await selectionSettled();
+        snap = await refreshContext(true);
+        if (!snap) {
+          setCtxFailed(true);
+          showNote("Could not confirm the selection, so nothing was sent.", true);
+          setPosting(false);
+          stateRef.current.posting = false;
+          return false;
+        }
+      }
+      /** the user switched chats while the context was read: this send belonged to the other one */
+      if (stateRef.current.scopeKey !== scopeAt) {
+        setPosting(false);
+        stateRef.current.posting = false;
+        return false;
+      }
+      setCtxFailed(false);
+      const cur = deriveCtx(snap, dismissedRef.current);
       const ctx: Record<string, unknown> = {};
       if (chatScope?.page) ctx.page = { file: chatScope.page };
-      else if (pageCtx) ctx.page = { file: pageCtx.file };
-      if (selection?.state === "ok") ctx.selection = { file: selection.file, cdId: selection.cdId, selector: selection.selector, tag: selection.tag };
-      const okPicks = sheetPicks.filter((p) => p.state === "ok");
+      else if (cur.pageCtx) ctx.page = { file: cur.pageCtx.file };
+      const sel = cur.selection;
+      if (sel?.state === "ok") ctx.selection = { file: sel.file, cdId: sel.cdId, selector: sel.selector, tag: sel.tag };
+      const okPicks = cur.sheetPicks.filter((p) => p.state === "ok");
       if (okPicks.length) ctx.selections = okPicks.map((p) => p.kind === "component" ? { kind: "component", file: p.file } : { kind: "element", file: p.file, cdId: p.cdId, selector: p.selector, tag: p.tag });
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
@@ -1091,6 +1136,10 @@ export function ChatPane({
         >
           {showRunRetry && conv?.last === "failed" && "The run failed. "}
           {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
+          {ctxFailed && note.err && <>{" "}<button type="button" disabled={posting}
+            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); submit(); }}>Retry</button>
+            {" "}<button type="button" disabled={posting}
+            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); skipCtxRef.current = isReady && !scopeBusy && !uploading && !failedImages; submit(); }}>Send without selection</button></>}
           {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}
             title="Retry with the original message. Existing edits outside generated take folders are kept."
             onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}

@@ -113,3 +113,17 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
   if (s.phase === "error") return { text: s.message ?? "", action: { kind: "check", label: "Check again", disabled: false }, alert: true };
   return { text: s.phase === "not-available" ? (s.message ?? "") : "", action: { kind: "check", label: "Check for updates", disabled: false }, alert: false };
 }
+
+/** Selection writes in flight from App, Components and overlay.js (same-origin frames reach this through `top.__cdSelWrite`).
+ * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context. */
+const selWrites = new Set<Promise<unknown>>();
+let lastSeq = 0;
+export const postSelection = (body: { tabId: string; selection?: unknown; selections?: unknown }): Promise<Response | null> => {
+  lastSeq = Math.max(Date.now(), lastSeq + 1);
+  const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq: lastSeq }) }).catch(() => null);
+  selWrites.add(p);
+  void p.finally(() => selWrites.delete(p));
+  return p;
+};
+export const selectionSettled = async () => { while (selWrites.size) await Promise.allSettled([...selWrites]); };
+if (typeof window !== "undefined") (window as unknown as { __cdSelWrite?: typeof postSelection }).__cdSelWrite = postSelection;

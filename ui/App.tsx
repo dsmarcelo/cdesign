@@ -19,6 +19,7 @@ import {
   splitState,
   ssGet,
   ssSet,
+  postSelection,
   type BoardElement,
   type CommentItem,
   type FlowFrame,
@@ -548,11 +549,7 @@ export function App() {
 
   const selectBoardElement = useCallback((selection: BoardElement | null) => {
     boardPageRef.current = selection?.page ?? null;
-    fetch("/__cd/selection", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tabId: tabIdRef.current, selection }),
-    }).catch(() => {});
+    void postSelection({ tabId: tabIdRef.current, selection });
   }, []);
 
   const clearPicks = useCallback(() => {
