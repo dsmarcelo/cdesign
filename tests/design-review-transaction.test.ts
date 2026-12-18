@@ -234,3 +234,62 @@ test("component and multi-element review findings report componentGroups, preser
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("applyPlan summarizes accepted/deferred/rejected, detects conflicts before writing, and apply reports results while preserving unapplied choices", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-plan-"));
+  const page = "design/pages/Plan.html";
+  const initial = "<main><button>One</button><button>Two</button><p>Note</p></main>";
+  try {
+    fs.mkdirSync(join(root, "design/pages"), { recursive: true });
+    fs.mkdirSync(join(root, "design/flows"), { recursive: true });
+    fs.writeFileSync(join(root, page), initial);
+    fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+    fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "p1", page, x: 0, y: 0, w: 430, h: 700 }] }));
+    const id1 = JSON.stringify([page, "1:7", [], 1, [null, null, null, "One"]]);
+    const id2 = JSON.stringify([page, "1:27", [], 1, [null, null, null, "Two"]]);
+    const nodes = [
+      { id: id1, file: page, cdId: "1:7", uses: [], tag: "button", text: "One", styles: {} },
+      { id: id2, file: page, cdId: "1:27", uses: [], tag: "button", text: "Two", styles: {} },
+    ];
+    const answer = JSON.stringify([
+      { frameId: "p1", elementId: id1, evidence: "weak", impact: "low", correction: "Darken One", verification: "check", priority: 5, relatedFrameIds: [], operation: { scope: "element", changes: [{ prop: "color", value: "#111827" }] } },
+      { frameId: "p1", elementId: id2, evidence: "layout", impact: "mid", correction: "Restructure Two", verification: "check", priority: 4, relatedFrameIds: [] },
+      { frameId: "p1", elementId: id2, evidence: "copy", impact: "low", correction: "Shorten Two", verification: "check", priority: 3, relatedFrameIds: [] },
+    ]);
+    const review = new DesignReview(root, { busy: false, review: (_: unknown, job: any) => job(async () => answer) } as any);
+    (review as any).capture = async (_: string, frame: any) => ({ ...frame, inputs: new Map(), nodes });
+    const started = review.start("http://unused", { flowId: "main" });
+    while (["capturing", "reviewing"].includes(review.view(started.id).status)) await Bun.sleep(5);
+    const [f1, f2, f3] = review.view(started.id).findings;
+    review.decide(started.id, { findingId: f1.id, revision: f1.revision, decision: "accepted" });
+    review.decide(started.id, { findingId: f2.id, revision: f2.revision, decision: "accepted" }); // structural (no direct operation)
+    review.decide(started.id, { findingId: f3.id, revision: f3.revision, decision: "dismissed" });
+
+    // Pre-apply plan with no conflicts
+    const clean = review.applyPlan(started.id);
+    expect(clean.counts).toEqual({ accepted: 2, applicable: 1, deferred: 0, rejected: 1, applied: 0 });
+    expect(clean.files).toEqual([page]);
+    expect(clean.conflicts).toEqual([]);
+
+    // Changing the source file produces a clear conflict before writing
+    fs.writeFileSync(join(root, page), initial + "<!-- external -->");
+    const conflicted = review.applyPlan(started.id);
+    expect(conflicted.conflicts).toEqual([expect.objectContaining({ file: page, reason: expect.stringContaining("changed") })]);
+
+    // Restoring source allows transactional apply; report records applied + skipped while preserving f2 (accepted) and f3 (dismissed)
+    fs.writeFileSync(join(root, page), initial);
+    const applied = await review.apply("http://unused", started.id, { findings: [[f1.id, f1.revision]] });
+    expect(applied.lastApplyReport).toEqual({
+      applied: [f1.id],
+      skipped: [f2.id],
+      failed: [],
+      files: [page],
+      settledNotes: [],
+    });
+    expect(applied.findings.find((f) => f.id === f1.id)?.decision).toBe("applied");
+    expect(applied.findings.find((f) => f.id === f2.id)?.decision).toBe("accepted");
+    expect(applied.findings.find((f) => f.id === f3.id)?.decision).toBe("dismissed");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

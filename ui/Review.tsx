@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Change } from "../src/edit";
 import type { Compatible } from "../src/design-review";
-import type { LiveReviewState, ReviewAction, ReviewFinding, ReviewFrame, ReviewPreview, ReviewSession, ReviewVersion } from "../src/review-contract";
-import { DEFAULT_ALTERNATIVES, findingPending, MAX_ALTERNATIVES, previewPending } from "../src/review-contract";
+import type { ApplyPlan, LiveReviewState, ReviewAction, ReviewCategory, ReviewFinding, ReviewFrame, ReviewPreview, ReviewSession, ReviewVersion } from "../src/review-contract";
+import { DEFAULT_ALTERNATIVES, findingPending, MAX_ALTERNATIVES, previewPending, REVIEW_CATEGORIES } from "../src/review-contract";
 import { MAX_NOTES, noteOnNode, noteOnPage, noteTiers } from "../src/review-notes";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 /** localStorage, so reopening the app finds the review the daemon saved. */
@@ -156,6 +156,7 @@ type ReviewProps = {
   flowId?: string;
   page?: string;
   frameCount: number;
+  flowFrames?: { id: string; title?: string; page: string }[];
   getFrameStates?: () => LiveReviewState[];
   getViewport?: () => { w: number; h: number };
   theme: string;
@@ -209,9 +210,12 @@ const primaryActions = (all: ReviewAction[], rankedList: ReviewAction[]) => {
   return [...pinned, ...[...extra, ...rest].slice(0, Math.max(0, 3 - pinned.length))];
 };
 
-export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle, flowId, page, frameCount, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
+export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle, flowId, page, frameCount, flowFrames, getFrameStates, getViewport, theme, picks, clearPicks, agent, onFocus, onActive, onNewFrames, getIntent, suggestSlot, onMinimize }: ReviewProps) {
   const [intensity, setIntensity] = useState("improve");
   const [exploration, setExploration] = useState("mixed");
+  const [category, setCategory] = useState<ReviewCategory | "">("");
+  const [frameSubset, setFrameSubset] = useState<Set<string> | null>(null);
+  const [retryingCaptures, setRetryingCaptures] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const storage = "cd-review:" + scopeKey;
   const [id, setId] = useState(() => lsGet(storage) || "");
@@ -229,6 +233,12 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
   const [notice, setNotice] = useState("");
   const [clipboardFallback, setClipboardFallback] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [applyPlan, setApplyPlan] = useState<ApplyPlan | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareZoom, setCompareZoom] = useState(100);
+  const syncScrollLock = useRef(false);
+  const origPaneRef = useRef<HTMLDivElement>(null);
+  const varPaneRef = useRef<HTMLDivElement>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [copied, setCopied] = useState(false);
   const [focusTurn, setFocusTurn] = useState(0);
@@ -436,11 +446,37 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
     setStarting(true);
     sequence.current++;
     try {
+      const subsetIds = !noteIds && !picks.length && flowFrames?.length && frameSubset && frameSubset.size > 0 && frameSubset.size < flowFrames.length
+        ? flowFrames.filter((f) => frameSubset.has(f.id)).map((f) => f.id)
+        : undefined;
       const next: ReviewSession = await reviewAPI("", { flowId, page, ...getViewport?.(), theme, agent, brief: getIntent?.(), liveStates: getFrameStates?.(),
+        ...(category ? { category } : {}),
+        ...(subsetIds?.length ? { frameIds: subsetIds } : {}),
         ...(noteIds ? { intent: "notes", notes: noteIds } : { picks }) });
       openReview(next);
     } catch (e) { setError((e as Error).message); }
     finally { setStarting(false); }
+  }
+
+  async function cancelRunning() {
+    if (!id) return;
+    try {
+      const next: ReviewSession = await reviewAPI(`/${id}/close`, {});
+      setSession(next);
+      setNotice("Review canceled. Completed work was kept.");
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  async function retryFailedCaptures() {
+    if (!id || retryingCaptures) return;
+    setRetryingCaptures(true);
+    setError("");
+    try {
+      const next: ReviewSession = await reviewAPI(`/${id}/retry-captures`, {});
+      setSession(next);
+      setNotice("Retried failed frame captures.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setRetryingCaptures(false); }
   }
 
   function openReview(next: ReviewSession) {
@@ -749,6 +785,7 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
               : "No actionable changes found";
       const previews = session.findings.filter((f) => f.generated);
       const previewsLeft = previews.filter(previewPending).length;
+      const failedFrames = session.frames.filter((f) => f.error || f.captureStatus === "failed");
       return createPortal(<>
         <div className={`review-ready${running ? " is-running" : ""}${failedStatus ? " is-error" : ""}`} role="region" aria-label="Suggested changes">
           <span className="review-ready-ic" aria-hidden="true">
@@ -765,10 +802,18 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
             </span>
           </div>
           <div className="review-ready-acts">
+            {running && <button type="button" className="review-ready-dismiss" onClick={() => void cancelRunning()}>Cancel</button>}
+            {!running && failedFrames.length > 0 && <button type="button" className="review-ready-dismiss" disabled={retryingCaptures} onClick={() => void retryFailedCaptures()}>{retryingCaptures ? "Retrying…" : `Retry failed (${failedFrames.length})`}</button>}
             {!running && <button type="button" className="review-ready-dismiss" onClick={dismissReview}>Dismiss</button>}
             {done && count > 0 && <button type="button" className="review-ready-start" onClick={startStepping}>{partial ? "Resume review" : "Start review"}</button>}
           </div>
         </div>
+        {session.stale && <small role="status" className="review-error">Source files changed since capture. Re-run review to refresh stale findings.</small>}
+        {failedFrames.length > 0 && (
+          <ul className="review-frame-status" aria-label="Frame capture status">
+            {failedFrames.map((f) => <li key={f.id}>{f.title || f.page.split("/").pop()}: {f.error || "Capture failed"}</li>)}
+          </ul>
+        )}
         {running && <ReviewActivity session={session} offline={offline} />}
         {done && previewsLeft > 0 && <small role="status">{offline ? "Lost contact with cdesign." : `Generating previews: ${previews.length - previewsLeft} of ${previews.length} finished…`}</small>}
         {done && session.warnings.length > 0 && <small className="review-error">{session.warnings.length} {session.warnings.length === 1 ? "problem" : "problems"} during the review: {session.warnings.at(-1)}</small>}
@@ -795,6 +840,33 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
         <button type="button" role="listitem" disabled={starting} onClick={() => void start()}>
           {starting ? "Starting review…" : picks.length ? "Review selection" : flowId ? "Review this flow" : "Review this page"}
         </button>
+        {flowFrames && flowFrames.length > 0 && !picks.length && <details className="review-setup">
+          <summary>Review setup ({frameSubset ? flowFrames.filter((f) => frameSubset.has(f.id)).length : flowFrames.length}/{flowFrames.length} frames{notes.ids.length ? ` · ${notes.ids.length} notes` : ""})</summary>
+          <label>Focus category
+            <select aria-label="Focus category" value={category} onChange={(e) => setCategory(e.currentTarget.value as ReviewCategory | "")}>
+              <option value="">All areas</option>
+              {REVIEW_CATEGORIES.map((c) => <option key={c} value={c}>{c[0].toUpperCase() + c.slice(1)}</option>)}
+            </select>
+          </label>
+          <div className="review-frame-picks" role="group" aria-label="Frames to capture">
+            {flowFrames.map((f) => {
+              const checked = !frameSubset || frameSubset.has(f.id);
+              return (
+                <label key={f.id}>
+                  <input type="checkbox" checked={checked} onChange={() => {
+                    setFrameSubset((prev) => {
+                      const next = new Set(prev ?? flowFrames.map((x) => x.id));
+                      if (next.has(f.id)) { if (next.size > 1) next.delete(f.id); }
+                      else next.add(f.id);
+                      return next.size === flowFrames.length ? null : next;
+                    });
+                  }} />
+                  <span>{f.title || f.page.split("/").pop()}</span>
+                </label>
+              );
+            })}
+          </div>
+        </details>}
         {ranked.map((action) => <button type="button" role="listitem" key={action.actionId + action.targetId} disabled={starting} onClick={() => void runAction(action)}>{action.label}</button>)}
         {actions.some(a => a.actionId === "duplicate") && <details className="review-settings">
           <summary>Design options</summary>
@@ -919,13 +991,23 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
 
             {versions && <div className="review-versions">
               <div role="radiogroup" aria-label="Versions" onKeyDown={versionKeys}>
-                {versions.map((v) => <button type="button" role="radio" key={v.id} data-version={v.id} data-status={v.status}
-                  aria-checked={v.id === viewing} aria-disabled={v.status !== "ready"} tabIndex={v.id === viewing ? 0 : -1}
-                  title={v.status === "failed" ? v.error : v.direction ?? undefined}
-                  onClick={() => { if (v.status === "ready") setViewed(v.id); }}>
-                  {v.id === "original" ? "Original" : versionName(v).replace("Version ", "")}
-                  {v.status === "proposing" ? "…" : v.status === "failed" ? " !" : ""}
-                </button>)}
+                {versions.map((v) => {
+                  const isAccepted = finding.decision === "accepted" && v.id === finding.activeVersion;
+                  const genStatus = v.id === finding.activeVersion ? finding.generated?.status : v.generated?.status;
+                  const genRetryable = v.id === finding.activeVersion ? finding.generated?.retryable : v.generated?.retryable;
+                  const previewLabel = genStatus === "failed" ? (genRetryable === false ? "preview unavailable" : "preview failed")
+                    : genStatus === "queued" || genStatus === "running" ? "generating preview"
+                      : genStatus === "ready" ? "preview ready" : "";
+                  return <button type="button" role="radio" key={v.id} data-version={v.id} data-status={v.status}
+                    data-accepted={isAccepted ? "true" : undefined}
+                    aria-checked={v.id === viewing} aria-disabled={v.status !== "ready"} tabIndex={v.id === viewing ? 0 : -1}
+                    title={[v.status === "failed" ? v.error : v.direction, previewLabel].filter(Boolean).join(" · ") || undefined}
+                    onClick={() => { if (v.status === "ready") { setViewed(v.id); setOriginal(false); } }}>
+                    {v.id === "original" ? "Original" : versionName(v).replace("Version ", "")}
+                    {isAccepted ? " ✓" : ""}
+                    {v.status === "proposing" ? "…" : v.status === "failed" ? " !" : genStatus === "failed" ? " (no preview)" : ""}
+                  </button>;
+                })}
               </div>
               {viewedVersion && <button type="button" className="review-ghost" disabled={sending || finding.refining} onClick={() => void selectVersion(viewedVersion.id)}>Use this version</button>}
               {exploring && <span className="review-gen" role="status"><i className="review-dot" aria-hidden="true" />Writing versions…</span>}
@@ -934,6 +1016,37 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
                 <button type="button" className="review-primary" disabled={sending || exploring || finding.refining} onClick={() => void update("alternatives", { findingId: finding.id, revision: finding.revision, retry: v.id })}>Retry</button>
               </div>)}
             </div>}
+
+            {compareOpen && frame.image && variantImage && (
+              <div className="review-compare-panel" role="region" aria-label="Side-by-side comparison">
+                <div className="review-compare-bar">
+                  <label>Zoom <input type="range" min={50} max={200} step={10} value={compareZoom} onChange={(e) => setCompareZoom(Number(e.currentTarget.value))} /> {compareZoom}%</label>
+                  <button type="button" className="review-ghost" onClick={() => setCompareOpen(false)}>Close compare</button>
+                </div>
+                <div className="review-compare-grid">
+                  <div ref={origPaneRef} className="review-compare-pane" onScroll={(e) => {
+                    if (syncScrollLock.current || !varPaneRef.current) return;
+                    syncScrollLock.current = true;
+                    varPaneRef.current.scrollTop = e.currentTarget.scrollTop;
+                    varPaneRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                    requestAnimationFrame(() => { syncScrollLock.current = false; });
+                  }}>
+                    <small>Original</small>
+                    <img src={`/__cd/chat/image/${frame.image}`} alt="Original frame" style={{ width: `${compareZoom}%` }} />
+                  </div>
+                  <div ref={varPaneRef} className="review-compare-pane" onScroll={(e) => {
+                    if (syncScrollLock.current || !origPaneRef.current) return;
+                    syncScrollLock.current = true;
+                    origPaneRef.current.scrollTop = e.currentTarget.scrollTop;
+                    origPaneRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                    requestAnimationFrame(() => { syncScrollLock.current = false; });
+                  }}>
+                    <small>{viewedVersion ? versionName(viewedVersion) : "Active proposal"}</small>
+                    <img src={`/__cd/chat/image/${variantImage}`} alt="Proposed variant" style={{ width: `${compareZoom}%` }} />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="review-foot">
               <div className="review-foot-left">
@@ -944,6 +1057,11 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
                   <button type="button" aria-pressed={original} title="Hold O to peek at the original" onClick={() => setOriginal(true)}>
                     Original <kbd>O</kbd>
                   </button>
+                  {frame.image && variantImage && (
+                    <button type="button" aria-pressed={compareOpen} title="Compare original and variant side by side with synchronized scroll and zoom" onClick={() => setCompareOpen((v) => !v)}>
+                      Side by side
+                    </button>
+                  )}
                 </div>}
                 {!variantImage && (generated?.status === "queued" || generated?.status === "running") &&
                   <span className="review-gen" role="status">
@@ -990,8 +1108,25 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
             <span>{accepted.length} accepted</span>
             <div className="review-handoff-acts">
               <button type="button" className="review-ghost" onClick={copy}>Copy implementation prompt</button>
-              <button type="button" className="review-primary" disabled={!applicable.length || sending} onClick={() => shared.length ? setConfirming(true) : void update("apply", { findings: applyVersion })}>Apply to prototype</button>
+              <button type="button" className="review-ghost" disabled={sending} onClick={() => {
+                void reviewAPI(`/${id}/apply-plan`).then((p: ApplyPlan) => { setApplyPlan(p); setConfirming(true); }).catch((e) => setError((e as Error).message));
+              }}>Review plan</button>
+              <button type="button" className="review-primary" disabled={!applicable.length || sending} onClick={() => {
+                if (shared.length) {
+                  void reviewAPI(`/${id}/apply-plan`).then((p: ApplyPlan) => setApplyPlan(p)).catch(() => {});
+                  setConfirming(true);
+                } else {
+                  void update("apply", { findings: applyVersion });
+                }
+              }}>Apply to prototype</button>
             </div>
+          </div>}
+
+          {session.lastApplyReport && <div className="review-apply-report" role="status">
+            <strong>Apply report:</strong> {session.lastApplyReport.applied.length} applied
+            {session.lastApplyReport.skipped.length > 0 ? `, ${session.lastApplyReport.skipped.length} kept for handoff` : ""}
+            {session.lastApplyReport.failed.length > 0 ? `, ${session.lastApplyReport.failed.length} failed` : ""}
+            {session.lastApplyReport.files.length > 0 ? ` (${session.lastApplyReport.files.map((f) => f.split("/").pop()).join(", ")})` : ""}
           </div>}
 
           {clipboardFallback && <label className="review-clipboard">Copy the implementation prompt
@@ -999,10 +1134,24 @@ export function Review({ comments, getNoteFrames, visible, scopeKey, scopeTitle,
           </label>}
 
           {confirming && <div className="review-confirm" role="group" aria-label="Confirm shared source changes">
-            <p>Changes will affect shared source used by {session.frames.filter((f) => shared.includes(f.id)).map(titleOf).join(", ")} and any other previews that use it.</p>
+            {applyPlan && (
+              <div className="review-plan-summary">
+                <p>
+                  {applyPlan.counts.accepted} accepted ({applyPlan.counts.applicable} direct) · {applyPlan.counts.deferred} deferred · {applyPlan.counts.rejected} rejected
+                </p>
+                {applyPlan.files.length > 0 && <p>Files: {applyPlan.files.join(", ")}</p>}
+                {applyPlan.notes.length > 0 && <p>Notes: {applyPlan.notes.length}</p>}
+                {applyPlan.conflicts.length > 0 && (
+                  <ul className="review-error" role="alert">
+                    {applyPlan.conflicts.map((c, i) => <li key={i}>{c.file}: {c.reason}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            {shared.length > 0 && <p>Changes will affect shared source used by {session.frames.filter((f) => shared.includes(f.id)).map(titleOf).join(", ")} and any other previews that use it.</p>}
             <div className="review-handoff-acts">
               <button type="button" className="review-ghost" onClick={() => setConfirming(false)}>Cancel</button>
-              <button type="button" className="review-primary" disabled={sending} onClick={() => void update("apply", { confirmShared: true, findings: applyVersion })}>Confirm shared edits</button>
+              <button type="button" className="review-primary" disabled={sending || !applicable.length || (applyPlan?.conflicts.length ?? 0) > 0} onClick={() => void update("apply", { ...(shared.length ? { confirmShared: true } : {}), findings: applyVersion })}>{shared.length ? "Confirm shared edits" : "Apply changes"}</button>
             </div>
           </div>}
 

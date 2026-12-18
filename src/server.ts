@@ -545,6 +545,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (req.method === "GET" && !id) return json({ change: review.changeVersion });
         if (req.method === "GET" && id && !action) return json(review.read(id, `http://${project.id}.localhost:${server.port}`));
         if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id), notes: review.handoffNotes(id) });
+        if (req.method === "GET" && id && action === "apply-plan") return json(review.applyPlan(id));
         if (req.method === "POST") {
           if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");
           if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");
@@ -572,6 +573,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
             push(project, "comments");
             return json(closed);
           }
+          if (action === "retry-captures") return json(await review.retryCaptures(origin, id, body));
           if (action === "alternatives") return json(review.alternatives(id, body), 202);
           if (action === "select") return json(review.select(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
