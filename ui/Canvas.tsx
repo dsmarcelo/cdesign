@@ -1,4 +1,16 @@
-import { legalPlacement } from "../src/board-layout";
+import {
+  FlowHistory,
+  alignFrames,
+  distributeFrames,
+  legalPlacement,
+  marqueeSelect,
+  moveGroup,
+  resizeGroup,
+  snapMove,
+  type AlignMode,
+  type DistributeAxis,
+  type SnapGuide,
+} from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
 import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus, ReviewVariant, showsVariant } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -187,6 +199,8 @@ export function Canvas({
   onElementSelect,
   onOpen,
   onSave,
+  otherFlows,
+  onMoveToFlow,
   onToast,
   onFrameLoad,
   onNewTab,
@@ -210,6 +224,8 @@ export function Canvas({
   onElementSelect: (element: BoardElement | null) => void;
   onOpen: (page: string) => void;
   onSave: (flow: string, frames: FlowFrame[], previous: FlowFrame[]) => void;
+  otherFlows?: { id: string; title: string }[];
+  onMoveToFlow?: (sourceId: string, targetId: string, frameIds: string[]) => Promise<boolean>;
   onToast?: (msg: string) => void;
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onNewTab: () => void;
@@ -240,6 +256,15 @@ export function Canvas({
   const selected = picks.find((p) => !p.elementId)?.frameId ?? null;
   const setSelected = (id: string | null) => onPicks(id ? [{ frameId: id, label: frameTitle(framesRef.current.find((f) => f.id === id)!) }] : []);
   const [blocked, setBlocked] = useState<string | null>(null);
+  const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const marqueeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const historyRef = useRef(new FlowHistory<FlowFrame>());
+  const [, setHistTick] = useState(0);
+  const [lockedIds, setLockedIds] = useState<Set<string>>(() => new Set());
+  const [dimW, setDimW] = useState("");
+  const [dimH, setDimH] = useState("");
   const [reviewBoxes, setReviewBoxes] = useState<Box[]>([]);
   const reviewCamera = useRef<number | null>(null);
   const [hover, setHover] = useState<Box | null>(null);
@@ -266,20 +291,49 @@ export function Canvas({
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
   const cameraKey = `cd-cv-camera:${flowId}`;
+  const lockKey = `cd-cv-locked:${flowId}`;
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(lsGet(lockKey) || "[]");
+      setLockedIds(new Set(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : []));
+    } catch { setLockedIds(new Set()); }
+  }, [lockKey]);
+
+  const toggleLockSelected = () => {
+    if (!selectedFrameIds.length) return;
+    const allLocked = selectedFrameIds.every((id) => lockedIds.has(id));
+    const next = new Set(lockedIds);
+    for (const id of selectedFrameIds) {
+      if (allLocked) next.delete(id);
+      else next.add(id);
+    }
+    setLockedIds(next);
+    if (flowId) lsSet(lockKey, JSON.stringify([...next]));
+  };
 
   /** The server copy wins unless the user is mid-drag; our own saves come back identical. */
   useEffect(() => {
     if (busy.current) return;
-    framesRef.current = flow?.frames ?? [];
-    setFramesState(framesRef.current);
+    const incoming = flow?.frames ?? [];
+    if (flow?.id) {
+      if (historyRef.current.syncExternal(flow.id, incoming)) setHistTick((t) => t + 1);
+    }
+    framesRef.current = incoming;
+    setFramesState(incoming);
   }, [flow]);
 
   const setFrames = (next: FlowFrame[]) => {
     framesRef.current = next;
     setFramesState(next);
   };
-  const save = (next: FlowFrame[], previous: FlowFrame[]) => {
-    if (flowId) onSave(flowId, next, previous);
+  const save = (next: FlowFrame[], previous: FlowFrame[], recordHistory = true) => {
+    if (!flowId) return;
+    if (recordHistory) {
+      historyRef.current.record(flowId, previous, next);
+      setHistTick((t) => t + 1);
+    }
+    onSave(flowId, next, previous);
   };
 
   const clearPick = useCallback(() => {
@@ -426,6 +480,10 @@ export function Canvas({
 
   useEffect(() => {
     setBlocked(null);
+    setBlockedMsg(null);
+    setGuides([]);
+    setMarquee(null);
+    marqueeStart.current = null;
     setRenaming(null);
     setAdding(false);
     setMenu(false);
@@ -511,7 +569,21 @@ export function Canvas({
     setMore(false);
     setZoomMenu(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.board-comment");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.cv-layout-bar,.board-comment");
+    if (onEmpty && e.shiftKey && e.button === 0 && !space.current && !hand && !interact && !touch) {
+      const vp = viewportRef.current;
+      if (vp) {
+        e.preventDefault();
+        const r = vp.getBoundingClientRect();
+        const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+        const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+        marqueeStart.current = { x: cx, y: cy, pointerId: e.pointerId };
+        dragged.current = false;
+        setMarquee({ x: cx, y: cy, w: 0, h: 0 });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -538,6 +610,17 @@ export function Canvas({
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (marqueeStart.current && marqueeStart.current.pointerId === e.pointerId) {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const r = vp.getBoundingClientRect();
+      const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+      const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+      const w = cx - marqueeStart.current.x, h = cy - marqueeStart.current.y;
+      if (Math.hypot(w * zoomRef.current, h * zoomRef.current) >= 4) dragged.current = true;
+      setMarquee({ x: marqueeStart.current.x, y: marqueeStart.current.y, w, h });
+      return;
+    }
     trackHover(e);
     const points = pointers.current;
     const previous = points.get(e.pointerId);
@@ -573,6 +656,24 @@ export function Canvas({
 
   const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "lostpointercapture" && e.target !== e.currentTarget) return;
+    if (marqueeStart.current && marqueeStart.current.pointerId === e.pointerId) {
+      const start = marqueeStart.current;
+      marqueeStart.current = null;
+      const vp = viewportRef.current;
+      if (vp && dragged.current) {
+        const r = vp.getBoundingClientRect();
+        const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+        const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+        const hitIds = marqueeSelect(framesRef.current, { x: start.x, y: start.y, w: cx - start.x, h: cy - start.y });
+        clearPick();
+        onPicks(hitIds.map((id) => {
+          const f = framesRef.current.find((x) => x.id === id)!;
+          return { frameId: f.id, label: frameTitle(f) };
+        }));
+      }
+      setMarquee(null);
+      return;
+    }
     if (pointers.current.delete(e.pointerId)) pinch.current = null;
     if (!pointers.current.size) e.currentTarget.classList.remove("panning");
   };
@@ -592,6 +693,7 @@ export function Canvas({
     const keptGroup = ids.has(id);
     if (!keptGroup) ids.clear();
     ids.add(id);
+    const movable = [...ids].filter((fid) => !lockedIds.has(fid));
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     let moved = false;
     dragged.current = false;
@@ -600,17 +702,24 @@ export function Canvas({
     const move = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
       if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return;
+      if (!movable.length) {
+        setBlocked(id);
+        setBlockedMsg("Locked frame cannot move");
+        return;
+      }
       if (!moved) {
         moved = true;
         dragged.current = true;
         if (!keptGroup) setSelected(id);
       }
       const z = zoomRef.current;
-      const x = Math.round((m.clientX - x0) / z), y = Math.round((m.clientY - y0) / z);
-      const next = initial.map((f) => ids.has(f.id) ? { ...f, x: f.x + x, y: f.y + y } : f);
-      const legal = legalPlacement(framesRef.current, next);
-      setBlocked(legal ? null : id);
-      if (legal) setFrames(next);
+      const rawX = (m.clientX - x0) / z, rawY = (m.clientY - y0) / z;
+      const snapped = snapMove(initial, movable, rawX, rawY, 8 / Math.max(z, 0.25), m.altKey);
+      const res = moveGroup(initial, movable, snapped.dx, snapped.dy);
+      setGuides(res.ok ? snapped.guides : []);
+      setBlocked(res.ok ? null : id);
+      setBlockedMsg(res.ok ? null : "reason" in res ? res.reason : "Blocked by a nearby frame.");
+      if (res.ok) setFrames(res.frames);
     };
     const up = (end: PointerEvent) => {
       if (end.pointerId !== e.pointerId) return;
@@ -620,6 +729,8 @@ export function Canvas({
       document.body.classList.remove("drag");
       busy.current = false;
       setBlocked(null);
+      setBlockedMsg(null);
+      setGuides([]);
       if (moved) save(framesRef.current, initial);
       else if (!body) { clearPick(); onPicks(changeSelection(picks, { frameId: id, label: frameTitle(f0) }, additive)); }
     };
@@ -639,19 +750,24 @@ export function Canvas({
     el.setPointerCapture(e.pointerId);
     const x0 = e.clientX, y0 = e.clientY;
     const initial = framesRef.current;
+    const targets = selectedFrameIds.includes(id) && selectedFrameIds.length > 1
+      ? selectedFrameIds.filter((fid) => !lockedIds.has(fid))
+      : lockedIds.has(id) ? [] : [id];
+    if (!targets.length) {
+      onToast?.("Locked frame cannot resize.");
+      return;
+    }
     busy.current = true;
     document.body.classList.add("drag");
     const move = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
       const z = zoomRef.current;
-      const next = framesRef.current.map((f) => f.id !== id ? f : {
-        ...f,
-        w: dx ? Math.round(Math.max(200, Math.min(4000, f0.w + (m.clientX - x0) / z))) : f.w,
-        h: dy ? Math.round(Math.max(200, Math.min(4000, f0.h + (m.clientY - y0) / z))) : f.h,
-      });
-      const legal = legalPlacement(framesRef.current, next);
-      setBlocked(legal ? null : id);
-      if (legal) setFrames(next);
+      const dw = dx ? Math.round((m.clientX - x0) / z) : undefined;
+      const dh = dy ? Math.round((m.clientY - y0) / z) : undefined;
+      const res = resizeGroup(initial, targets, { dw, dh });
+      setBlocked(res.ok ? null : id);
+      setBlockedMsg(res.ok ? null : "reason" in res ? res.reason : "Resize blocked by a nearby frame.");
+      if (res.ok) setFrames(res.frames);
     };
     const up = (end: PointerEvent) => {
       if (end.pointerId !== e.pointerId) return;
@@ -661,6 +777,7 @@ export function Canvas({
       document.body.classList.remove("drag");
       busy.current = false;
       setBlocked(null);
+      setBlockedMsg(null);
       save(framesRef.current, initial);
     };
     addEventListener("pointermove", move);
@@ -703,6 +820,131 @@ export function Canvas({
   };
 
   const selectedFrameIds = useMemo(() => [...new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId))], [picks]);
+
+  useEffect(() => {
+    const first = frames.find((f) => f.id === selectedFrameIds[0]);
+    setDimW(first ? String(first.w) : "");
+    setDimH(first ? String(first.h) : "");
+  }, [selectedFrameIds, frames]);
+
+  const sharedFiles = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of frames) {
+      const file = splitState(f.page)[0];
+      counts.set(file, (counts.get(file) ?? 0) + 1);
+    }
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([file]) => file));
+  }, [frames]);
+
+  const canUndo = !!flowId && historyRef.current.canUndo(flowId);
+  const canRedo = !!flowId && historyRef.current.canRedo(flowId);
+
+  const undoLayout = () => {
+    if (!flowId) return;
+    const current = framesRef.current;
+    const prev = historyRef.current.undo(flowId, current);
+    if (!prev) return;
+    setHistTick((t) => t + 1);
+    setFrames(prev);
+    save(prev, current, false);
+  };
+
+  const redoLayout = () => {
+    if (!flowId) return;
+    const current = framesRef.current;
+    const next = historyRef.current.redo(flowId, current);
+    if (!next) return;
+    setHistTick((t) => t + 1);
+    setFrames(next);
+    save(next, current, false);
+  };
+
+  const nudgeSelected = (dx: number, dy: number) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
+    const initial = framesRef.current;
+    const res = moveGroup(initial, movable, dx, dy);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Blocked by a nearby frame."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const alignSelected = (alignMode: AlignMode) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (movable.length < 2) { onToast?.("Select at least two unlocked frames to align."); return; }
+    const initial = framesRef.current;
+    const res = alignFrames(initial, movable, alignMode);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Alignment blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const distributeSelected = (axis: DistributeAxis) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (movable.length < 3) { onToast?.("Select at least three unlocked frames to distribute."); return; }
+    const initial = framesRef.current;
+    const res = distributeFrames(initial, movable, axis);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Distribution blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const applyCustomSize = () => {
+    const w = Number(dimW), h = Number(dimH);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 200 || h < 200 || w > 4000 || h > 4000) {
+      onToast?.("Dimensions must be between 200 and 4000 px.");
+      return;
+    }
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
+    const initial = framesRef.current;
+    const res = resizeGroup(initial, movable, { w, h });
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Resize blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  /** Duplicates selected frames into new flow entries referencing the same source page; never touches source files. */
+  const duplicateSelected = () => {
+    const list = framesRef.current;
+    const chosen = list.filter((f) => selectedFrameIds.includes(f.id));
+    if (!chosen.length) return;
+    const created: FlowFrame[] = [];
+    let all = [...list];
+    const minX = Math.min(...chosen.map((f) => f.x));
+    const minY = Math.min(...chosen.map((f) => f.y));
+    const slot = nextSlot(list);
+    for (const f of chosen) {
+      const copy: FlowFrame = {
+        ...f,
+        id: uniqueId(all, f.title || f.id),
+        x: slot.x + (f.x - minX),
+        y: slot.y + (f.y - minY),
+        ...(f.stack ? { stack: f.stack.map((s) => ({ ...s })) } : {}),
+      };
+      created.push(copy);
+      all = [...all, copy];
+    }
+    setFrames(all);
+    save(all, list);
+    onPicks(created.map((f) => ({ frameId: f.id, label: frameTitle(f) })));
+    onToast?.(`Duplicated ${created.length} frame${created.length === 1 ? "" : "s"} — references the same source file.`);
+  };
+
+  const removeFrames = (ids: string[]) => {
+    if (ids.length === 1) { removeFrame(ids[0]); return; }
+    const idSet = new Set(ids);
+    const list = framesRef.current;
+    const takes = list.filter((f) => idSet.has(f.id) && isTake(f));
+    const normalIds = new Set(ids.filter((id) => !takes.some((t) => t.id === id)));
+    if (normalIds.size) {
+      const next = list.filter((f) => !normalIds.has(f.id));
+      setFrames(next);
+      save(next, list);
+    }
+    for (const take of takes) removeFrame(take.id);
+    onPicks(picks.filter((p) => !idSet.has(p.frameId)));
+  };
 
   const stackSelected = () => {
     const list = framesRef.current;
@@ -867,8 +1109,11 @@ export function Canvas({
       "canvas.parent": [() => stepSelection("parent"), pickNav.canParent ? undefined : "Select an element with a parent first"],
       "canvas.child": [() => stepSelection("child"), pickNav.canChild ? undefined : "Select an element with a child first"],
       "canvas.resetFrame": [() => { const id = selected ?? picked?.frame; if (id) resetFrame(id); else resetAllFrames(); }, none],
+      "canvas.undo": [undoLayout, canUndo ? undefined : "Nothing to undo"],
+      "canvas.redo": [redoLayout, canRedo ? undefined : "Nothing to redo"],
+      "canvas.duplicate": [duplicateSelected, selectedFrameIds.length ? undefined : "Select a frame first"],
       "canvas.open": [openSelected, unselected],
-      "canvas.remove": [() => { if (selected) removeFrame(selected); }, selected ? undefined : "Select a frame first"],
+      "canvas.remove": [() => { if (selectedFrameIds.length) removeFrames(selectedFrameIds); }, selectedFrameIds.length ? undefined : "Select a frame first"],
       "canvas.fitAll": [() => fit(), none],
       "canvas.fitFrame": [() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); }, unselected],
       "canvas.zoom100": [() => setZoomAt(1)],
@@ -936,7 +1181,7 @@ export function Canvas({
       reHover(e);
       const target = e.target;
       if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open], [popover]:popover-open, .tab-menu") ||
-        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
+        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more,.viewer-bar,[role=tab],[role=menu]")))) return;
       const id = shortcutId(e, "canvas");
       const key = e.key.toLowerCase();
       if (id === "canvas.escape" && (picks.length || comment || adding || more || menu || zoomMenu)) {
@@ -959,17 +1204,29 @@ export function Canvas({
       else if (id === "canvas.parent" && pickNav.canParent) stepSelection("parent");
       else if (id === "canvas.child" && pickNav.canChild) stepSelection("child");
       else if (id === "canvas.resetFrame" && framesRef.current.length) { const frame = selected ?? picked?.frame; if (frame) resetFrame(frame); else resetAllFrames(); }
-      else if (id === "canvas.remove" && selected) removeFrame(selected);
-      else if (id === "canvas.open" && (selected || picked)) openSelected();
+      else if (id === "canvas.undo" && canUndo) undoLayout();
+      else if (id === "canvas.redo" && canRedo) redoLayout();
+      else if (id === "canvas.duplicate" && selectedFrameIds.length) duplicateSelected();
+      else if (id === "canvas.remove" && selectedFrameIds.length) removeFrames(selectedFrameIds);
+      else if (id === "canvas.open" && (selected || picked)) {
+        if (target instanceof Element && target.closest("button,a,[role=button]")) return;
+        openSelected();
+      }
       else if (id === "canvas.fitAll") fit();
       else if (id === "canvas.fitFrame") { const frame = selected ?? picked?.frame; if (frame) focusFrame(frame); }
       else if (id === "canvas.zoom100") setZoomAt(1);
       else if (id === "canvas.zoomIn") stepZoom(1);
       else if (id === "canvas.zoomOut") stepZoom(-1);
       else if (id === "canvas.pan") {
-        const step = e.shiftKey ? 100 : 20;
-        panTo(position.current.x + (key === "arrowleft" ? step : key === "arrowright" ? -step : 0),
-          position.current.y + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0));
+        if (!interact && selectedFrameIds.length > 0) {
+          const step = e.shiftKey ? 10 : 1;
+          nudgeSelected(key === "arrowleft" ? -step : key === "arrowright" ? step : 0,
+            key === "arrowup" ? -step : key === "arrowdown" ? step : 0);
+        } else {
+          const step = e.shiftKey ? 100 : 20;
+          panTo(position.current.x + (key === "arrowleft" ? step : key === "arrowright" ? -step : 0),
+            position.current.y + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0));
+        }
       } else return;
       e.preventDefault();
     };
@@ -1001,7 +1258,7 @@ export function Canvas({
       return;
     }
     const target = event.target as Element;
-    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.board-comment")) return;
+    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.cv-layout-bar,.board-comment")) return;
     const card = target.closest<HTMLElement>("[data-frame]");
     if (!card) {
       closeComment();
@@ -1254,9 +1511,11 @@ export function Canvas({
                                 <span>{f.stack!.length}</span>
                               </span>
                             )}
-                            <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
+                            <span className="frame-name" title={sharedFiles.has(splitState(f.page)[0]) ? `${f.page} (shared source: edits affect all frames using this file)` : f.page} role="button" tabIndex={0} aria-pressed={sel}
                               onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
                             >{frameTitle(f)}</span>
+                            {lockedIds.has(f.id) && <span className="frame-badge" title="Frame is locked">Locked</span>}
+                            {sharedFiles.has(splitState(f.page)[0]) && <span className="frame-badge" title="Shares the same source file with another frame">Shared</span>}
                           </>
                         )}
                         <span className="frame-acts">
@@ -1326,6 +1585,26 @@ export function Canvas({
                     </div>
                   );
                 })}
+                {guides.map((g, i) => (
+                  <i
+                    key={i}
+                    className={`cv-guide ${g.axis}`}
+                    style={g.axis === "x"
+                      ? { left: g.pos, top: g.from, height: Math.max(1, g.to - g.from) }
+                      : { top: g.pos, left: g.from, width: Math.max(1, g.to - g.from) }}
+                  />
+                ))}
+                {marquee && (
+                  <div
+                    className="cv-marquee"
+                    style={{
+                      left: Math.min(marquee.x, marquee.x + marquee.w),
+                      top: Math.min(marquee.y, marquee.y + marquee.h),
+                      width: Math.abs(marquee.w),
+                      height: Math.abs(marquee.h),
+                    }}
+                  />
+                )}
               </div>
             </div>
 
@@ -1390,7 +1669,62 @@ export function Canvas({
             </div>
           )}
 
-          {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
+          {!interact && !picked && !invalidatedSelection && selectedFrameIds.length > 0 && (
+            <div className="cv-layout-bar" role="toolbar" aria-label="Frame layout tools" onPointerDown={(e) => e.stopPropagation()}>
+              <span className="cv-sel-meta">{selectedFrameIds.length} frame{selectedFrameIds.length === 1 ? "" : "s"}</span>
+              <form className="cv-dims" onSubmit={(e) => { e.preventDefault(); applyCustomSize(); }}>
+                <input type="number" min={200} max={4000} aria-label="Frame width" value={dimW} onChange={(e) => setDimW(e.target.value)} />
+                <span aria-hidden="true">×</span>
+                <input type="number" min={200} max={4000} aria-label="Frame height" value={dimH} onChange={(e) => setDimH(e.target.value)} />
+                <button type="submit" aria-label="Apply custom dimensions">Set</button>
+              </form>
+              {selectedFrameIds.length >= 2 && (
+                <div className="cv-align-grp" role="group" aria-label="Align frames">
+                  {(["left", "center", "right", "top", "middle", "bottom"] as const).map((m) => (
+                    <button key={m} type="button" aria-label={`Align ${m}`} title={`Align ${m}`} onClick={() => alignSelected(m)}>
+                      {m[0].toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedFrameIds.length >= 3 && (
+                <div className="cv-align-grp" role="group" aria-label="Distribute frames">
+                  <button type="button" aria-label="Distribute horizontally" title="Distribute horizontally" onClick={() => distributeSelected("horizontal")}>Dist H</button>
+                  <button type="button" aria-label="Distribute vertically" title="Distribute vertically" onClick={() => distributeSelected("vertical")}>Dist V</button>
+                </div>
+              )}
+              <button type="button" aria-pressed={selectedFrameIds.every((id) => lockedIds.has(id))} onClick={toggleLockSelected}>
+                {selectedFrameIds.every((id) => lockedIds.has(id)) ? "Unlock" : "Lock"}
+              </button>
+              <button type="button" aria-label="Duplicate frames" title="Duplicate frame(s) — references the same source file (Ctrl+D)" onClick={duplicateSelected}>
+                Duplicate
+              </button>
+              {flowId && otherFlows && otherFlows.length > 0 && onMoveToFlow && (
+                <select
+                  aria-label="Move selected frames to another flow"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const targetId = e.target.value;
+                    e.target.value = "";
+                    if (!targetId) return;
+                    void onMoveToFlow(flowId, targetId, selectedFrameIds).then((ok) => {
+                      if (ok) onPicks([]);
+                    });
+                  }}
+                >
+                  <option value="">Move to…</option>
+                  {otherFlows.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}
+                </select>
+              )}
+              <button type="button" aria-label="Remove selected frames" title="Remove from this tab (source files stay untouched)" onClick={() => removeFrames(selectedFrameIds)}>
+                Remove
+              </button>
+              <button type="button" aria-label="Undo layout" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undoLayout}>Undo</button>
+              <button type="button" aria-label="Redo layout" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redoLayout}>Redo</button>
+            </div>
+          )}
+
+          {(blocked || blockedMsg) && <div className="cv-blocked" role="status">{blockedMsg || "Blocked by a nearby frame"}</div>}
           {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={closeSurface} />}
           {openStackId && (() => {
             const sf = frames.find((f) => f.id === openStackId);

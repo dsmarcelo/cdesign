@@ -18,7 +18,7 @@ export type PaletteView = null | "search" | "shortcuts";
  * Search and the shortcut reference in one modal dialog: being a dialog, it is the topmost surface, so
  * Escape closes only it and the canvas ignores keys behind it.
  */
-export function Palette({ view, items, onClose }: { view: PaletteView; items: PaletteItem[]; onClose: () => void }) {
+export function Palette({ view, seq, items, onClose }: { view: PaletteView; seq?: number; items: PaletteItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
@@ -41,7 +41,7 @@ export function Palette({ view, items, onClose }: { view: PaletteView; items: Pa
       run?.();
     }, { once: true });
     dialog.showModal();
-  }, [view]);
+  }, [view, seq]);
 
   const found = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);

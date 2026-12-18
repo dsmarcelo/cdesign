@@ -443,6 +443,32 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cv-reset-btn').click()");
     await until(() => ev("document.querySelector('[data-frame=sheet] iframe')?.contentDocument?.querySelector('#cta')?.textContent.includes('#sheet')"));
 
+    // #39: multi-frame Shift selection, keyboard nudge, undo/redo, duplicate/remove without touching source files
+    await ev("location.hash = '#flow:main'");
+    await ev("document.querySelector('.cv-modes button[aria-label=\"Design\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    await ev("document.querySelector('[data-frame=home] .frame-name').focus(); document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    await ev("document.querySelector('[data-frame=second] .frame-name').focus(); document.querySelector('[data-frame=second] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '2 frames'"));
+    const yBefore = await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))");
+    await ev("document.querySelector('.cv-viewport').focus()");
+    await chord("ArrowDown", "shiftKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore.map((y: number) => y + 10)));
+    await chord("z", "ctrlKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore));
+    await chord("z", "ctrlKey: true, shiftKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore.map((y: number) => y + 10)));
+    // Duplicate and remove leave source files untouched
+    const homeSourceBefore = readFileSync(join(root, "design/pages/Home.tsx"), "utf8");
+    await ev("document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Duplicate frames\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 3 && !!document.querySelector('.frame-badge')"));
+    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Remove selected frames\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    expect(readFileSync(join(root, "design/pages/Home.tsx"), "utf8")).toBe(homeSourceBefore);
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");

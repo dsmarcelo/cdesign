@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
+import { placementVersion } from "../src/board-layout";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
@@ -270,7 +271,12 @@ export function App() {
   const flowsData = useMemo(() => flowSaver.view(serverFlows), [flowSaver, serverFlows, saveTick]);
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
-  const [palette, setPalette] = useState<PaletteView>(null);
+  const [palette, setPaletteState] = useState<PaletteView>(null);
+  const [paletteSeq, setPaletteSeq] = useState(0);
+  const setPalette = useCallback((v: PaletteView) => {
+    setPaletteState(v);
+    if (v) setPaletteSeq((n) => n + 1);
+  }, []);
   const [frameRequest, setFrameRequest] = useState<{ flow: string; frame: string } | null>(null);
   const [componentRequest, setComponentRequest] = useState<string | null>(null);
   const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
@@ -701,6 +707,51 @@ export function App() {
   const saveFrames = useCallback(
     (id: string, frames: FlowFrame[], previous: FlowFrame[]) => flowSaver.save(id, frames, previous),
     [flowSaver]
+  );
+
+  /** Moves frames to another flow safely: writes the destination first, and only removes from the source once confirmed. */
+  const moveFramesToFlow = useCallback(
+    async (sourceId: string, targetId: string, frameIds: string[]): Promise<boolean> => {
+      const source = flowsData.flows.find((f) => f.id === sourceId);
+      const target = flowsData.flows.find((f) => f.id === targetId);
+      if (!source || !target || sourceId === targetId) return false;
+      const pickSet = new Set(frameIds);
+      const chosen = source.frames.filter((f) => pickSet.has(f.id));
+      if (!chosen.length) return false;
+      const transport = httpFlowTransport();
+      const used = new Set(target.frames.map((f) => f.id));
+      const baseX = target.frames.length ? Math.max(...target.frames.map((f) => f.x + f.w)) + 80 : 0;
+      const baseY = target.frames.length ? Math.min(...target.frames.map((f) => f.y)) : 0;
+      const minX = Math.min(...chosen.map((f) => f.x));
+      const minY = Math.min(...chosen.map((f) => f.y));
+      const appended: FlowFrame[] = chosen.map((f) => {
+        let id = f.id, n = 2;
+        while (used.has(id)) id = `${f.id}-${n++}`;
+        used.add(id);
+        return { ...f, id, x: baseX + (f.x - minX), y: baseY + (f.y - minY) };
+      });
+      const destReply = await transport.post(targetId, {
+        frames: [...target.frames, ...appended],
+        placementVersion: placementVersion(target.frames),
+      });
+      if (!destReply.ok) {
+        toast(`Could not move to ${target.title}: ${"error" in destReply ? destReply.error : "save failed"}. Original frames were kept.`);
+        return false;
+      }
+      const remaining = source.frames.filter((f) => !pickSet.has(f.id));
+      const srcReply = await transport.post(sourceId, {
+        frames: remaining,
+        placementVersion: placementVersion(source.frames),
+      });
+      await fetchMap(true);
+      if (!srcReply.ok) {
+        toast(`Copied to ${target.title}, but removing from ${source.title} failed: ${"error" in srcReply ? srcReply.error : "save failed"}. Frames now exist in both tabs.`);
+        return false;
+      }
+      toast(`Moved ${chosen.length} frame${chosen.length === 1 ? "" : "s"} to ${target.title}.`);
+      return true;
+    },
+    [flowsData, fetchMap, toast]
   );
 
   const newTab = useCallback(async () => {
@@ -1751,6 +1802,8 @@ export function App() {
           setCur(file);
         }}
         onSave={saveFrames}
+        otherFlows={flows.filter((f) => f.id !== activeFlow?.id).map((f) => ({ id: f.id, title: f.title }))}
+        onMoveToFlow={moveFramesToFlow}
         onToast={toast}
         onFrameLoad={onFrameLoad}
         onNewTab={newTab}
@@ -2080,7 +2133,7 @@ export function App() {
         </div>
       </div>
 
-      <Palette view={palette} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
+      <Palette view={palette} seq={paletteSeq} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
       {tabMenu && (
         <div className="cv-menu tab-menu" role="menu" aria-label="Tab actions" style={{ left: tabMenu.x, top: tabMenu.y }}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setTabMenu(null); }}
