@@ -1209,7 +1209,7 @@ export function Canvas({
     const keyDown = (e: KeyboardEvent) => {
       reHover(e);
       const target = e.target;
-      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open], [popover]:popover-open, .tab-menu") ||
+      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "r", "s", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open], [popover]:popover-open, .tab-menu") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more,.viewer-bar,[role=tab],[role=menu]")))) return;
       const id = shortcutId(e, "canvas");
       const key = e.key.toLowerCase();

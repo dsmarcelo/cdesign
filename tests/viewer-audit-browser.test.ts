@@ -504,6 +504,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
       await until(() => ev(`innerWidth === ${width}`));
       expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
     }
+    await until(() => ev("!!document.querySelector('#mdock-menu')"));
     await ev("document.querySelector('#mdock-menu').click()");
     await until(() => ev("document.querySelector('#project-tools').matches(':popover-open')"));
     expect(await ev("document.querySelector('#project-tools .pt-sec > button').getBoundingClientRect().height")).toBeGreaterThanOrEqual(44);

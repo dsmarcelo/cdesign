@@ -41,6 +41,7 @@ export function Palette({ view, seq, items, onClose }: { view: PaletteView; seq?
       run?.();
     }, { once: true });
     dialog.showModal();
+    dialog.querySelector<HTMLElement>(view === "shortcuts" ? ".pal-ref" : "input")?.focus();
   }, [view, seq]);
 
   const found = useMemo(() => {
