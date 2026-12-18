@@ -58,7 +58,7 @@ class ClaudeSession implements ProviderSession {
   private blocks = new Map<string, string>(); // `${message}:${index}` -> streamed text item id
   private text = new Map<string, string>(); // streamed text item id -> text so far
   private streamed = new Set<string>(); // assistant message ids whose text already streamed
-  private tools = new Map<string, { kind: ItemKind; title: string }>(); // tool_use ids shown
+  private tools = new Map<string, { kind: ItemKind; title: string; files?: string[] }>(); // tool_use ids shown
   private seen = 0;
   constructor(private o: StartOptions, bin: string) {
     const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -156,7 +156,8 @@ class ClaudeSession implements ProviderSession {
           const r = rec(b);
           const id = str(r?.tool_use_id);
           if (r?.type !== "tool_result" || !id || !this.tools.has(id)) continue;
-          emit({ type: "item.completed", item: { id, kind: this.tools.get(id)!.kind, title: this.tools.get(id)!.title, output: resultText(r.content).slice(0, 50_000), status: r.is_error ? "failed" : "completed" } });
+          const tool = this.tools.get(id)!;
+          emit({ type: "item.completed", item: { id, kind: tool.kind, title: tool.title, ...(tool.files?.length ? { files: tool.files } : {}), output: resultText(r.content).slice(0, 50_000), status: r.is_error ? "failed" : "completed" } });
         }
         return;
       }
@@ -218,8 +219,11 @@ class ClaudeSession implements ProviderSession {
       if (r?.type === "tool_use" && str(r.id) && !this.tools.has(r.id)) {
         const name = str(r.name) ?? "tool";
         const kind = kindOf(name), title = kind === "tool" ? `${name}: ${describe(name, r.input)}` : describe(name, r.input);
-        this.tools.set(r.id, { kind, title });
-        this.o.onEvent({ type: "item.started", item: { id: r.id, kind, title, status: "inProgress" } satisfies Item });
+        const inp = rec(r.input);
+        const filePath = kind === "file" ? str(inp?.file_path) ?? str(inp?.notebook_path) ?? str(inp?.path) : undefined;
+        const files = filePath ? [filePath] : undefined;
+        this.tools.set(r.id, { kind, title, files });
+        this.o.onEvent({ type: "item.started", item: { id: r.id, kind, title, ...(files ? { files } : {}), status: "inProgress" } satisfies Item });
       } else if (r?.type === "text" && str(r.text) && !this.streamed.has(str(msg?.id) ?? "")) { // streaming was off or skipped this block
         const id = `${str(msg?.id) ?? "a"}:t${this.seen++}`;
         this.o.onEvent({ type: "item.completed", item: { id, kind: "message", text: r.text, status: "completed" } });

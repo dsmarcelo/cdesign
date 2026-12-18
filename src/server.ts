@@ -11,6 +11,7 @@ import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type Websi
 import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
 import { colorTokens, sizeTokens } from "./tokens";
 import { applyEdit, editInfo } from "./edit";
+import { historyState, newHistory, record, step, type History } from "./history";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
@@ -19,6 +20,7 @@ import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, revie
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
+import { inspectCommentTarget } from "./comments";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
 import { MAX_IMAGE, imageFile } from "./chat-images";
@@ -47,7 +49,8 @@ type Project = {
   rev: number;
   tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[]; selSeq?: number }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
-  undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
+  history: History; // direct style edits from the Select panel
+  editLock: Promise<unknown>; // serializes edits, undos and redos so a step only moves the entry it verified
   watchers: FSWatcher[];
 };
 
@@ -57,6 +60,13 @@ const enc = new TextEncoder();
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 const alivePid = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const tunnelConfigHash = (cfg: ReturnType<typeof readTunnelConfig>) => createHash("sha1").update(JSON.stringify(cfg ?? null)).digest("hex");
+
+/** Runs `fn` after every earlier edit/undo/redo of the same project has finished. */
+function serialEdit(project: Project, fn: () => Response): Promise<Response> {
+  const run = project.editLock.then(fn, fn);
+  project.editLock = run.catch(() => {});
+  return run;
+}
 
 /** One process serves every registered project. A request's project comes from its Host (`<id>.localhost`), or `?project=<id>` on the bare host (used by the CLI). */
 export async function serveDaemon(preferred = DEFAULT_PORT) {
@@ -105,7 +115,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], undo: [] };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve() };
     ensureDataDir(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
     const quiet = (w: FSWatcher) => (w.on("error", () => {}), w);
@@ -117,8 +127,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     })));
     p.watchers.push(quiet(watch(root, { recursive: true }, (_e, f) => {
       if (!f || f.split(sep).some((s) => SKIP.has(s))) return;
+      const rel = f.split(sep).join("/");
+      chats.get(p.id)?.noteWatch(rel);
       /** Canvas layout changes (a frame dragged) only refresh the tabs, so the live previews keep their state. */
-      if (f.split(sep).join("/").startsWith("design/flows/") && f.endsWith(".json")) {
+      if (rel.startsWith("design/flows/") && rel.endsWith(".json")) {
         clearTimeout(ft);
         ft = setTimeout(() => push(p, "flows"), 50);
         return;
@@ -696,20 +708,24 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try { return json(editInfo(root, b.file, b.cdId, b.uses)); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
     }
     if (p === "/__cd/edit" && req.method === "POST") {
-      let r;
-      try { r = applyEdit(root, await req.json()); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
-      if (!r.ok) return json(r, 422);
-      if (r.before !== r.after) { project.undo.push({ file: r.file, before: r.before, after: r.after }); if (project.undo.length > 50) project.undo.shift(); }
-      return json({ ok: true, file: r.file, undo: project.undo.length });
+      const body = await req.json().catch(() => null);
+      return serialEdit(project, () => {
+        let r;
+        try { r = applyEdit(root, body); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
+        if (!r.ok) return json(r, 422);
+        const id = record(project.history, r.file, r.before, r.after);
+        return json({ ok: true, file: r.file, ...historyState(project.history), id });
+      });
     }
-    if (p === "/__cd/edit/undo" && req.method === "POST") {
-      const last = project.undo.pop();
-      if (!last) return json({ ok: false, reason: "nothing to undo" }, 422);
-      const path = resolve(root, last.file);
-      if (!insideProject(root, last.file)) return json({ ok: false, reason: "outside the project" }, 422);
-      if (await Bun.file(path).text() !== last.after) return json({ ok: false, reason: `${last.file} changed since that edit` }, 409);
-      writeFileSync(path, last.before);
-      return json({ ok: true, file: last.file, undo: project.undo.length });
+    /** Undo/redo of those edits, and `/discard` to drop a step without writing; see history.ts. */
+    const hist = /^\/__cd\/edit\/(undo|redo)(\/discard)?$/.exec(p);
+    if (hist && req.method === "POST") {
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown };
+      const want = typeof body?.id === "string" ? body.id : null;
+      return serialEdit(project, () => {
+        const r = step(root, project.history, hist[1] as "undo" | "redo", want, !!hist[2]);
+        return json(r.body, r.status);
+      });
     }
     if (p.startsWith("/__cd/react/")) {
       if (capture) {
@@ -813,11 +829,18 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/comments" && req.method === "GET") {
       const claims = reviewOf(project).claims();
-      return json(readComments(root).map((c) => claims.has(c.id) ? { ...c, claim: claims.get(c.id)!.key } : c));
+      return json(readComments(root).map((c) => {
+        const check = inspectCommentTarget(root, c);
+        return {
+          ...c,
+          ...(claims.has(c.id) ? { claim: claims.get(c.id)!.key } : {}),
+          ...(check.detached ? { detached: true, detachedReason: check.reason } : { detached: false }),
+        };
+      }));
     }
 
     if (p === "/__cd/comments" && req.method === "POST") {
-      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown };
+      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown; tag?: unknown; targetText?: unknown };
       if (!b.file || !b.cdId || !b.text?.trim()) return json({ error: "file, cdId, text required" }, 400);
       let snippet = "";
       try {
@@ -834,6 +857,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         status: "draft",
         createdAt: new Date().toISOString(),
         ...(typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0]) ? { page: b.page } : {}),
+        ...(typeof b.tag === "string" && b.tag.trim() ? { tag: b.tag.trim().slice(0, 80) } : {}),
+        ...(typeof b.targetText === "string" && b.targetText.trim() ? { targetText: b.targetText.trim().slice(0, 120) } : {}),
       };
       update(root, (l) => l.push(c));
       push(project, "comments");
@@ -841,20 +866,93 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/send" && req.method === "POST") {
+      let ids: Set<string> | null = null;
+      try {
+        const raw = await req.text();
+        if (raw.trim()) {
+          const b = JSON.parse(raw) as { ids?: unknown };
+          if (Array.isArray(b?.ids)) ids = new Set(b.ids.filter((x): x is string => typeof x === "string"));
+        }
+      } catch { /* empty body: queue all unclaimed drafts */ }
       let n = 0;
       const claims = reviewOf(project).claims();
-      update(root, (l) => l.forEach((c) => c.status === "draft" && !claims.has(c.id) && ((c.status = "queued"), n++)));
+      update(root, (l) => l.forEach((c) => {
+        if (c.status === "draft" && !claims.has(c.id) && (!ids || ids.has(c.id))) {
+          c.status = "queued";
+          n++;
+        }
+      }));
       push(project, "comments");
       return json({ queued: n });
     }
 
+    const editMatch = p.match(/^\/__cd\/comments\/([^/]+)\/(edit|reattach)$/);
+    if (editMatch && req.method === "POST") {
+      const id = editMatch[1], action = editMatch[2];
+      const claims = reviewOf(project).claims();
+      if (claims.has(id)) return json({ error: "Comment is claimed by an active review" }, 409);
+      const b = await req.json().catch(() => null) as Record<string, unknown> | null;
+      if (!b || typeof b !== "object") return json({ error: "Invalid request body" }, 400);
+      if (action === "edit") {
+        const text = typeof b.text === "string" ? b.text.trim() : "";
+        if (!text) return json({ error: "Comment text is required" }, 400);
+        let status = 200;
+        let updated: Comment | null = null;
+        update(root, (l) => {
+          const c = l.find((x) => x.id === id);
+          if (!c) { status = 404; return; }
+          if (c.status !== "draft" && c.status !== "queued") { status = 409; return; }
+          c.text = text;
+          updated = { ...c };
+        });
+        if (status === 404) return json({ error: "Comment not found" }, 404);
+        if (status === 409) return json({ error: "Only draft or queued comments can be edited" }, 409);
+        push(project, "comments");
+        return json(updated);
+      }
+      // Manual reattachment: validate target exists in source and persist new location + metadata.
+      const file = typeof b.file === "string" ? b.file : "";
+      const cdId = typeof b.cdId === "string" ? b.cdId : "";
+      if (!file || !cdId || !insideProject(root, file)) return json({ error: "Valid project file and cdId required" }, 400);
+      let snippet = "";
+      try { snippet = sourceSnippet(root, file, cdId); } catch {}
+      if (!snippet) return json({ error: `No element found at ${file}:${cdId}` }, 400);
+      let updated: Comment | null = null;
+      update(root, (l) => {
+        const c = l.find((x) => x.id === id);
+        if (!c) return;
+        c.file = file;
+        c.cdId = cdId;
+        c.snippet = snippet;
+        c.selector = typeof b.selector === "string" ? b.selector : "";
+        c.uses = Array.isArray(b.uses) ? b.uses.filter((u): u is string => typeof u === "string") : [];
+        if (typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0])) c.page = b.page;
+        else if (b.page === null) delete c.page;
+        if (typeof b.tag === "string" && b.tag.trim()) c.tag = b.tag.trim().slice(0, 80);
+        else delete c.tag;
+        if (typeof b.targetText === "string" && b.targetText.trim()) c.targetText = b.targetText.trim().slice(0, 120);
+        else delete c.targetText;
+        delete c.detached;
+        delete c.detachedReason;
+        updated = { ...c };
+      });
+      if (!updated) return json({ error: "Comment not found" }, 404);
+      push(project, "comments");
+      return json(updated);
+    }
+
     const m = p.match(/^\/__cd\/comments\/([^/]+)\/(done|open|delete)$/);
     if (m && req.method === "POST") {
+      const claims = reviewOf(project).claims();
+      if (claims.has(m[1])) return json({ error: "Comment is claimed by an active review" }, 409);
       update(root, (l) => {
         const i = l.findIndex((c) => c.id === m[1]);
         if (i < 0) return;
         if (m[2] === "delete") l.splice(i, 1);
-        else l[i].status = m[2] === "open" ? "draft" : "done";
+        else {
+          l[i].status = m[2] === "open" ? "draft" : "done";
+          if (m[2] === "open") delete l[i].resolution;
+        }
       });
       push(project, "comments");
       return json({ ok: true });

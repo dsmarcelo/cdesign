@@ -23,6 +23,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
   expect(Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode).toBe(0);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");
+  writeFileSync(join(root, "design/pages/Pricing.tsx"), "export default function Pricing(){return <main>Pricing</main>}");
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {
@@ -152,6 +153,15 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(true);
     expect(await ev("!document.querySelector('.cc-approval')")).toBe(true);
 
+    // Completion summary card links back to the affected design page
+    await type("patch:design/pages/Pricing.tsx");
+    await until(() => ev("[...document.querySelectorAll('.cc-summary')].at(-1)?.textContent.includes('Pricing.tsx') && !document.querySelector('.cc-form .stop').offsetParent"));
+    expect(await ev("[...document.querySelectorAll('.cc-summary .cc-sum-head')].at(-1)?.textContent")).toBe("Updated 1 file");
+    await ev("[...document.querySelectorAll('.cc-summary .cc-sum-link')].at(-1).click()");
+    await until(() => ev("location.hash.includes('Pricing.tsx')"));
+    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Home.tsx` });
+    await until(() => ev("document.readyState==='complete' && !!document.querySelector('#chat textarea') && location.hash.includes('Home.tsx')"));
+
     // A pasted image uploads at once, can be sent alone, and shows in the user's message; a refused file is named, not attached
     const paste = (type: string) => ev(`(async()=>{const c=document.createElement('canvas');c.width=c.height=2;const blob=await new Promise((ok)=>c.toBlob(ok,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'shot.png',{type:${JSON.stringify(type)}}));document.querySelector('#chat textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));return true})()`);
     await paste("image/bmp");
@@ -200,6 +210,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
   expect(Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode).toBe(0);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");
+  writeFileSync(join(root, "design/pages/Pricing.tsx"), "export default function Pricing(){return <main>Pricing</main>}");
   let daemon: ReturnType<typeof Bun.spawn> | undefined, browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   const start = async () => {
     rmSync(join(home, "daemon.json"), { force: true });

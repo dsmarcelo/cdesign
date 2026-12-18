@@ -38,6 +38,7 @@ src/
   catalog.ts    Components space catalog (`/__cd/components`): React components grouped by folder, preview kind, contract, props, `usedIn` pages
   flows.ts      flows = canvas tabs (design/flows/<id>.json: frames with page, x/y, w/h): `cdesign flows`, MCP flows, viewer `/__cd/flows`
   edit.ts       direct style editing of elements, addressed by file + data-cd-id
+  history.ts    per-project undo/redo stacks of those edits (`/__cd/edit/{undo,redo}[/discard]`, 50 steps, in daemon memory)
   tokens.ts     tokens.json / Tailwind `@theme` tokens: search, show, set, rm, build, export
   context.ts    compact `open` directions and `context` list/find/get/for retrieval
   shot.ts       headless-Chrome screenshots (talks to Chrome over DevTools; `--responsive` = 390/768/1280px)

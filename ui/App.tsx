@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
+import { FeedbackPane, type ReattachCandidate } from "./Feedback";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { placementVersion } from "../src/board-layout";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
@@ -246,6 +247,8 @@ export function App() {
   const [remote, setRemote] = useState(false);
 
   const [files, setFiles] = useState<string[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
@@ -281,6 +284,10 @@ export function App() {
   const [componentRequest, setComponentRequest] = useState<string | null>(null);
   const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  const [reattachingId, setReattachingId] = useState<string | null>(null);
+  const reattachingIdRef = useRef<string | null>(null);
+  reattachingIdRef.current = reattachingId;
+  const [reattachCandidate, setReattachCandidate] = useState<ReattachCandidate | null>(null);
   const [agentState, setAgentState] = useState<"" | "on" | "working">("");
   const [mode, setModeState] = useState<ViewerMode>(null);
   const [theme, setTheme] = useState<string>(getTheme);
@@ -592,6 +599,25 @@ export function App() {
     [loadPreview, report]
   );
 
+  /** From a chat reference: show that page and flash the element (now, or when the preview loads). */
+  const jumpTo = useCallback(({ file, cdId, flowId }: { file: string; cdId?: string; flowId?: string }) => {
+    if (flowId && !file) {
+      location.hash = "flow:" + flowId;
+      return;
+    }
+    const open = !mapRouteRef.current && !sheetRef.current && curRef.current === file;
+    // a component file is not a page: show it in the Components space, or flash its element in the open page
+    if (!open && !filesRef.current.includes(file)) {
+      if (cdId && !mapRouteRef.current && !sheetRef.current) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+      else location.hash = "components";
+      return;
+    }
+    if (!open) setCur(file);
+    if (!cdId) return;
+    if (open) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+    else pendingFocusRef.current = { file, cdId };
+  }, [setCur]);
+
   const setMode = useCallback(
     (m: Exclude<ViewerMode, null>, toggle = true) => {
       const next: ViewerMode = toggle && modeRef.current === m ? null : m;
@@ -618,6 +644,17 @@ export function App() {
 
   const selectBoardElement = useCallback((selection: BoardElement | null) => {
     boardPageRef.current = selection?.page ?? null;
+    if (reattachingIdRef.current && selection) {
+      setReattachCandidate({
+        file: selection.file,
+        cdId: selection.cdId,
+        selector: selection.selector,
+        uses: selection.uses,
+        tag: selection.tag,
+        text: selection.text,
+        page: selection.page,
+      });
+    }
     void postSelection({ tabId: tabIdRef.current, selection });
   }, []);
 
@@ -1263,6 +1300,29 @@ export function App() {
         [fr1Ref.current, fr2Ref.current].some((f) => !!f && f.contentWindow === e.source)) setPagePicks([]);
       if (e.data?.cd === "picked") {
         allFrames().forEach((f) => f.contentWindow !== e.source && f.contentWindow?.postMessage({ cd: "unpick" }, "*"));
+        if (reattachingIdRef.current && e.origin === location.origin) {
+          const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
+          const selEl = iframe?.contentDocument?.querySelector(".__cd-sel") as HTMLElement | null;
+          const cdId = selEl?.getAttribute("data-cd-id");
+          const file = selEl?.getAttribute("data-cd-file") || curRef.current;
+          if (selEl && cdId && file) {
+            const uses: string[] = [];
+            for (let p = selEl.parentElement; p; p = p.parentElement) {
+              const u = p.getAttribute("data-cd-use");
+              if (u) uses.push(u);
+            }
+            const page = curRef.current ? curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : "") : undefined;
+            setReattachCandidate({
+              file,
+              cdId,
+              selector: selEl.tagName.toLowerCase() + (selEl.id ? "#" + selEl.id : ""),
+              uses,
+              tag: selEl.tagName.toLowerCase(),
+              text: (selEl.innerText || selEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120),
+              page,
+            });
+          }
+        }
       }
       // Apply in a preview's comment box: the comment is saved; the chat sends it as its own turn.
       if (e.data?.cd === "apply-comment" && typeof e.data.id === "string" && e.origin === location.origin && allFrames().some((f) => f.contentWindow === e.source)) {
@@ -1595,6 +1655,25 @@ export function App() {
             </svg>
           </button>
         )}
+        <button
+          type="button"
+          id="feedback-toggle"
+          className={`ic${sideTab === "feedback" && (!leftHidden || (corner && cornerOpen)) ? " on" : ""}`}
+          aria-pressed={sideTab === "feedback" && (!leftHidden || (corner && cornerOpen))}
+          aria-controls="lside"
+          title="Show feedback"
+          aria-label="Feedback"
+          onClick={() => {
+            const open = sideTab === "feedback" && (!leftHidden || (corner && cornerOpen));
+            selectTab(open ? "chat" : "feedback");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+            <path d="M2.5 3.5h11v7.5h-6l-3 2.5V11h-2z" />
+          </svg>
+        </button>
         <div className="tabs-wrap">
         <ScrollTabs active={inMap ? activeFlow?.id : undefined}>
           {flows.map((f) => {
@@ -1764,6 +1843,34 @@ export function App() {
           )}
         </div>
 
+        <FeedbackPane
+          comments={comments}
+          flows={flowsData.flows}
+          reattachingId={reattachingId}
+          reattachCandidate={reattachCandidate}
+          onStartReattach={(id) => {
+            setReattachingId(id);
+            setReattachCandidate(null);
+            setMode("select", false);
+            if (inMap) setInteractMode(false);
+          }}
+          onCancelReattach={() => {
+            setReattachingId(null);
+            setReattachCandidate(null);
+          }}
+          onJump={({ file, cdId, page }) => {
+            const target = page ? splitState(page)[0] : file;
+            jumpTo({ file: target, cdId });
+          }}
+          onOpenTurn={(conversationId) => {
+            selectTab("chat");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+            dispatchEvent(new CustomEvent("cd-open-conversation", { detail: { conversationId } }));
+          }}
+          onRefresh={fetchComments}
+        />
+
         <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
           scopeTitle={corner ? activeFlow.title : sheet ? "Components" : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && !sheet && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
@@ -1777,7 +1884,7 @@ export function App() {
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
-          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} onJump={jumpTo}
           corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
           chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner} offline={conn !== "connected"}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
