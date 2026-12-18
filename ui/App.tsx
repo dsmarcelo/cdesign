@@ -30,6 +30,7 @@ import {
   type SidebarTab,
   type TunnelInfo,
   type ViewerMode,
+  openDialog,
 } from "./lib";
 import { Canvas } from "./Canvas";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
@@ -884,7 +885,7 @@ export function App() {
     if (!e.nativeEvent.isTrusted) return;
     setUpdateBusy(true);
     setUpdateMessage("Updating cdesign…");
-    updateDialogRef.current?.showModal();
+    openDialog(updateDialogRef.current);
     try {
       const r = await fetch("/__cd/update", { method: "POST" });
       const result = await r.json();
@@ -1100,7 +1101,11 @@ export function App() {
       }
       setMapRoute(null);
       if (h && h !== (curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : ""))) setCur(h);
-      else if (h && fr1Ref.current?.contentDocument?.location.pathname === "about:blank") setCur(h);
+      else if (h) {
+        // Back restores the iframe's earlier joint-history entry (or about:blank), so the hidden preview may no longer show `cur`.
+        const shown = fr1Ref.current?.contentDocument?.location.pathname;
+        if (shown !== new URL(previewPath(splitState(h)[0]), location.href).pathname) setCur(h);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -1934,7 +1939,7 @@ export function App() {
               title="Tunnel details"
               onClick={() => {
                 fetchTunnelStatus();
-                tunnelDialogRef.current?.showModal();
+                openDialog(tunnelDialogRef.current);
               }}
             >
               Details

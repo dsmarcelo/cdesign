@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { projectId } from "../src/store";
+import { OVERFLOW_PROBE } from "./viewer-harness";
 
 const chrome = process.env.CDESIGN_CHROME ?? Bun.which("google-chrome") ?? Bun.which("chromium");
 const cli = join(import.meta.dir, "../src/cli.ts");
@@ -124,6 +125,13 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await until(() => ev("document.readyState==='complete' && document.querySelectorAll('.cv-canvas .frame').length === 2"));
     expect(await ev("document.querySelector('.tabs .tab.on')?.textContent")).toContain("Main Flow");
     expect(consoleErrors.some((e) => /ResizeObserver/i.test(e))).toBe(false);
+
+    // The baseline's geometry probe reports a deliberate overflow and nothing once it is removed
+    const offRight = async () => ((await ev(OVERFLOW_PROBE)) as { sel: string; kind: string }[]).filter((f) => f.sel.includes("cd-wide")).map((f) => f.kind);
+    await ev("document.body.insertAdjacentHTML('beforeend', '<div id=cd-wide style=\"position:absolute;top:0;left:0;width:1600px;height:4px\"></div>')");
+    expect(await offRight()).toContain("off-right");
+    await ev("document.querySelector('#cd-wide').remove()");
+    expect(await offRight()).toEqual([]);
 
     // Zoom in steps smoothly around content instead of jumping into empty space (keyboard: zoom has no toolbar buttons)
     const keyDown = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({ key, code, shiftKey, cancelable: true })}))`);
@@ -278,6 +286,46 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("document.activeElement === document.querySelector('#chat textarea')")).toBe(true);
     await ev("document.querySelector('.cc-close').click()");
     await until(() => ev("document.body.classList.contains('hl') && document.querySelector('#lside').classList.contains('minimized')"));
+
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    // Dialogs opened from the project menu give focus back to the menu button
+    const shiftTab = () => cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    await ev("location.hash = '#flow:main'");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    for (const [item, dialog] of [["#share", "#share-dialog"], ["#tunnel", "#tunnel-dialog"]]) {
+      await ev("document.querySelector('#project-tools-toggle').click()");
+      await ev(`document.querySelector('${item}').focus(); document.querySelector('${item}').click()`);
+      await until(() => ev(`document.querySelector('${dialog}').open`));
+      await ev(`document.querySelector('${dialog}').close()`);
+      await until(() => ev("document.activeElement?.id === 'project-tools-toggle'"));
+    }
+    // Escape in the canvas menu returns to its button, and a keyboard focus ring is visible
+    await ev("document.querySelector('.cv-menu-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-menu')"));
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await until(() => ev("!document.querySelector('.cv-menu') && document.activeElement?.classList.contains('cv-menu-btn')"));
+    await shiftTab();
+    expect(await ev("getComputedStyle(document.activeElement).outlineStyle")).toBe("solid");
+    // Toolbar and top bar controls share their sizes; phones never scroll the page sideways
+    expect(await ev("[...document.querySelectorAll('.cv-toolbar button')].every((b) => b.offsetWidth === 32 && b.offsetHeight === 32)")).toBe(true);
+    expect(await ev("[...document.querySelectorAll('.viewer-bar button.ic')].filter((b) => b.offsetParent).every((b) => b.offsetHeight === 28)")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await ev("location.hash = '#components'");
+    await until(() => ev("!!document.querySelector('#cmp .cmp-head')"));
+    expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+
+    // Revisiting a page by hash after Back reloads it: Back restores the iframe's earlier history entry
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    for (let i = 0; i < 2; i++) {
+      await ev("location.hash = '#flow:main'");
+      await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+      await ev("location.hash = '#design/pages/Home.tsx'");
+      await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
+      await ev("history.back()");
+      // Joint history (iframe entries) decides where Back lands; all that matters is that it left the page.
+      await until(() => ev("location.hash !== '#design/pages/Home.tsx'"));
+    }
 
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();

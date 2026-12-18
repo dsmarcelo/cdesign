@@ -4,3 +4,4 @@ dist-electron
 release
 build/app
 build/stage
+build/viewer-baseline

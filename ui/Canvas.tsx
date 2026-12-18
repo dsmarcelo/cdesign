@@ -245,6 +245,11 @@ export function Canvas({
   const [openStackId, setOpenStackId] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
+  /** Closes the Add page / menu / more panels and returns focus to the button that opened them. */
+  const closeSurface = useCallback(() => {
+    setAdding(false); setMenu(false); setMore(false);
+    document.querySelector<HTMLElement>(".cv-menu-btn")?.focus();
+  }, []);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
@@ -814,9 +819,7 @@ export function Canvas({
       const modified = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (!modified && key === "escape" && (picks.length || comment || adding || more || menu)) {
-        if (menu) setMenu(false);
-        else if (more) setMore(false);
-        else if (adding) setAdding(false);
+        if (menu || more || adding) { closeSurface(); return; }
         else if (comment) closeComment();
         else {
           setSelected(null);
@@ -1240,7 +1243,7 @@ export function Canvas({
           </div>
 
           {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
-          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={() => setAdding(false)} />}
+          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={closeSurface} />}
           {openStackId && (() => {
             const sf = frames.find((f) => f.id === openStackId);
             return sf ? (
@@ -1322,7 +1325,7 @@ export function Canvas({
                 <Icon d="M2.5 4h11M2.5 8h11M2.5 12h11" />
               </button>
               {menu && (
-                <div className="cv-menu" role="menu" aria-label="Canvas menu" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); } }}>
+                <div className="cv-menu" role="menu" aria-label="Canvas menu" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(); } }}>
                   <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); setAdding(true); }}>
                     <Icon d="M8 3v10M3 8h10" />Add page
                   </button>
@@ -1336,7 +1339,7 @@ export function Canvas({
           )}
 
           {more && flow && (
-            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMore(false); } }}>
+            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(); } }}>
               <small>Go to frame</small>
               {frames.map((f) => (
                 <button type="button" key={f.id} data-goto={f.id} title={f.page} onClick={() => { setMore(false); focusFrame(f.id); }}>
