@@ -43,11 +43,12 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#fr').contentDocument?.querySelector('h1[data-cd-id]')"));
     /** Visual evidence for the reviewer when CDESIGN_SHOTS names a folder. */
     const shot = async (name: string) => { const out = process.env.CDESIGN_SHOTS; if (!out) return; const { data } = await cmd("Page.captureScreenshot", { format: "png" }); writeFileSync(join(out, name), Buffer.from(data, "base64")); };
-    const chips = () => ev("[...document.querySelectorAll('.cc-chip')].map((c) => (c.classList.contains('sel') ? 'sel:' : 'cm:') + c.textContent.trim())");
+    const chips = () => ev("[...document.querySelectorAll('.cc-chip:not(.pg)')].map((c) => (c.classList.contains('sel') ? 'sel:' : 'cm:') + c.textContent.trim())");
 
-    // no chip for the open page (it is still sent); nothing selected yet is fine
+    // the open page is listed on its own chip; nothing selected yet is fine
     await Bun.sleep(1200);
     expect(await chips()).toEqual([]);
+    expect(await ev("document.querySelector('.cc-chip.pg')?.textContent")).toBe("Page.html");
 
     // select the heading in the preview: a blue element chip shows tag and text
     await ev("document.querySelector('#sel').click()");
@@ -56,7 +57,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect((await chips()).find((c: string) => c.startsWith("sel:"))).toStartWith("sel:h1");
 
     // × on the element chip clears the selection
-    await ev("document.querySelector('.cc-chip.sel button').click()");
+    await ev("document.querySelector('.cc-chip.sel button:not(.cc-chip-go)').click()");
     await until(async () => (await chips()).length === 0);
 
     // A project-wide comment update from outside this tab stays a draft and is counted in one purple chip.
@@ -96,14 +97,34 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
     expect(await chips().then((c: string[]) => c.filter((x) => x.startsWith("cm:")))).toEqual([]);
 
+    // The sent turn lists what the server recorded: the page and both comments, outside the bubble.
+    expect(await ev("document.querySelector('.cc-sent summary').textContent")).toBe("Sent with 3 references");
+    expect(await ev("document.querySelector('.cc-msg.user').textContent")).toBe("Please do these");
+
+    await ev("document.querySelector('.cc-sent summary').click()");
+    await until(() => ev("document.querySelectorAll('.cc-sent li').length === 3"));
+    await shot("sent-context.png");
+
+    // A comment left out of one send stays a draft and is not delivered.
+    await addComment("Not this one");
+    await until(async () => (await chips()).includes("cm:1 comment"));
+
     // With no message typed, the comments alone are enough.
     await addComment("Use the brand color");
+    await until(async () => (await chips()).includes("cm:2 comments"));
+    await ev("document.querySelector('button.cc-chip.cm').click()");
+    await shot("context-summary.png");
+    await ev("document.querySelector('[aria-label=\"Leave out comment: Not this one\"]').click()");
     await until(async () => (await chips()).includes("cm:1 comment"));
     await ev("document.querySelector('.cc-form .go').click()");
     await until(() => prompts().length === 2);
     expect(prompts()[1].params.input[0].text).toStartWith("Apply the attached comments.");
     expect(prompts()[1].params.input[0].text).toContain("Use the brand color");
+    expect(prompts()[1].params.input[0].text).not.toContain("Not this one");
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+    const skipped = (await comments()).find((c) => c.text === "Not this one");
+    expect(skipped.status).toBe("draft");
+    await fetch(`${base}/__cd/comments/${skipped.id}/delete`, { method: "POST" });
 
     await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent"));
 
@@ -204,7 +225,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     // Dismissed stays dismissed through polls and a delayed read that still carries it; picking it again brings only it back.
     await ev("window.fetch=async(u,o)=>{const r=await __realFetch(u,o);if(String(u).includes('/__cd/chat/context'))window.__withP=await r.clone().text();return r}");
     await until(() => ev("window.__withP?.includes('3:1')"));
-    const dismiss = async () => { await ev("document.querySelector('.cc-chip.sel button').click()"); await until(async () => !(await chips()).some((c: string) => c.startsWith("sel:"))); };
+    const dismiss = async () => { await ev("document.querySelector('.cc-chip.sel button:not(.cc-chip-go)').click()"); await until(async () => !(await chips()).some((c: string) => c.startsWith("sel:"))); };
     await dismiss();
     await pick("em");
     await selChip("em");
@@ -257,6 +278,20 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const open = async (id: string) => { await openRow(`[data-id="${id}"]`); await until(() => ev(`document.querySelector('#chat .cc-row.on')?.dataset.id === '${id}'`)); };
     await open(target);
     await setText("their own draft");
+
+    // Comment popover draft survives a transient Escape close, and Feedback panel lists comments with turn links.
+    await ev("document.querySelector('#mode').click()");
+    await ev("document.querySelector('#fr').contentDocument.querySelector('h1').click()");
+    await until(() => ev("!!document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea')"));
+    await ev("{const t=document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea');t.value='Draft survives close';t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))}");
+    await until(() => ev("!document.querySelector('#fr').contentDocument.querySelector('.__cd-pop')"));
+    await ev("document.querySelector('#fr').contentDocument.querySelector('h1').click()");
+    await until(() => ev("document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea')?.value === 'Draft survives close'"));
+    await ev("document.querySelector('#fr').contentDocument.querySelector('.__cd-pop .x').click()");
+    await ev("document.querySelector('#feedback-toggle').click()");
+    await until(() => ev("getComputedStyle(document.querySelector('#feedback')).display !== 'none'"));
+    expect(await ev("document.querySelectorAll('#feedback .fb-item').length >= 1")).toBe(true);
+    await ev("document.querySelector('#feedback-toggle').click()");
     await open(origin);
     await until(async () => (await value()) === "wrong chat");
     await send_();

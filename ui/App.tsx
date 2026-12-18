@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
+import { FeedbackPane, type ReattachCandidate } from "./Feedback";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { forgetChecks, isCurrent, reloadPreview, reloadStale, RELOAD_EVENT, type Keep } from "./reload";
+import { placementVersion } from "../src/board-layout";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopAbout, DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
@@ -252,6 +254,8 @@ export function App() {
   const [tokensReq, setTokensReq] = useState<TokensRequest>({ seq: 0 });
 
   const [files, setFiles] = useState<string[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
@@ -277,11 +281,20 @@ export function App() {
   const flowsData = useMemo(() => flowSaver.view(serverFlows), [flowSaver, serverFlows, saveTick]);
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
-  const [palette, setPalette] = useState<PaletteView>(null);
+  const [palette, setPaletteState] = useState<PaletteView>(null);
+  const [paletteSeq, setPaletteSeq] = useState(0);
+  const setPalette = useCallback((v: PaletteView) => {
+    setPaletteState(v);
+    if (v) setPaletteSeq((n) => n + 1);
+  }, []);
   const [frameRequest, setFrameRequest] = useState<{ flow: string; frame: string } | null>(null);
   const [componentRequest, setComponentRequest] = useState<string | null>(null);
   const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  const [reattachingId, setReattachingId] = useState<string | null>(null);
+  const reattachingIdRef = useRef<string | null>(null);
+  reattachingIdRef.current = reattachingId;
+  const [reattachCandidate, setReattachCandidate] = useState<ReattachCandidate | null>(null);
   const [agentState, setAgentState] = useState<"" | "on" | "working">("");
   const [mode, setModeState] = useState<ViewerMode>(null);
   const [theme, setTheme] = useState<string>(getTheme);
@@ -593,6 +606,25 @@ export function App() {
     [loadPreview, report]
   );
 
+  /** From a chat reference: show that page and flash the element (now, or when the preview loads). */
+  const jumpTo = useCallback(({ file, cdId, flowId }: { file: string; cdId?: string; flowId?: string }) => {
+    if (flowId && !file) {
+      location.hash = "flow:" + flowId;
+      return;
+    }
+    const open = !mapRouteRef.current && !sheetRef.current && curRef.current === file;
+    // a component file is not a page: show it in the Components space, or flash its element in the open page
+    if (!open && !filesRef.current.includes(file)) {
+      if (cdId && !mapRouteRef.current && !sheetRef.current) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+      else location.hash = "components";
+      return;
+    }
+    if (!open) setCur(file);
+    if (!cdId) return;
+    if (open) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+    else pendingFocusRef.current = { file, cdId };
+  }, [setCur]);
+
   const setMode = useCallback(
     (m: Exclude<ViewerMode, null>, toggle = true) => {
       const next: ViewerMode = toggle && modeRef.current === m ? null : m;
@@ -619,6 +651,17 @@ export function App() {
 
   const selectBoardElement = useCallback((selection: BoardElement | null) => {
     boardPageRef.current = selection?.page ?? null;
+    if (reattachingIdRef.current && selection) {
+      setReattachCandidate({
+        file: selection.file,
+        cdId: selection.cdId,
+        selector: selection.selector,
+        uses: selection.uses,
+        tag: selection.tag,
+        text: selection.text,
+        page: selection.page,
+      });
+    }
     void postSelection({ tabId: tabIdRef.current, selection });
   }, []);
 
@@ -704,6 +747,51 @@ export function App() {
     [flowSaver]
   );
 
+  /** Moves frames to another flow safely: writes the destination first, and only removes from the source once confirmed. */
+  const moveFramesToFlow = useCallback(
+    async (sourceId: string, targetId: string, frameIds: string[]): Promise<boolean> => {
+      const source = flowsData.flows.find((f) => f.id === sourceId);
+      const target = flowsData.flows.find((f) => f.id === targetId);
+      if (!source || !target || sourceId === targetId) return false;
+      const pickSet = new Set(frameIds);
+      const chosen = source.frames.filter((f) => pickSet.has(f.id));
+      if (!chosen.length) return false;
+      const transport = httpFlowTransport();
+      const used = new Set(target.frames.map((f) => f.id));
+      const baseX = target.frames.length ? Math.max(...target.frames.map((f) => f.x + f.w)) + 80 : 0;
+      const baseY = target.frames.length ? Math.min(...target.frames.map((f) => f.y)) : 0;
+      const minX = Math.min(...chosen.map((f) => f.x));
+      const minY = Math.min(...chosen.map((f) => f.y));
+      const appended: FlowFrame[] = chosen.map((f) => {
+        let id = f.id, n = 2;
+        while (used.has(id)) id = `${f.id}-${n++}`;
+        used.add(id);
+        return { ...f, id, x: baseX + (f.x - minX), y: baseY + (f.y - minY) };
+      });
+      const destReply = await transport.post(targetId, {
+        frames: [...target.frames, ...appended],
+        placementVersion: placementVersion(target.frames),
+      });
+      if (!destReply.ok) {
+        toast(`Could not move to ${target.title}: ${"error" in destReply ? destReply.error : "save failed"}. Original frames were kept.`);
+        return false;
+      }
+      const remaining = source.frames.filter((f) => !pickSet.has(f.id));
+      const srcReply = await transport.post(sourceId, {
+        frames: remaining,
+        placementVersion: placementVersion(source.frames),
+      });
+      await fetchMap(true);
+      if (!srcReply.ok) {
+        toast(`Copied to ${target.title}, but removing from ${source.title} failed: ${"error" in srcReply ? srcReply.error : "save failed"}. Frames now exist in both tabs.`);
+        return false;
+      }
+      toast(`Moved ${chosen.length} frame${chosen.length === 1 ? "" : "s"} to ${target.title}.`);
+      return true;
+    },
+    [flowsData, fetchMap, toast]
+  );
+
   const newTab = useCallback(async () => {
     const j = await flowRequest("", { title: "Untitled" });
     if (!j?.flow) return;
@@ -770,10 +858,27 @@ export function App() {
     for (const f of allFrames()) applyThemeToFrame(f, theme);
   }, [theme, allFrames, applyThemeToFrame]);
 
-  // Sidebar width init
+  // Sidebar width init & keyboard resize helper
+  const setSidebarWidth = useCallback((width: number) => {
+    const clamped = Math.round(Math.min(Math.max(width, 200), Math.max(260, innerWidth - 500)));
+    document.body.style.setProperty("--lw", clamped + "px");
+    lsSet("cd-lw", String(clamped));
+  }, []);
   useEffect(() => {
     const w = +(lsGet("cd-lw") || 0) || 340;
     document.body.style.setProperty("--lw", Math.round(Math.min(Math.max(w, 200), Math.max(260, innerWidth - 500))) + "px");
+  }, []);
+
+  // Track visualViewport height so open mobile sheets and inputs stay clear of virtual keyboards.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    return () => vv.removeEventListener("resize", sync);
   }, []);
 
   // Mobile media query listener
@@ -1179,6 +1284,12 @@ export function App() {
       }
       // An open dialog or popover is the topmost surface: its keys stay its own.
       if (document.querySelector(".sv-overlay, dialog[open], [popover]:popover-open, .tab-menu")) return;
+      if (e.key === "Escape" && matchMedia("(max-width:700px)").matches && document.querySelector("#lside.mchat:not(.minimized)")) {
+        e.preventDefault();
+        setMobHideLeft(true);
+        document.querySelector<HTMLElement>("#mdock-mode")?.focus();
+        return;
+      }
       if (id === "palette.open") {
         e.preventDefault();
         setPalette("search");
@@ -1206,7 +1317,13 @@ export function App() {
         else goMap();
       }
     };
-    const onVis = () => { if (!document.hidden) report(); };
+    const onVis = () => {
+      if (!document.hidden) {
+        report();
+        void fetchMap();
+        void fetchComments();
+      }
+    };
     const onMsg = (e: MessageEvent) => {
       if (e.data?.cd === "review-pick" && !mapRouteRef.current && e.origin === location.origin) {
         const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
@@ -1219,6 +1336,29 @@ export function App() {
         [fr1Ref.current, fr2Ref.current].some((f) => !!f && f.contentWindow === e.source)) setPagePicks([]);
       if (e.data?.cd === "picked") {
         allFrames().forEach((f) => f.contentWindow !== e.source && f.contentWindow?.postMessage({ cd: "unpick" }, "*"));
+        if (reattachingIdRef.current && e.origin === location.origin) {
+          const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
+          const selEl = iframe?.contentDocument?.querySelector(".__cd-sel") as HTMLElement | null;
+          const cdId = selEl?.getAttribute("data-cd-id");
+          const file = selEl?.getAttribute("data-cd-file") || curRef.current;
+          if (selEl && cdId && file) {
+            const uses: string[] = [];
+            for (let p = selEl.parentElement; p; p = p.parentElement) {
+              const u = p.getAttribute("data-cd-use");
+              if (u) uses.push(u);
+            }
+            const page = curRef.current ? curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : "") : undefined;
+            setReattachCandidate({
+              file,
+              cdId,
+              selector: selEl.tagName.toLowerCase() + (selEl.id ? "#" + selEl.id : ""),
+              uses,
+              tag: selEl.tagName.toLowerCase(),
+              text: (selEl.innerText || selEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120),
+              page,
+            });
+          }
+        }
       }
       // Apply in a preview's comment box: the comment is saved; the chat sends it as its own turn.
       if (e.data?.cd === "apply-comment" && typeof e.data.id === "string" && e.origin === location.origin && allFrames().some((f) => f.contentWindow === e.source)) {
@@ -1543,6 +1683,25 @@ export function App() {
             </svg>
           </button>
         )}
+        <button
+          type="button"
+          id="feedback-toggle"
+          className={`ic${sideTab === "feedback" && (!leftHidden || (corner && cornerOpen)) ? " on" : ""}`}
+          aria-pressed={sideTab === "feedback" && (!leftHidden || (corner && cornerOpen))}
+          aria-controls="lside"
+          title="Show feedback"
+          aria-label="Feedback"
+          onClick={() => {
+            const open = sideTab === "feedback" && (!leftHidden || (corner && cornerOpen));
+            selectTab(open ? "chat" : "feedback");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+            <path d="M2.5 3.5h11v7.5h-6l-3 2.5V11h-2z" />
+          </svg>
+        </button>
         <div className="tabs-wrap">
         <ScrollTabs active={inMap ? activeFlow?.id : undefined}>
           {flows.map((f) => {
@@ -1712,6 +1871,34 @@ export function App() {
           )}
         </div>
 
+        <FeedbackPane
+          comments={comments}
+          flows={flowsData.flows}
+          reattachingId={reattachingId}
+          reattachCandidate={reattachCandidate}
+          onStartReattach={(id) => {
+            setReattachingId(id);
+            setReattachCandidate(null);
+            setMode("select", false);
+            if (inMap) setInteractMode(false);
+          }}
+          onCancelReattach={() => {
+            setReattachingId(null);
+            setReattachCandidate(null);
+          }}
+          onJump={({ file, cdId, page }) => {
+            const target = page ? splitState(page)[0] : file;
+            jumpTo({ file: target, cdId });
+          }}
+          onOpenTurn={(conversationId) => {
+            selectTab("chat");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+            dispatchEvent(new CustomEvent("cd-open-conversation", { detail: { conversationId } }));
+          }}
+          onRefresh={fetchComments}
+        />
+
         <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
           scopeTitle={corner ? activeFlow.title : sheet ? "Components" : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && !sheet && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
@@ -1725,13 +1912,30 @@ export function App() {
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
-          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} onJump={jumpTo}
           corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
           chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner} offline={conn !== "connected"}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : mob ? () => setMobHideLeft(true) : undefined} />
 
-        <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
+        <i
+          id="lrs"
+          title="Drag or use Left/Right arrows to resize sidebar"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          tabIndex={0}
+          onPointerDown={startSidebarResize}
+          onKeyDown={(e) => {
+            const curW = parseInt(getComputedStyle(document.body).getPropertyValue("--lw"), 10) || 340;
+            const step = e.shiftKey ? 64 : 24;
+            if (e.key === "ArrowLeft") { e.preventDefault(); setSidebarWidth(curW - step); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); setSidebarWidth(curW + step); }
+            else if (e.key === "Home") { e.preventDefault(); setSidebarWidth(200); }
+            else if (e.key === "End") { e.preventDefault(); setSidebarWidth(Math.max(260, innerWidth - 500)); }
+            else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSidebarWidth(340); }
+          }}
+        />
       </aside>
 
       <Canvas
@@ -1750,6 +1954,8 @@ export function App() {
           setCur(file);
         }}
         onSave={saveFrames}
+        otherFlows={flows.filter((f) => f.id !== activeFlow?.id).map((f) => ({ id: f.id, title: f.title }))}
+        onMoveToFlow={moveFramesToFlow}
         onToast={toast}
         onFrameLoad={onFrameLoad}
         onNewTab={newTab}
@@ -1974,7 +2180,7 @@ export function App() {
         )}
       </div>
 
-      <div id="toast" className={toastOn ? "on" : undefined}>
+      <div id="toast" className={toastOn ? "on" : undefined} role="status" aria-live="polite" aria-atomic="true">
         {toastText}
       </div>
 
@@ -2108,7 +2314,7 @@ export function App() {
         </div>
       </div>
 
-      <Palette view={palette} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
+      <Palette view={palette} seq={paletteSeq} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
       {tabMenu && (
         <div className="cv-menu tab-menu" role="menu" aria-label="Tab actions" style={{ left: tabMenu.x, top: tabMenu.y }}
           onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setTabMenu(null); }}

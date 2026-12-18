@@ -32,6 +32,7 @@ export function StackViewer({
   const [index, setIndex] = useState(frame.originalPage ? items.length - 1 : 0);
   const [view, setView] = useState<"single" | "grid">("single");
   const [holdingOriginal, setHoldingOriginal] = useState(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const [stageSize, setStageSize] = useState({ w: 1200, h: 720 });
@@ -66,6 +67,20 @@ export function StackViewer({
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && overlayRef.current) {
+        const focusable = [...overlayRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])'
+        )].filter((el) => el.offsetParent !== null);
+        if (focusable.length) {
+          const first = focusable[0], last = focusable[focusable.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !overlayRef.current.contains(document.activeElement))) {
+            e.preventDefault(); last.focus(); return;
+          }
+          if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault(); first.focus(); return;
+          }
+        }
+      }
       if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
       const t = e.target;
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest("input,textarea,select"))) return;
@@ -108,7 +123,7 @@ export function StackViewer({
   const thumbScale = Math.min(thumbW / frame.w, thumbH / frame.h);
 
   return (
-    <div className="sv-overlay" role="dialog" aria-modal="true" aria-label={stackTitle}>
+    <div ref={overlayRef} className="sv-overlay" role="dialog" aria-modal="true" aria-label={stackTitle}>
       <header className="sv-bar">
         <div className="sv-bar-left">
           <button ref={backRef} type="button" className="sv-back" onClick={onClose}>

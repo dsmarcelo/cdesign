@@ -443,6 +443,59 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cv-reset-btn').click()");
     await until(() => ev("document.querySelector('[data-frame=sheet] iframe')?.contentDocument?.querySelector('#cta')?.textContent.includes('#sheet')"));
 
+    // #39: multi-frame Shift selection, keyboard nudge, undo/redo, duplicate/remove without touching source files
+    await ev("location.hash = '#flow:main'");
+    await ev("document.querySelector('.cv-modes button[aria-label=\"Design\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    await ev("document.querySelector('[data-frame=home] .frame-name').focus(); document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    await ev("document.querySelector('[data-frame=second] .frame-name').focus(); document.querySelector('[data-frame=second] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '2 frames'"));
+    const yBefore = await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))");
+    await ev("document.querySelector('.cv-viewport').focus()");
+    await chord("ArrowDown", "shiftKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore.map((y: number) => y + 10)));
+    await chord("z", "ctrlKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore));
+    await chord("z", "ctrlKey: true, shiftKey: true");
+    await until(async () => JSON.stringify(await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))")) === JSON.stringify(yBefore.map((y: number) => y + 10)));
+    // Duplicate and remove leave source files untouched
+    const homeSourceBefore = readFileSync(join(root, "design/pages/Home.tsx"), "utf8");
+    await ev("document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Duplicate frames\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 3 && !!document.querySelector('.frame-badge')"));
+    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Remove selected frames\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    expect(readFileSync(join(root, "design/pages/Home.tsx"), "utf8")).toBe(homeSourceBefore);
+
+    // #49: live toast region, keyboard sidebar resize, 320px/landscape mobile sheets, and Escape focus restore
+    expect(await ev("document.querySelector('#toast')?.getAttribute('role') + ':' + document.querySelector('#toast')?.getAttribute('aria-live')")).toBe("status:polite");
+    await ev("location.hash = '#design/pages/Home.tsx'");
+    await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
+    await ev("if (document.body.classList.contains('hl')) document.querySelector('#tl').click()");
+    await until(() => ev("!document.body.classList.contains('hl')"));
+    const lw0 = await ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10)");
+    await ev("document.querySelector('#lrs').focus()");
+    expect(await ev("document.activeElement?.id")).toBe("lrs");
+    await chord("ArrowRight", "shiftKey: false");
+    await until(async () => (await ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10)")) > lw0);
+    await chord("Enter", "shiftKey: false");
+    await until(() => ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10) === 340"));
+    for (const [width, height] of [[320, 568], [568, 320]] as const) {
+      await cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+      await until(() => ev(`innerWidth === ${width}`));
+      expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
+    }
+    await ev("document.querySelector('#mdock-menu').click()");
+    await until(() => ev("document.querySelector('#project-tools').matches(':popover-open')"));
+    expect(await ev("document.querySelector('#project-tools .pt-sec > button').getBoundingClientRect().height")).toBeGreaterThanOrEqual(44);
+    await ev("document.querySelector('#project-tools').hidePopover()");
+    await ev("document.querySelector('#chat textarea').click()");
+    await until(() => ev("!document.querySelector('#lside').classList.contains('minimized')"));
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('#lside').classList.contains('minimized') && document.activeElement?.id === 'mdock-mode'"));
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");

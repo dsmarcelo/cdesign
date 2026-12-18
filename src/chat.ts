@@ -10,6 +10,7 @@ import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
 import { discardVariant, hasStagedEdits, publishTakes, stagedFingerprint, takesPublished, takesStillStaged, variantDir, type TakesAttempt } from "./review-variants";
 import { baseFile, listFlows, pageFlowNote, readFlow } from "./flows";
+import { buildTurnSummary, filesFromItem } from "./chat-summary";
 export type { Conversation };
 
 /** Per-project chat state: saved conversations (./chat-store) plus concurrent per-scope running turns. Events never touch the preview broadcast (`push` in server.ts). */
@@ -23,7 +24,7 @@ export class ChatError extends Error {
 }
 
 export type ChatEvent =
-  | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
+  | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; at?: number; context?: ContextRef[]; images?: string[] }
   | ProviderEvent
   | { type: "reset" }
   | { type: "stop.requested" }
@@ -39,7 +40,7 @@ type GenerationTurn = { text: string; images: TurnImage[]; repair?: boolean };
 export type Generation = (phase: "plan" | "check" | "final", progress: (message: string) => void, signal: AbortSignal) => Promise<GenerationTurn | null>;
 type SendOptions = { published?: () => void; generation?: Generation; takes?: TakesAttempt; replay?: Conversation["items"][number] };
 type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
-type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; recoveringTakes?: boolean; stagedBefore?: string; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
+type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; recoveringTakes?: boolean; stagedBefore?: string; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null; local?: boolean; confirmedFiles: Set<string>; watchedFiles: Set<string>; warnings: string[]; commentIds: string[] };
 const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
@@ -56,6 +57,12 @@ function generationNotice(takes: TakesAttempt, status: TurnStatus, error?: strin
     : `Generation ${status}. ${error || ""} Staged files kept for recovery:\n${takes.deck.stack?.map(item => item.page).join("\n")}`;
   return { id: "stage-" + rid(), kind: "notice" as const, text, status };
 }
+
+/** A send with no words of its own is named after what it carried, not after the stand-in sentence. */
+const autoTitle = (text: string, refs: ContextRef[]) => {
+  const comment = text === "Apply the attached comments." ? refs.find((r) => r.kind === "comment") : undefined;
+  return comment?.kind === "comment" ? comment.text : text;
+};
 
 const rid = () => Math.random().toString(36).slice(2, 10);
 
@@ -104,7 +111,7 @@ export function apply(conv: Conversation, ev: ChatEvent) {
   switch (ev.type) {
     case "turn.begin":
       conv.retrySettings = { model: ev.conversation.model, effort: ev.conversation.effort, fullAccess: ev.conversation.fullAccess };
-      conv.status = "running"; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
+      conv.status = "running"; conv.turnStartedAt = ev.at; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
       conv.items.push({ id: ev.itemId, kind: "user", text: ev.text, ...(ev.context?.length ? { context: ev.context } : {}), ...(ev.images?.length ? { images: ev.images } : {}) });
       break;
     case "turn.started": conv.turnId = ev.turnId; break;
@@ -460,7 +467,7 @@ export class ProjectChat {
       const at = this.convs.get(conflict);
       throw new ChatError(409, `The agent is already working${at ? ` in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: conflict });
     }
-    if (!options?.generation && conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
+    if (!options?.generation && conv && conv.items.some((i) => i.kind !== "user" && i.kind !== "summary") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
     if (model !== (conv?.model ?? null) || effort !== (conv?.effort ?? null)) {
       await checkSettings(provider.id, model, effort);
     }
@@ -477,11 +484,12 @@ export class ProjectChat {
     const created = !conv;
     if (!conv) {
       const now = Date.now();
-      conv = { id: rid(), title: titleOf(text) || "Chat", scope, provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
+      conv = { id: rid(), title: titleOf(autoTitle(text, context)) || "Chat", scope, provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
       this.convs.set(conv.id, conv);
     }
     const scopeKey = conv.scope ?? scope ?? "__global__";
-    const run: ActiveRun = { cid: conv.id, scopeKey, stopping: false, starting: null, generation: options?.generation, published: options?.published };
+    const commentIds = context.flatMap((r) => (r.kind === "comment" ? [r.id] : []));
+    const run: ActiveRun = { cid: conv.id, scopeKey, stopping: false, starting: null, generation: options?.generation, published: options?.published, local, confirmedFiles: new Set(), watchedFiles: new Set(), warnings: [], commentIds };
     this.runs.set(conv.id, run);
     // The editor session ends before comparison, so it never saw the outcome.
     const previous = conv.takes;
@@ -501,9 +509,15 @@ export class ProjectChat {
     conv.model = model; conv.effort = effort;
     if (!created && typeof b.fullAccess === "boolean") conv.fullAccess = b.fullAccess;
     // the agent now has these comments in its prompt: they leave the undelivered pool (resolve still marks them done)
+    const userItemId = "u" + rid();
     const ids = new Set(context.flatMap((r) => (r.kind === "comment" ? [r.id] : [])));
-    if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
-    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
+    if (ids.size) update(this.root, (l) => l.forEach((c) => {
+      if (ids.has(c.id) && (c.status === "draft" || c.status === "queued")) {
+        c.status = "sent";
+        c.turn = { conversationId: conv!.id, itemId: userItemId };
+      }
+    }));
+    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: userItemId, at: Date.now(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
     if (run.generation) {
       void this.generationStep(run, "plan").then((next) => {
@@ -600,6 +614,19 @@ export class ProjectChat {
           },
         }, cid);
       }
+    }
+    if (!run.local && conv) {
+      const summary = buildTurnSummary({
+        root: this.root,
+        status,
+        error,
+        confirmedFiles: run.confirmedFiles,
+        watchedFiles: run.watchedFiles,
+        warnings: run.warnings,
+        commentIds: run.commentIds,
+        takes: conv.takes,
+      });
+      this.emit({ type: "item.completed", item: { id: "sum-" + rid(), kind: "summary", status, summary } }, cid);
     }
     this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
@@ -760,10 +787,30 @@ export class ProjectChat {
     if (id && conv && session?.cid === conv.id && conv.sessionId !== id) { conv.sessionId = id; this.touch(conv, true); }
   }
 
+  /** Records a project file change observed by the filesystem watcher while turns are running. */
+  noteWatch(relPath: string) {
+    if (!relPath || !this.runs.size) return;
+    for (const run of this.runs.values()) {
+      if (!run.local) run.watchedFiles.add(relPath);
+    }
+  }
+
   private onProvider(cid: string, e: ProviderEvent) {
     if (e.type === "turn.completed") return this.finish(cid, e.status, e.error);
     const run = this.runs.get(cid);
-    if (run && (!run.stopping || e.type === "item.completed" || e.type === "approval.resolved")) { this.emit(e, cid); if (e.type === "turn.started") this.noteSession(cid); }
+    if (run && (!run.stopping || e.type === "item.completed" || e.type === "approval.resolved")) {
+      if (e.type === "item.completed") {
+        if (e.item.kind === "file" && e.item.status !== "failed" && e.item.status !== "declined") {
+          for (const f of filesFromItem(this.root, e.item)) run.confirmedFiles.add(f);
+        }
+        if (e.item.status === "failed" || e.item.status === "declined") {
+          const what = e.item.title || e.item.kind;
+          run.warnings.push(`${e.item.status === "declined" ? "Declined" : "Failed"}: ${what}`);
+        }
+      }
+      this.emit(e, cid);
+      if (e.type === "turn.started") this.noteSession(cid);
+    }
   }
 
   stop(body: unknown) {

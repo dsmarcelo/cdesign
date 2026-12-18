@@ -24,6 +24,7 @@ export type Conversation = {
   stopping?: boolean;
   stopUnconfirmed?: boolean;
   turnId: string | null;
+  turnStartedAt?: number;
   items: Item[];
   approvals: Approval[]; // pending permission requests of the running turn (never persisted as answerable)
   error: string | null;

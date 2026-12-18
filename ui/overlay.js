@@ -23,6 +23,8 @@
   .__cd-pop{box-sizing:border-box;position:absolute;z-index:2147483647;width:300px;background:#000;color:#fafafa;border-radius:12px;padding:10px;border:1px solid #262626;
     font:13px system-ui;box-shadow:0 8px 30px #0006}
   .__cd-pop small{display:block;color:#a3a3a3;margin-bottom:6px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .__cd-pop p.__cd-err{margin:6px 0 0;color:#fca5a5;font-size:12px}
+  .__cd-pin.cluster{width:auto;min-width:22px;padding:0 5px;border-radius:11px}
   .__cd-pop textarea{display:block;width:100%;box-sizing:border-box;field-sizing:content;min-height:0;max-height:calc(3lh + 16px);overflow-y:auto;background:#262626;color:inherit;border:0;border-radius:8px;padding:8px;font:inherit;resize:none}
   .__cd-pop textarea:focus-visible{outline:2px solid #fafafa}
   .__cd-pop button:focus-visible,.__cd-insp :is(button,select,input):focus-visible{outline:2px solid #fafafa;outline-offset:2px}
@@ -185,7 +187,7 @@
     return response.json().catch(() => null);
   }
 
-  /** Anchored just under the element; Add queues the comment, Apply also sends it to the chat as its own agent turn. */
+  /** Anchored near the element (flips above if near viewport bottom); Add saves draft, Apply sends only this comment to chat. */
   function openPop(el) {
     document.querySelector(".__cd-pop")?.remove();
     const pop = document.createElement("div");
@@ -194,34 +196,57 @@
     const w = Math.min(300, innerWidth - 16);
     pop.style.width = w + "px";
     pop.style.left = scrollX + Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px";
-    pop.style.top = scrollY + r.bottom + 8 + "px";
+    const placeAbove = r.bottom + 140 > innerHeight && r.top > 150;
+    pop.style.top = scrollY + (placeAbove ? Math.max(8, r.top - 124) : r.bottom + 8) + "px";
     const id = el.getAttribute("data-cd-id");
-    pop.innerHTML = `<small></small><textarea rows="1" placeholder="Comment…"></textarea><div><button class="x">Cancel</button><button class="go" title="Save the comment to send later with the others">Add</button><button class="apply" title="Send this comment to the chat now and ask the agent to apply it">Apply</button></div>`;
+    const file = fileOf(el);
+    const draftKey = `cd-comment-draft:${file}:${id}`;
+    const readDraft = () => { try { return sessionStorage.getItem(draftKey) || ""; } catch { return ""; } };
+    const writeDraft = (v) => { try { if (v) sessionStorage.setItem(draftKey, v); else sessionStorage.removeItem(draftKey); } catch {} };
+    pop.innerHTML = `<small></small><textarea rows="1" aria-label="Comment" placeholder="Comment…"></textarea><p class="__cd-err" role="alert" hidden></p><div><button class="x">Cancel</button><button class="go" title="Save the comment to send later with the others">Add</button><button class="apply" title="Send this comment to the chat now and ask the agent to apply it">Apply</button></div>`;
     const uses = usesOf(el);
-    pop.querySelector("small").textContent = `${fileOf(el)}:${id}${uses.length ? " · in " + uses[0] : ""} · ${selectorOf(el)}`;
+    pop.querySelector("small").textContent = `${file}:${id}${uses.length ? " · in " + uses[0] : ""} · ${selectorOf(el)}`;
     document.body.appendChild(pop);
     const ta = pop.querySelector("textarea");
+    const err = pop.querySelector(".__cd-err");
     const add = pop.querySelector(".go");
     const apply = pop.querySelector(".apply");
+    ta.value = readDraft();
     ta.focus({ preventScroll: true });
+    ta.addEventListener("input", () => {
+      writeDraft(ta.value);
+      if (!err.hidden) { err.hidden = true; err.textContent = ""; }
+    });
     const send = async (now) => {
-      if (!ta.value.trim() || add.disabled) return;
+      const trimmed = ta.value.trim();
+      if (add.disabled) return;
+      if (!trimmed) {
+        err.textContent = "Enter a comment.";
+        err.hidden = false;
+        ta.focus();
+        return;
+      }
+      err.hidden = true;
       add.disabled = apply.disabled = true;
       try {
         const page = location.pathname.startsWith("/p/") ? decodeURIComponent(location.pathname.slice(3)) + location.hash : undefined;
-        const saved = await saveComment({ file: fileOf(el), cdId: id, uses, selector: selectorOf(el), text: ta.value, page });
+        const tag = el.tagName ? el.tagName.toLowerCase() : undefined;
+        const targetText = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120) || undefined;
+        const saved = await saveComment({ file, cdId: id, uses, selector: selectorOf(el), text: trimmed, page, tag, targetText });
+        writeDraft("");
         if (now && saved?.id && parent !== window) parent.postMessage({ cd: "apply-comment", id: saved.id, text: saved.text }, location.origin);
         pop.remove();
       } catch {
         add.disabled = apply.disabled = false;
-        pop.querySelector("small").textContent = "Could not save the comment. Try again.";
+        err.textContent = "Could not save the comment. Try again.";
+        err.hidden = false;
       }
     };
     pop.querySelector(".x").onclick = () => pop.remove();
     add.onclick = () => send(false);
     apply.onclick = () => send(true);
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(e.shiftKey); }
       if (e.key === "Escape") pop.remove();
     });
   }
@@ -737,21 +762,33 @@
   });
 
   async function pins() {
-    const list = (await (await fetch("/__cd/comments")).json()).filter((c) => c.status !== "done");
+    const list = (await (await fetch("/__cd/comments")).json()).filter((c) => c.status !== "done" && !c.detached);
     document.querySelectorAll(".__cd-pin").forEach((p) => p.remove());
+    const placed = [];
     let n = 0;
     list.forEach((c) => {
       const els = [...document.querySelectorAll(`[data-cd-id="${c.cdId}"]`)].filter((e) => fileOf(e) === c.file);
       if (!els.length) return;
       n++;
       els.forEach((el) => {
-      const r = el.getBoundingClientRect();
-      const pin = document.createElement("div");
-      pin.className = "__cd-pin" + (c.status === "draft" ? "" : " q");
-      pin.textContent = n;
-      pin.style.left = r.right + scrollX - 4 + "px";
-      pin.style.top = r.top + scrollY + 4 + "px";
-      document.body.appendChild(pin);
+        const r = el.getBoundingClientRect();
+        const x = r.right + scrollX - 4;
+        const y = r.top + scrollY + 4;
+        const near = placed.find((p) => Math.hypot(p.x - x, p.y - y) < 20);
+        if (near) {
+          near.count++;
+          near.pin.classList.add("cluster");
+          near.pin.textContent = `${near.first}+${near.count - 1}`;
+          near.pin.title = `${near.count} comments here`;
+          return;
+        }
+        const pin = document.createElement("div");
+        pin.className = "__cd-pin" + (c.status === "draft" ? "" : " q");
+        pin.textContent = String(n);
+        pin.style.left = x + "px";
+        pin.style.top = y + "px";
+        document.body.appendChild(pin);
+        placed.push({ x, y, count: 1, first: n, pin });
       });
     });
   }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
-import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
+import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, JumpProvider, type ChatItem, type Target } from "./ChatThread";
 import { lsGet, lsSet, retrySelection, selectionSettled, SELECTION_WRITE_EVENT, ssGet, ssSet, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
@@ -15,6 +15,8 @@ type Conv = {
   model: string | null;
   effort: string | null;
   turnId?: string | null;
+  turnStartedAt?: number;
+  approvals?: unknown[];
   stopping?: boolean;
   stopUnconfirmed?: boolean;
   items: ChatItem[];
@@ -22,6 +24,8 @@ type Conv = {
   last?: string | null;
 };
 type ConvSummary = { id: string; title: string; scope?: string | null; status?: string };
+const scopeLabel = (scope?: string | null) =>
+  !scope ? "" : scope.startsWith("page:") ? scope.slice(5).split("/").pop()! : scope.startsWith("flow:") ? "Board " + scope.slice(5) : scope === "components" ? "Components" : scope;
 export type ChatScope = { key: string; label: string; page?: string };
 type ContextItem = { file: string; state: string; cdId?: string; selector?: string; tag?: string; text?: string };
 /** A Components-space pick as the server reports it; `kind` tells components from elements. */
@@ -86,6 +90,7 @@ export function ChatPane({
   onIntent,
   onSuggestSlot,
   onClearSelection,
+  onJump,
   corner = false,
   minimized = false,
   chatScope = null,
@@ -104,6 +109,8 @@ export function ChatPane({
   onSuggestSlot?: (el: HTMLDivElement | null) => void;
   /** Clears the viewer's element selection (picks, frames and the server's tab selection). */
   onClearSelection?: () => void;
+  /** Opens a referenced page and highlights the element, if one is named. */
+  onJump?: (target: Target) => void;
   corner?: boolean;
   minimized?: boolean;
   chatScope?: ChatScope | null;
@@ -211,7 +218,15 @@ export function ChatPane({
   stateRef.current.providers = providers;
   stateRef.current.fresh = fresh;
 
-  const addedComments = comments.filter((c) => (c.status === "draft" || c.status === "queued") && !c.claim);
+  /** References left out of the next send only, per draft: `page`, `cm:<id>`. */
+  const [excluded, setExcluded] = useState<Record<string, string[]>>({});
+  const excludedHere = () => excluded[draftKeyRef.current ?? ""] ?? [];
+  const exclude = (ref: string) => setExcluded((p) => ({ ...p, [draftKeyRef.current ?? ""]: [...(p[draftKeyRef.current ?? ""] ?? []), ref] }));
+  const openComments = comments.filter((c) => (c.status === "draft" || c.status === "queued") && !c.claim);
+  const addedComments = openComments.filter((c) => !excludedHere().includes("cm:" + c.id));
+  const [listComments, setListComments] = useState(false);
+  const [chatQuery, setChatQuery] = useState("");
+  const jump = (t: Target) => onJump?.(t);
 
   const activeProvider = conv?.provider ?? selectedProvider;
   const providerObj = providers.find((p) => p.id === activeProvider);
@@ -253,6 +268,8 @@ export function ChatPane({
   const setSheetPicks = (next: PickItem[]) => dispatchEvent(new CustomEvent("cd-sheet-picks", {
     detail: next.map(({ state: _, ...p }) => p),
   }));
+  const pageFile = chatScope?.page ?? pageCtx?.file;
+  const sentPage = pageFile && !excludedHere().includes("page") ? pageFile : undefined;
   const selectionLabel = selection
     ? `${selection.tag || "element"}${selection.text ? " · " + selection.text : selection.selector ? " · " + selection.selector : ""}`
     : "";
@@ -495,6 +512,9 @@ export function ChatPane({
             base.turnId = null;
             base.model = ev.conversation.model;
             base.effort = ev.conversation.effort;
+            base.turnStartedAt = ev.at;
+            base.approvals = [];
+            base.last = null;
             base.items.push({ id: ev.itemId, kind: "user", text: ev.text, context: ev.context, images: ev.images });
             return base;
           });
@@ -761,7 +781,9 @@ export function ChatPane({
       setCtxFailed(false);
       const cur = deriveCtx(snap, dismissedRef.current);
       const ctx: Record<string, unknown> = {};
-      if (chatScope?.page) ctx.page = { file: chatScope.page };
+      const left = excluded[draftKey ?? ""] ?? [];
+      if (left.includes("page")) {}
+      else if (chatScope?.page) ctx.page = { file: chatScope.page };
       else if (cur.pageCtx) ctx.page = { file: cur.pageCtx.file };
       const sel = cur.selection;
       if (sel?.state === "ok") ctx.selection = { file: sel.file, cdId: sel.cdId, selector: sel.selector, tag: sel.tag };
@@ -772,6 +794,7 @@ export function ChatPane({
       const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
       if (r.ok) {
         sent = true;
+        setExcluded(({ [draftKey ?? ""]: _, ...rest }) => rest);
         // Only a confirmed send forgets the draft; text typed meanwhile stays.
         if (draftKey && ssGet(draftKey)?.trim() === raw.trim()) ssSet(draftKey, "");
         await afterPost(r);
@@ -889,13 +912,19 @@ export function ChatPane({
       setText((e as CustomEvent).detail.append && cur ? text + "\n" + cur : text);
       requestAnimationFrame(() => boxRef.current?.focus());
     };
+    const onOpenConv = (e: Event) => {
+      const { conversationId } = (e as CustomEvent<{ conversationId?: unknown }>).detail ?? {};
+      if (typeof conversationId === "string" && conversationId) openChat(conversationId);
+    };
     addEventListener("cd-apply-comment", onApply);
     addEventListener("cd-send-prompt", onPrompt);
     addEventListener("cd-chat-prefill", onPrefill);
+    addEventListener("cd-open-conversation", onOpenConv);
     return () => {
       removeEventListener("cd-apply-comment", onApply);
       removeEventListener("cd-send-prompt", onPrompt);
       removeEventListener("cd-chat-prefill", onPrefill);
+      removeEventListener("cd-open-conversation", onOpenConv);
     };
   }, []);
 
@@ -936,6 +965,12 @@ export function ChatPane({
     const composer = runtime.thread.composer;
     void composer.clearAttachments().catch(() => {});
     for (const f of files) void composer.addAttachment(f).catch(() => {});
+  };
+
+  /** Upload the failed image again; the composer treats it as newly added. */
+  const retryImage = (id: string) => {
+    const atts = runtime.thread.composer.getState().attachments;
+    if (atts.find((a) => a.id === id)?.file) swapImages(atts.flatMap((a) => (a.file ? [a.file] : [])));
   };
 
   const draftKey = stateRef.current.loaded ? `cd-draft:${projectKey}:${conv ? conv.id : "new:" + (chatScope?.key ?? "")}` : null;
@@ -1177,7 +1212,9 @@ export function ChatPane({
             {!convs.length ? (
               <div className="cc-hint">No saved chats yet</div>
             ) : (
-              convs.map((c) => {
+              <>
+              <input type="search" className="cc-search" aria-label="Search chats" placeholder="Search chats" value={chatQuery} onChange={(e) => setChatQuery(e.currentTarget.value)} />
+              {convs.filter((c) => (c.title + " " + scopeLabel(c.scope)).toLowerCase().includes(chatQuery.trim().toLowerCase())).map((c) => {
                 const running = activeIds.includes(c.id);
                 return (
                   <div key={c.id} className={`cc-row${c.id === conv?.id ? " on" : ""}`} data-id={c.id}>
@@ -1192,6 +1229,7 @@ export function ChatPane({
                     >
                       {(running ? "● " : "") + c.title}
                     </button>
+                    {c.scope ? <small className="cc-scope">{scopeLabel(c.scope)}</small> : null}
                     <button
                       type="button"
                       className={`cc-trash${armed === c.id ? " armed" : ""}`}
@@ -1204,7 +1242,8 @@ export function ChatPane({
                     </button>
                   </div>
                 );
-              })
+              })}
+              </>
             )}
           </div>
         </div>
@@ -1241,7 +1280,11 @@ export function ChatPane({
             onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}
         </div>
 
-        <ChatThread key={conv?.id ?? "new"} items={conv?.items ?? []} running={mine} onSuggestSlot={onSuggestSlot} />
+        <JumpProvider value={jump}>
+          <ChatThread key={conv?.id ?? "new"} scrollKey={conv?.id} items={conv?.items ?? []} running={mine} onSuggestSlot={onSuggestSlot}
+            status={mine ? { label: conv?.stopping ? "Stopping…" : conv?.approvals?.length ? "Waiting for your approval" : "Working…", since: conv?.turnStartedAt }
+              : conv?.last === "interrupted" ? { label: "Stopped" } : conv?.last === "failed" ? { label: "Failed" } : null} />
+        </JumpProvider>
 
         <div className="cc-formrow">
         <ComposerPrimitive.Root
@@ -1267,15 +1310,23 @@ export function ChatPane({
             addImages([...e.dataTransfer.files]);
           }}
         >
-          {(selection || sheetPicks.length > 0 || addedComments.length > 0) && (
+          {(selection || sheetPicks.length > 0 || addedComments.length > 0 || sentPage) && (
             <div className="cc-chips" aria-label="Context sent with your message">
+              {sentPage && (
+                <span className="cc-chip pg" title={sentPage}>
+                  <button type="button" className="cc-chip-go" onClick={() => jump({ file: sentPage })}>{sentPage.split("/").pop()}</button>
+                  <button type="button" aria-label={"Leave " + sentPage.split("/").pop() + " out of the next message"} onClick={() => exclude("page")}>
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              )}
               {sheetPicks.map((p) => {
                 const key = p.kind === "component" ? "c:" + p.file : `e:${p.file}:${p.cdId}`;
                 return (
                   <span key={key} className={`cc-chip sel ${p.state}`} data-kind={p.kind}
                     title={p.state !== "ok" ? "This is not sent: " + (WHY[p.state] || p.state) : p.kind === "component" ? p.file : `${p.file}:${p.cdId}`}>
                     <Icon name={p.kind === "component" ? "box" : "target"} size={12} />
-                    <span>{pickLabel(p)}</span>
+                    <button type="button" className="cc-chip-go" onClick={() => jump({ file: p.file, ...(p.kind === "element" ? { cdId: p.cdId } : {}) })}>{pickLabel(p)}</button>
                     <button type="button" aria-label={"Remove " + pickLabel(p)} onClick={() => setSheetPicks(sheetPicks.filter((x) => x !== p))}>
                       <Icon name="x" size={12} />
                     </button>
@@ -1288,7 +1339,7 @@ export function ChatPane({
               {selection && (
                 <span className={`cc-chip sel ${selection.state}`} data-kind="element" title={selection.state !== "ok" ? "This is not sent: " + (WHY[selection.state] || selection.state) : `${selection.file}:${selection.cdId}`}>
                   <Icon name="target" size={12} />
-                  <span>{selectionLabel}</span>
+                  <button type="button" className="cc-chip-go" onClick={() => jump({ file: selection.file, cdId: selection.cdId })}>{selectionLabel}</button>
                   <button type="button" aria-label="Clear selection" onClick={() => {
                     setDismissed((prev) => new Set(prev).add(selKey));
                     onClearSelection?.();
@@ -1298,14 +1349,22 @@ export function ChatPane({
                 </span>
               )}
               {addedComments.length > 0 && (
-                <span className="cc-chip cm" title={addedComments.map((c) => `${c.file} ${c.cdId}: ${c.text}`).join("\n")}>
+                <button type="button" className="cc-chip cm" aria-expanded={listComments} onClick={() => setListComments((v) => !v)} title={addedComments.map((c) => `${c.file} ${c.cdId}: ${c.text}`).join("\n")}>
                   <Icon name="comment" size={12} />
                   {addedComments.length} {addedComments.length === 1 ? "comment" : "comments"}
-                </span>
+                </button>
               )}
+              {listComments && addedComments.map((c) => (
+                <span key={c.id} className="cc-chip cm item">
+                  <button type="button" className="cc-chip-go" title={`${c.file}:${c.cdId}`} onClick={() => jump({ file: c.file, cdId: c.cdId })}>{c.text}</button>
+                  <button type="button" aria-label={"Leave out comment: " + c.text} onClick={() => exclude("cm:" + c.id)}>
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              ))}
             </div>
           )}
-          {imageCount > 0 && <ComposerImages />}
+          {imageCount > 0 && <ComposerImages onRetry={retryImage} />}
           {minimized && (
             <button
               type="button"
@@ -1503,6 +1562,7 @@ export function ChatPane({
                   {!ok && (
                     <div className="cc-hint">
                       <span>{p.message || PROV_STATE[p.state] || "unavailable"}</span>
+                      {p.state !== "login" && <span> Then use Refresh above.</span>}
                       {p.state === "login" && p.canLogin && (
                         <button
                           type="button"

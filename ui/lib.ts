@@ -49,7 +49,7 @@ export type BoardElement = {
   text: string;
   size: string;
 };
-export type SidebarTab = "chat" | "files";
+export type SidebarTab = "chat" | "files" | "feedback";
 
 export type CommentItem = {
   id: string;
@@ -59,11 +59,25 @@ export type CommentItem = {
   status: string;
   createdAt?: string;
   uses?: string[];
+  selector?: string;
+  snippet?: string;
   /** Page (and URL state) the comment was left on. */
   page?: string;
+  /** Identifying metadata for target verification. */
+  tag?: string;
+  targetText?: string;
+  /** True when the stored source position no longer matches the original element. */
+  detached?: boolean;
+  detachedReason?: string;
+  /** Handling chat conversation and user turn item id, when known. */
+  turn?: { conversationId: string; itemId: string };
+  resolution?: "implemented" | "rejected";
   /** Scope of the open review that holds this comment. */
   claim?: string;
 };
+
+/** Key for transient comment drafts in sessionStorage so closing the popover preserves unsent text. */
+export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft:${file}:${cdId}`;
 
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 
@@ -114,6 +128,21 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
   return { text: s.phase === "not-available" ? (s.message ?? "") : "", action: { kind: "check", label: "Check for updates", disabled: false }, alert: false };
 }
 
+/**
+ * `showModal` that gives focus back on close. A trigger inside a popover (the project menu) is hidden by the
+ * time the dialog closes, which would drop focus on <body>; return it to the popover's own button instead.
+ */
+export function openDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog || dialog.open) return;
+  const active = document.activeElement as HTMLElement | null;
+  const popover = active?.closest<HTMLElement>("[popover]");
+  const origin = popover
+    ? [...document.querySelectorAll<HTMLElement>(`[popovertarget="${popover.id}"]`)].find((n) => n.checkVisibility())
+    : active;
+  dialog.addEventListener("close", () => origin?.focus(), { once: true });
+  popover?.hidePopover();
+  dialog.showModal();
+}
 /** Selection writes in flight from App, Components and overlay.js (same-origin frames reach this through `top.__cdSelWrite`).
  * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context.
  * If the newest one failed the server still holds an older target, so Send refuses until it is repeated or replaced. */
@@ -159,19 +188,3 @@ export const selectionPage = (file: string | null) => {
   reportedFile = file;
 };
 if (typeof window !== "undefined") (window as unknown as { __cdSelWrite?: typeof postSelection }).__cdSelWrite = postSelection;
-
-/**
- * `showModal` that gives focus back on close. A trigger inside a popover (the project menu) is hidden by the
- * time the dialog closes, which would drop focus on <body>; return it to the popover's own button instead.
- */
-export function openDialog(dialog: HTMLDialogElement | null) {
-  if (!dialog || dialog.open) return;
-  const active = document.activeElement as HTMLElement | null;
-  const popover = active?.closest<HTMLElement>("[popover]");
-  const origin = popover
-    ? [...document.querySelectorAll<HTMLElement>(`[popovertarget="${popover.id}"]`)].find((n) => n.checkVisibility())
-    : active;
-  dialog.addEventListener("close", () => origin?.focus(), { once: true });
-  popover?.hidePopover();
-  dialog.showModal();
-}

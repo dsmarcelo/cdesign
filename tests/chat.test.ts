@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectId } from "../src/store";
@@ -619,3 +619,52 @@ test("images: uploads are checked by their bytes, stored under the project state
   await c.post("chat/delete", { conversationId: s.conversation.id });
   expect(existsSync(file)).toBe(false);
 }, 30000);
+
+test("turn summary links page and shared-component edits, separates external writes, and reflects no-change/canceled/partial-failure", async () => {
+  const c = await boot();
+  mkdirSync(join(c.root, "design/components"), { recursive: true });
+  mkdirSync(join(c.root, "design/pages"), { recursive: true });
+  writeFileSync(join(c.root, "design/components/Badge.tsx"), "export function Badge(){return <span>New</span>}");
+  writeFileSync(join(c.root, "design/pages/Home.tsx"), 'import { Badge } from "../components/Badge";\nexport default function Home(){return <main><Badge /></main>}');
+  writeFileSync(join(c.root, "design/pages/Pricing.tsx"), 'import { Badge } from "../components/Badge";\nexport default function Pricing(){return <main><Badge /></main>}');
+
+  // 1. Confirmed page edit + shared component edit -> links both consuming pages
+  await c.post("chat/send", { text: "patch:design/components/Badge.tsx,design/pages/Home.tsx", provider: "codex" });
+  const s1 = await idle(c);
+  const sum1 = texts(s1, "summary").at(-1)?.summary;
+  expect(sum1).toBeTruthy();
+  expect(sum1.status).toBe("completed");
+  expect(sum1.files).toEqual(["design/components/Badge.tsx", "design/pages/Home.tsx"]);
+  expect(sum1.affected.map((a: any) => a.file)).toEqual(["design/pages/Home.tsx", "design/pages/Pricing.tsx"]);
+  expect(sum1.affected.find((a: any) => a.file === "design/pages/Pricing.tsx").via).toBe("Badge");
+  expect(sum1.affected.find((a: any) => a.file === "design/pages/Home.tsx").via).toBeUndefined();
+
+  // 2. Concurrent external write during a slow turn is never presented as a confirmed agent edit; stopping produces canceled summary
+  const sent = await c.post("chat/send", { text: "slow check", provider: "codex" });
+  const { conversationId } = await sent.json() as { conversationId: string };
+  await c.until(async () => (await c.snap()).conversation?.turnId);
+  writeFileSync(join(c.root, "design/pages/External.tsx"), "export default function External(){return <p>External</p>}");
+  await Bun.sleep(200);
+  await c.post("chat/stop", { conversationId });
+  const s2 = await idle(c);
+  const sum2 = texts(s2, "summary").at(-1)?.summary;
+  expect(sum2.status).toBe("interrupted");
+  expect(sum2.files).toEqual([]);
+  expect(sum2.externalFiles ?? []).toContain("design/pages/External.tsx");
+  expect(sum2.warnings).toEqual(expect.arrayContaining([expect.stringContaining("stopped")]));
+
+  // 3. No-change completed run + partial-failure run (confirmed file edit + failed tool warning)
+  await c.post("chat/send", { text: "just answer", provider: "codex" });
+  const s3 = await idle(c);
+  const sum3 = texts(s3, "summary").at(-1)?.summary;
+  expect(sum3.status).toBe("completed");
+  expect(sum3.files).toEqual([]);
+  expect(sum3.affected).toEqual([]);
+
+  await c.post("chat/send", { text: "patch:design/pages/Deleted.tsx partial-fail", provider: "codex" });
+  const s4 = await idle(c);
+  const sum4 = texts(s4, "summary").at(-1)?.summary;
+  expect(sum4.files).toEqual(["design/pages/Deleted.tsx"]);
+  expect(sum4.affected).toEqual([expect.objectContaining({ file: "design/pages/Deleted.tsx", missing: true })]);
+  expect(sum4.warnings).toEqual(expect.arrayContaining([expect.stringContaining("Failed:")]));
+}, 40000);

@@ -377,3 +377,28 @@ test("an interrupted staged generation with unknown provider state stays unpubli
   expect(existsSync(join(w.root, "design/flows/main.json"))).toBe(false);
   expect(jsonl(w.cx)).toHaveLength(0);
 });
+
+test("turn summaries persist across restarts and older conversations without summaries still open", async () => {
+  const w = world();
+  mkdirSync(join(w.root, "design/pages"), { recursive: true });
+  writeFileSync(join(w.root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");
+  mkdirSync(join(w.root, ".cdesign", "chats"), { recursive: true });
+  writeFileSync(join(w.root, ".cdesign", "chats", "legacy01.json"), JSON.stringify({
+    id: "legacy01", title: "Older chat", provider: "codex", status: "idle", last: "completed",
+    items: [{ id: "u1", kind: "user", text: "Hello" }, { id: "m1", kind: "message", text: "Hi there" }],
+  }));
+  await w.start();
+  const legacy = await w.snap("legacy01");
+  expect(legacy.conversation.title).toBe("Older chat");
+  expect(legacy.conversation.items.map((i: any) => i.kind)).toEqual(["user", "message"]);
+
+  const sent = await w.post("chat/send", { text: "patch:design/pages/Home.tsx", provider: "codex" });
+  const { conversationId } = await sent.json() as { conversationId: string };
+  await w.idle(conversationId);
+  await w.stop();
+  await w.start();
+  const after = await w.snap(conversationId);
+  const sum = after.conversation.items.find((i: any) => i.kind === "summary")?.summary;
+  expect(sum).toMatchObject({ status: "completed", files: ["design/pages/Home.tsx"] });
+  expect(sum.affected).toEqual([expect.objectContaining({ file: "design/pages/Home.tsx" })]);
+}, 30000);

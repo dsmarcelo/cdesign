@@ -15,6 +15,14 @@ export type Comment = {
   createdAt: string;
   /** Frame page (with its `#state`) the note was made on. A hint: the captured evidence decides what it refers to. */
   page?: string;
+  /** Optional identifying metadata for detecting moved/mismatched source targets without silently retargeting. */
+  tag?: string;
+  targetText?: string;
+  /** True when the stored source position no longer matches the original element. */
+  detached?: boolean;
+  detachedReason?: string;
+  /** Handling chat turn that received this comment, when known. */
+  turn?: { conversationId: string; itemId: string };
   /** Why a review marked the note done. */
   resolution?: "implemented" | "rejected";
 };

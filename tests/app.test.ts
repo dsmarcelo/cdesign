@@ -220,3 +220,90 @@ exec sleep 300
     rmSync(home, { recursive: true, force: true });
   }
 }, 20000);
+
+test("comments: detachment detection, manual reattachment, edit, bulk send, reopen and legacy compatibility", async () => {
+  const cli = join(import.meta.dir, "../src/cli.ts");
+  const dir = mkdtempSync(join(tmpdir(), "cdesign-comments-"));
+  const home = join(dir, "home");
+  const root = join(dir, "project");
+  mkdirSync(join(root, "design/pages"), { recursive: true });
+  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  const page = join(root, "design/pages/Home.html");
+  writeFileSync(page, "<!doctype html><html><body>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</body></html>\n");
+  const env = { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" };
+  let daemon: ReturnType<typeof Bun.spawn> | null = null;
+  try {
+    daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env, stdout: "ignore", stderr: "pipe" });
+    let port = 0;
+    for (let i = 0; i < 100 && !port; i++) {
+      try { port = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")).port; } catch { await Bun.sleep(50); }
+    }
+    expect(port).toBeGreaterThan(0);
+    const { projectId } = await import("../src/store");
+    const base = `http://${projectId(root)}.localhost:${port}`;
+
+    // Create two comments with identifying metadata
+    const c1 = await (await fetch(base + "/__cd/comments", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "2:1", selector: "h1", tag: "h1", targetText: "Hero title", text: "Tighten hero" }),
+    })).json() as any;
+    const c2 = await (await fetch(base + "/__cd/comments", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "3:1", selector: "p", tag: "p", targetText: "Subtitle copy", text: "Darken subtitle" }),
+    })).json() as any;
+
+    // Edit draft text
+    const edited = await fetch(`${base}/__cd/comments/${c1.id}/edit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Tighten hero spacing" }),
+    });
+    expect(edited.ok).toBe(true);
+    expect((await edited.json() as any).text).toBe("Tighten hero spacing");
+
+    // Bulk send only c2; c1 remains draft; repeating bulk send does not double-queue c2
+    const sent = await (await fetch(base + "/__cd/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [c2.id] }),
+    })).json() as { queued: number };
+    expect(sent.queued).toBe(1);
+    const sentAgain = await (await fetch(base + "/__cd/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [c2.id] }),
+    })).json() as { queued: number };
+    expect(sentAgain.queued).toBe(0);
+
+    // Move source lines: put <p> on line 2 and <h1> on line 3 -> c1 must become detached, never silently retargeted to <p>
+    writeFileSync(page, "<!doctype html><html><body>\n<p>Moved above</p>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</body></html>\n");
+    const afterMove = await (await fetch(base + "/__cd/comments")).json() as any[];
+    const movedC1 = afterMove.find((x) => x.id === c1.id);
+    expect(movedC1.detached).toBe(true);
+    expect(movedC1.detachedReason).toContain("changed from <h1> to <p>");
+    expect(movedC1.cdId).toBe("2:1"); // never silently retargeted
+
+    // Manual reattachment to the moved <h1> at 3:1 clears detached and survives reload
+    const reattached = await fetch(`${base}/__cd/comments/${c1.id}/reattach`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "3:1", selector: "h1", tag: "h1", targetText: "Hero title" }),
+    });
+    expect(reattached.ok).toBe(true);
+    const afterReattach = await (await fetch(base + "/__cd/comments")).json() as any[];
+    const fixedC1 = afterReattach.find((x) => x.id === c1.id);
+    expect(fixedC1.detached).toBe(false);
+    expect(fixedC1.cdId).toBe("3:1");
+
+    // Mark done and reopen back to draft
+    expect((await fetch(`${base}/__cd/comments/${c1.id}/done`, { method: "POST" })).ok).toBe(true);
+    expect((await (await fetch(base + "/__cd/comments")).json() as any[]).find((x) => x.id === c1.id).status).toBe("done");
+    expect((await fetch(`${base}/__cd/comments/${c1.id}/open`, { method: "POST" })).ok).toBe(true);
+    expect((await (await fetch(base + "/__cd/comments")).json() as any[]).find((x) => x.id === c1.id).status).toBe("draft");
+  } finally {
+    if (daemon) { daemon.kill(); await daemon.exited; }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20000);
