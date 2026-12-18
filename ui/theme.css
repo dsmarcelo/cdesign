@@ -1,0 +1,38 @@
+/* Viewer chrome only. Prototype tokens live in design/tokens.css and never reach these (previews are iframes). */
+:root{
+  color-scheme:dark;
+  /* surfaces, lines, text */
+  --v-bg:#000;--v-bar:#0e0e0e;--v-surface:#161616;--v-surface-hover:#1f1f1f;--v-selected:#272727;
+  --v-line:#262626;--v-line-strong:#333;
+  --v-text:#fafafa;--v-text-2:#d4d4d4;--v-mut:#a3a3a3;--v-dim:#737373;
+  /* meaning */
+  --v-acc:#fafafa;--v-acc-fg:#0a0a0a;--v-focus:#fafafa;--v-select:#4ade80;
+  --v-ok:#22c55e;--v-warn:#f59e0b;--v-bad:#dc2626;--v-bad-text:#fca5a5;--v-busy:#38bdf8;
+  /* shape and size */
+  --v-r-s:6px;--v-r:8px;--v-r-l:12px;--v-r-xl:14px;
+  --v-control-h:28px;--v-control-h-l:32px;--v-icon:16px;
+  --v-font:13px system-ui;--v-font-s:12px;
+  --v-shadow:0 8px 24px rgba(0,0,0,.5);
+  /* short names the older rules use */
+  --bg:var(--v-bg);--panel:var(--v-bg);--line:var(--v-line);--mut:var(--v-mut);--acc:var(--v-acc);--acc-fg:var(--v-acc-fg);--ok:var(--v-ok);--warn:var(--v-warn);--bad:var(--v-bad);
+}
+
+/* Shared control states. `:where` keeps specificity at element level so a surface can still adjust one. */
+:where(button,select,input,textarea,summary,a[href],[tabindex],[role=button],[role=tab]):focus-visible{outline:2px solid var(--v-focus);outline-offset:2px}
+:where(button):active:not(:disabled){filter:brightness(.82)}
+:where(button,select,input,textarea):disabled{opacity:.45;cursor:default}
+:where([aria-busy=true]){cursor:progress}
+:where(input,select,textarea)[aria-invalid=true]{border-color:var(--v-bad)}
+:where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea){background:var(--v-bg);color:var(--v-text);border:1px solid var(--v-line-strong);border-radius:var(--v-r);font:inherit}
+
+/* One dialog surface; each dialog only sets what differs. */
+dialog{width:min(560px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--v-line-strong);border-radius:var(--v-r-l);background:var(--v-bg);color:var(--v-text);padding:24px}
+dialog::backdrop{background:#0008}
+dialog h2{margin:0;font-size:16px}
+
+/* One floating menu surface. */
+.cv-menu,.cv-more,.cv-add,.cc-menu,#project-tools{background:var(--v-surface);border:1px solid var(--v-line);border-radius:var(--v-r-l);box-shadow:var(--v-shadow)}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

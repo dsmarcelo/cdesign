@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { TunnelInfo } from "./lib";
+import { openDialog, type TunnelInfo } from "./lib";
 
 export function UpdateDialog({
   dialogRef,
@@ -151,7 +151,7 @@ export function WebsiteDialog({
         );
         setResultUrl(prev?.url ?? null);
         setShowCopy(true);
-        dialogRef.current?.showModal();
+        openDialog(dialogRef.current);
       } catch (e) {
         onToast(String(e));
       }
@@ -351,7 +351,7 @@ export function ShareDialog({
     setNewUrl("");
     setStatus({ text: "", spin: false });
     setInfo(null);
-    dialogRef.current?.showModal();
+    openDialog(dialogRef.current);
     refresh().catch((e) => setStatus({ text: String(e.message || e), spin: false }));
   }, [openSeq]);
 

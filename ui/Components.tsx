@@ -77,6 +77,8 @@ export function Components({
   onFrameLoad,
   onOpen,
   onToast,
+  focusRequest,
+  onFocused,
 }: {
   visible: boolean;
   tabId: string;
@@ -86,12 +88,23 @@ export function Components({
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onOpen: (file: string) => void;
   onToast: (msg: string) => void;
+  /** A component a search result asked for. */
+  focusRequest: string | null;
+  onFocused: () => void;
 }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [error, setError] = useState("");
   const [tool, setTool] = useState<"select" | "preview">(() => (ssGet("cd-cmp-tool") === "preview" ? "preview" : "select"));
   const [picks, setPicksState] = useState<SheetPick[]>([]);
   const [focus, setFocus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible || !catalog || !focusRequest) return;
+    setFolder("");
+    setUnusedOnly(false);
+    setFocus(focusRequest);
+    requestAnimationFrame(() => sheetRef.current?.querySelector(`[data-file="${CSS.escape(focusRequest)}"]`)?.scrollIntoView({ block: "center" }));
+    onFocused();
+  }, [visible, catalog, focusRequest]);
   const [sizes, setSizes] = useState<Record<string, Size>>({});
   const [resizing, setResizing] = useState<string | null>(null);
   /** Sheet filters, per browser tab: a folder ("" = all; a folder includes its subfolders) and "unused only". */

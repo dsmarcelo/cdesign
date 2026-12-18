@@ -287,6 +287,101 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cc-close').click()");
     await until(() => ev("document.body.classList.contains('hl') && document.querySelector('#lside').classList.contains('minimized')"));
 
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    // Dialogs opened from the project menu give focus back to the menu button
+    const shiftTab = () => cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    await ev("location.hash = '#flow:main'");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    for (const [item, dialog] of [["#share", "#share-dialog"], ["#tunnel", "#tunnel-dialog"]]) {
+      await ev("document.querySelector('#project-tools-toggle').click()");
+      await ev(`document.querySelector('${item}').focus(); document.querySelector('${item}').click()`);
+      await until(() => ev(`document.querySelector('${dialog}').open`));
+      await ev(`document.querySelector('${dialog}').close()`);
+      await until(() => ev("document.activeElement?.id === 'project-tools-toggle'"));
+    }
+    // Escape in the canvas menu returns to its button, and a keyboard focus ring is visible
+    // The dialogs can leave the route and canvas still settling: wait for both before using the menu
+    await until(() => ev("location.hash === '#flow:main' && !!document.querySelector('.cv-menu-btn')"));
+    await ev("document.querySelector('.cv-menu-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-menu')"));
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await until(() => ev("!document.querySelector('.cv-menu') && document.activeElement?.classList.contains('cv-menu-btn')"));
+    await shiftTab();
+    expect(await ev("getComputedStyle(document.activeElement).outlineStyle")).toBe("solid");
+    // Toolbar and top bar controls share their sizes; phones never scroll the page sideways
+    expect(await ev("[...document.querySelectorAll('.cv-toolbar button')].every((b) => b.offsetWidth === 32 && b.offsetHeight === 32)")).toBe(true);
+    expect(await ev("[...document.querySelectorAll('.viewer-bar button.ic')].filter((b) => b.offsetParent).every((b) => b.offsetHeight === 28)")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await ev("location.hash = '#components'");
+    await until(() => ev("!!document.querySelector('#cmp .cmp-head')"));
+    expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+
+    // Revisiting a page by hash after Back reloads it: Back restores the iframe's earlier history entry
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    for (let i = 0; i < 2; i++) {
+      await ev("location.hash = '#flow:main'");
+      await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+      await ev("location.hash = '#design/pages/Home.tsx'");
+      await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
+      await ev("history.back()");
+      // Joint history (iframe entries) decides where Back lands; all that matters is that it left the page.
+      await until(() => ev("location.hash !== '#design/pages/Home.tsx'"));
+    }
+
+    // Search and commands: Ctrl or ⌘+K, one dialog, results told apart by flow and state, Escape restores focus
+    put("design/flows/alt.json", JSON.stringify({ title: "Alt Flow", frames: [{ id: "sheet", title: "Home Screen With A Very Long Title For Truncation", page: "design/pages/Home.tsx#sheet", x: 0, y: 0, w: 402, h: 874 }] }));
+    await ev("location.hash = '#flow:main'");
+    await until(() => ev("document.querySelectorAll('.tabs [role=tab]').length === 2"));
+    const press = async (key: string, code: string, vk: number) => {
+      for (const type of ["keyDown", "keyUp"]) await cmd("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: vk });
+    };
+    const chord = (key: string, mods: string) => ev(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", ${mods}, bubbles: true, cancelable: true }))`);
+    const type = (text: string) => ev(`(() => { const i = document.querySelector('#palette input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    for (const mod of ["ctrlKey: true", "metaKey: true"]) {
+      await ev("document.querySelector('.tabs [role=tab]').focus()");
+      await chord("k", mod);
+      await until(() => ev("document.querySelector('#palette[open] input') === document.activeElement"));
+      await press("Escape", "Escape", 27);
+      await until(() => ev("!document.querySelector('#palette').open && document.activeElement?.getAttribute('role') === 'tab'"));
+    }
+    // Keys typed into the composer stay there
+    await ev("(() => { const t = document.createElement('textarea'); t.id = 'cd-typing'; document.body.append(t); t.focus(); })()");
+    for (const key of ["m", "?", "p"]) await chord(key, "ctrlKey: false");
+    expect(await ev("location.hash === '#flow:main' && !document.querySelector('#palette').open")).toBe(true);
+    await ev("document.querySelector('#cd-typing').remove()");
+    await chord("?", "shiftKey: true");
+    await until(() => ev("document.querySelector('#palette[open] .pal-ref')?.textContent.includes('Fit all frames')"));
+    await press("Escape", "Escape", 27);
+    await until(() => ev("!document.querySelector('#palette').open && !document.querySelector('.pal-ref')"));
+    await chord("k", "ctrlKey: true");
+    await until(() => ev("!!document.querySelector('#palette[open] input')"));
+    await type("very long title");
+    const details = () => ev("[...document.querySelectorAll('#pal-list [role=option] em')].map((e) => e.textContent).join('|')");
+    await until(async () => String(await details()).includes("Alt Flow · design/pages/Home.tsx #sheet"));
+    expect(await details()).toContain("Main Flow · design/pages/Home.tsx");
+    await ev("document.querySelector('[data-item=\"frame:alt:sheet\"]').click()");
+    await until(() => ev("location.hash === '#flow:alt' && !!document.querySelector('.tabs [aria-selected=true]')?.textContent.includes('Alt Flow') && !document.querySelector('[aria-label=\"Fit selected frame\"]').disabled"));
+    await ev("history.back()");
+    await until(() => ev("location.hash === '#flow:main'"));
+
+    // Tabs: keyboard menu, pin and order kept in this browser, never in the flow files
+    const tabNames = () => ev("[...document.querySelectorAll('.tabs [role=tab] > span')].map((e) => e.textContent).join()");
+    const flowBefore = readFileSync(join(root, "design/flows/main.json"), "utf8");
+    expect(await tabNames()).toBe("Alt Flow,Main Flow");
+    await ev("document.querySelector('[data-tab=main]').focus()");
+    await chord("F10", "shiftKey: true");
+    await until(() => ev("document.activeElement?.textContent === 'Rename'"));
+    await chord("ArrowDown", "shiftKey: false");
+    await ev("document.activeElement.click()");
+    await until(async () => (await tabNames()) === "Main Flow,Alt Flow");
+    expect(await ev("document.activeElement?.getAttribute('data-tab')")).toBe("main");
+    await chord("ArrowRight", "shiftKey: false");
+    expect(await ev("document.activeElement?.getAttribute('data-tab')")).toBe("alt");
+    expect(readFileSync(join(root, "design/flows/main.json"), "utf8")).toBe(flowBefore);
+    await cmd("Page.reload");
+    await until(async () => (await tabNames()) === "Main Flow,Alt Flow");
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");

@@ -219,6 +219,16 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
     await cmd("Page.reload");
     await until(() => ev("!window.__beforeReload && document.querySelectorAll('#cmp article').length === 1 && !!document.querySelector('.cmp-filter select')"));
     expect(await ev("document.querySelector('.cmp-filter select').value + ' ' + document.querySelector('.cmp-filter button').getAttribute('aria-pressed')")).toBe("components/ui true");
+
+    // A search result opens the Components space on that component; Back returns to where the search started
+    await ev("location.hash = '#flow:main'");
+    await until(() => ev("!document.body.classList.contains('sheet')"));
+    await ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }))");
+    const found = await until(() => ev("document.querySelector('#pal-list [data-item^=\\'cmp:\\']')?.getAttribute('data-item')"));
+    await ev("document.querySelector('#pal-list [data-item^=\\'cmp:\\']').click()");
+    await until(() => ev(`location.hash === '#components' && !!document.querySelector('.cmp-card.focus[data-file="${String(found).slice(4)}"]')`));
+    await ev("history.back()");
+    await until(() => ev("location.hash === '#flow:main' && !document.body.classList.contains('sheet')"));
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);
@@ -252,6 +262,9 @@ test.skipIf(!chrome)("browser: HTML projects have no Components tab and #compone
     await send("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#components` }, sessionId);
     await until(() => ev("location.hash === '#map:flows'"));
     expect(await ev("!!document.querySelector('#components-open') || document.body.classList.contains('sheet')")).toBe(false);
+    await ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelectorAll('#pal-list [role=option]').length > 0"));
+    expect(await ev("!!document.querySelector('[data-item=\\'components.open\\'], #pal-list [data-item^=\\'cmp:\\']')")).toBe(false);
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);

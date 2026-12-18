@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import "./theme.css";
 import "./viewer.css";
 import "./chat.css";
 import "./canvas.css";

@@ -34,7 +34,6 @@ Default: `build/viewer-baseline/<timestamp>/` (git-ignored). `report.json` is re
 Recorded as observed at the baseline commit; the runner works around it rather than asserting it.
 
 - At 700px and below, the canvas route `#flow:<id>` moves to the flow's first screen (by design). Canvas checkpoints therefore capture the page view at 390px.
-- After leaving a page with Back, the hidden page iframe is restored to its earlier history entry. Reopening the same page by hash alone (not through the UI's Open controls) then shows that earlier preview.
 - After several page/Back round trips, Back can land on an earlier route (observed: `#flow:empty`) instead of the canvas the page was opened from.
 - With several samples sharing one tab (before runs were isolated), a canvas frame was once seen to stay on the previous source revision for minutes after an edit. Not reproduced with one edit per run.
 - React prototypes log `Each child in a list should have a unique "key" prop` from the generated `Host`; these appear in `consoleErrors`.
