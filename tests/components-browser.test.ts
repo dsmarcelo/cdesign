@@ -271,3 +271,136 @@ test.skipIf(!chrome)("browser: HTML projects have no Components tab and #compone
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60000);
+
+test.skipIf(!chrome)("browser: #46 discovery filters, layout density, temporary prop edits, compare, safe save and return state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cdesign-cmp-46-"));
+  const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "codex.log");
+  mkdirSync(root); mkdirSync(home); mkdirSync(bin);
+  const put = (file: string, body: string) => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), body); };
+  expect(Bun.spawnSync([process.execPath, cli, "init", "--mode", "react", "--no-tailwind"], { cwd: root }).exitCode).toBe(0);
+  const BADGE = "design/components/ui/Badge.tsx";
+  const INPUT = "design/components/forms/Input.tsx";
+  const ALERT = "design/features/billing/Alert.tsx";
+  const badgeSrc = [
+    "/** Purpose: Compact status pill.\n * Supports tone and disabled state. */",
+    'type BadgeProps = { label?: string; tone?: "ok" | "warn" | "bad"; disabled?: boolean; onClick?: () => void };',
+    'export default function Badge({ label = "Ready", tone = "ok", disabled = false }: BadgeProps) {',
+    '  return <span data-tone={tone} data-disabled={String(disabled)} style={{ padding: 6 }}>{label}</span>;',
+    "}",
+    "export function Preview() { return <Badge />; }",
+  ].join("\n");
+  put(BADGE, badgeSrc);
+  put(INPUT, [
+    "/** Purpose: Form input field. */",
+    'type InputProps = { placeholder?: string; required?: boolean };',
+    'export default function Input({ placeholder = "Type here", required = false }: InputProps) {',
+    '  return <input placeholder={placeholder} required={required} />;',
+    "}",
+  ].join("\n"));
+  put(ALERT, [
+    'export default function Alert({ title = "Notice" }: { title?: string }) { return <div style={{ padding: 12 }}>{title}</div>; }',
+    "export function Preview() { return <Alert />; }",
+  ].join("\n"));
+  put("design/pages/Home.tsx", 'import Badge from "../components/ui/Badge";\nexport default function Home() { return <main><Badge /></main>; }\n');
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
+  const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
+  let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
+  try {
+    const { port } = await until(() => existsSync(join(home, "daemon.json")) ? JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) : null);
+    const base = `http://${projectId(root)}.localhost:${port}`;
+    browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--window-size=1400,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+    const ws = await new Promise<string>((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
+    });
+    socket = new WebSocket(ws);
+    await new Promise<void>((ok, fail) => { socket!.onopen = () => ok(); socket!.onerror = () => fail(new Error("CDP failed")); });
+    let id = 0;
+    const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); const p = pending.get(m.id); if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); } };
+    const send = (method: string, params: object = {}, sessionId?: string): Promise<any> => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); socket!.send(JSON.stringify({ id: n, method, params, sessionId })); });
+    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    const cmd = (method: string, params = {}) => send(method, params, sessionId);
+    const ev = async (expression: string) => { const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+    await cmd("Page.enable");
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    const card = (file: string) => `document.querySelector('#cmp [data-file="${file}"]')`;
+    const frameDoc = (file: string) => `${card(file)}?.querySelector('iframe')?.contentDocument`;
+    const setInput = (sel: string, v: string) => ev(`{const el=document.querySelector(${JSON.stringify(sel)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(v)});el.dispatchEvent(new Event('input',{bubbles:true}))}`);
+    const setSelect = (sel: string, v: string) => ev(`{const el=document.querySelector(${JSON.stringify(sel)});Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,${JSON.stringify(v)});el.dispatchEvent(new Event('change',{bubbles:true}))}`);
+
+    await cmd("Page.navigate", { url: `${base}/#components` });
+    await until(() => ev(`!!${frameDoc(BADGE)}?.querySelector('span[data-tone]') && !!${card(INPUT)}?.querySelector('.cmp-sidecar')`));
+
+    // Missing preview guidance shows the supported sidecar path; preview-status filter finds missing previews.
+    expect(await ev(`${card(INPUT)}.querySelector('.cmp-sidecar').textContent`)).toBe("design/components/forms/previews/Input.preview.tsx");
+    await setSelect(".cmp-status", "none");
+    await until(() => ev("[...document.querySelectorAll('#cmp article')].map((a) => a.dataset.file).join() === " + JSON.stringify(INPUT)));
+    await setSelect(".cmp-status", "");
+    await until(() => ev("document.querySelectorAll('#cmp article').length === 3"));
+
+    // Search filters by prop name ("placeholder" -> Input, "tone" -> Badge) and layout switches to compact.
+    await setInput(".cmp-search", "tone");
+    await until(() => ev("[...document.querySelectorAll('#cmp article')].map((a) => a.dataset.file).join() === " + JSON.stringify(BADGE)));
+    await ev("document.querySelector('.cmp-density button:nth-child(2)').click()");
+    await until(() => ev("document.querySelector('.cmp-sheet').classList.contains('compact')"));
+
+    // Selecting a filtered component sends the exact selection to Chat.
+    await ev(`${card(BADGE)}.querySelector('.cmp-name button').click()`);
+    await until(() => ev("[...document.querySelectorAll('#chat .cc-chip.sel')].map((c) => c.textContent.trim()).join() === 'Badge'"));
+    await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Check Badge');t.dispatchEvent(new Event('input',{bubbles:true}))}");
+    await until(() => ev("!document.querySelector('.cc-form .go')?.disabled"));
+    await ev("document.querySelector('.cc-form .go').click()");
+    const prompts = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.method === "turn/start") : [];
+    await until(() => prompts().length === 1);
+    expect(prompts()[0].params.input[0].text).toContain(`Selected component: Badge (${BADGE})`);
+    await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
+
+    // Inspector shows scannable contract, unsupported prop explanation, and blocks overwriting hand-written inline Preview.
+    expect(await ev("document.querySelector('.cmp-contract-lead').textContent")).toContain("Compact status pill");
+    expect(await ev("document.querySelector('.cmp-unsupported').textContent")).toContain("Callback prop");
+    expect(await ev("document.querySelector('.cmp-save-blocked').textContent")).toContain("Hand-written inline Preview");
+
+    // Temporary boolean, enum and text edits update the live preview without modifying source; Compare and Reset work.
+    await setInput(".cmp-props-form input[type=text]", "Shipped");
+    await setSelect(".cmp-props-form select", "bad");
+    await ev("document.querySelector('.cmp-props-form input[type=checkbox]').click()");
+    await until(() => ev(`${frameDoc(BADGE)}?.querySelector('span')?.textContent === 'Shipped' && ${frameDoc(BADGE)}?.querySelector('span')?.dataset.tone === 'bad' && ${frameDoc(BADGE)}?.querySelector('span')?.dataset.disabled === 'true'`));
+    expect(readFileSync(join(root, BADGE), "utf8")).toBe(badgeSrc);
+
+    // Side-by-side comparison shows default vs variant simultaneously.
+    await ev("[...document.querySelectorAll('.cmp-insp-actions button')].find((b) => b.textContent === 'Compare').click()");
+    await until(() => ev("document.querySelectorAll('.cmp-stage-compare iframe').length === 2 && document.querySelectorAll('.cmp-stage-compare iframe')[0].contentDocument?.querySelector('span')?.textContent === 'Ready' && document.querySelectorAll('.cmp-stage-compare iframe')[1].contentDocument?.querySelector('span')?.textContent === 'Shipped'"));
+    await ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+    await until(() => ev("!document.querySelector('.cmp-stage')"));
+
+    // Reset returns predictable defaults.
+    await ev("[...document.querySelectorAll('.cmp-prop-actions button')].find((b) => b.textContent === 'Reset props').click()");
+    await until(() => ev(`${frameDoc(BADGE)}?.querySelector('span')?.textContent === 'Ready' && ${frameDoc(BADGE)}?.querySelector('span')?.dataset.tone === 'ok'`));
+
+    // Navigating to a consuming page from "Used in" and returning preserves filters and layout.
+    await ev("document.querySelector('.cmp-used button').click()");
+    await until(() => ev("location.hash === '#design/pages/Home.tsx' && !document.body.classList.contains('sheet')"));
+    await ev("document.querySelector('#back').click()");
+    await until(() => ev("location.hash === '#components' && document.body.classList.contains('sheet') && document.querySelector('.cmp-search').value === 'tone' && document.querySelector('.cmp-sheet').classList.contains('compact')"));
+
+    // Explicit save creates a generated sidecar for a missing-preview component, while hand-written API save returns 409.
+    const blockedRes = await fetch(`${base}/__cd/components/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: BADGE, props: { label: "Nope" } }),
+    });
+    expect(blockedRes.status).toBe(409);
+    await setInput(".cmp-search", "");
+    await until(() => ev(`!!${card(INPUT)}?.querySelector('.cmp-create-sidecar')`));
+    await ev(`${card(INPUT)}.querySelector('.cmp-create-sidecar').click()`);
+    await until(() => ev(`!!${frameDoc(INPUT)}?.querySelector('input')`));
+    expect(existsSync(join(root, "design/components/forms/previews/Input.preview.tsx"))).toBe(true);
+  } finally {
+    socket?.close(); browser?.kill(); daemon.kill();
+    await Promise.allSettled([daemon.exited, browser?.exited]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 90000);

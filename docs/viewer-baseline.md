@@ -38,3 +38,7 @@ Recorded as observed at the baseline commit; the runner works around it rather t
 - With several samples sharing one tab (before runs were isolated), a canvas frame was once seen to stay on the previous source revision for minutes after an edit. Not reproduced with one edit per run.
 - React prototypes log `Each child in a list should have a unique "key" prop` from the generated `Host`; these appear in `consoleErrors`.
 - At 768px the flow tabs extend past the viewport; the Components space overflows at 390px and 768px. See `captures[].overflow`.
+
+## Work counts
+
+`bun scripts/viewer-profile.ts [--sizes 5,25,75] [--modes react,html] [--out FILE]` counts what the canvas does, in React and HTML: navigations, requests and React builds after a leaf-page edit and a shared-component edit, requests during 12 s idle (visible and hidden tab), and listeners, documents, DOM nodes and heap after 2 and 8 flow switches. Counts barely depend on machine load, unlike the timings above.

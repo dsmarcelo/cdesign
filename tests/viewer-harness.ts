@@ -103,6 +103,8 @@ export type Browser = {
   version: string;
   consoleErrors: string[];
   cmd(method: string, params?: object): Promise<any>;
+  /** Every protocol event of the page session (enable its domain first). */
+  on(listener: (method: string, params: any) => void): void;
   ev(expression: string): Promise<any>;
   /** Loads a fresh document and waits for `ready` (a JS expression) to be truthy. */
   open(url: string, ready: string, timeout?: number): Promise<void>;
@@ -130,11 +132,13 @@ export async function launchBrowser(chrome: string, profile: string): Promise<Br
   const socket = new WebSocket(ws);
   await new Promise<void>((ok, fail) => { socket.onopen = () => ok(); socket.onerror = () => fail(new Error("CDP failed")); });
   const consoleErrors: string[] = [];
+  const listeners: ((method: string, params: any) => void)[] = [];
   let id = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   socket.onmessage = (event) => {
     const m = JSON.parse(String(event.data));
     if (m.method === "Runtime.consoleAPICalled" && m.params?.type === "error") consoleErrors.push(m.params.args.map((a: any) => a.value ?? a.description ?? "").join(" "));
+    if (m.method) for (const listener of listeners) listener(m.method, m.params);
     if (m.method === "Runtime.exceptionThrown") consoleErrors.push(m.params?.exceptionDetails?.exception?.description ?? m.params?.exceptionDetails?.text ?? "exception");
     const p = pending.get(m.id);
     if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); }
@@ -163,6 +167,7 @@ export async function launchBrowser(chrome: string, profile: string): Promise<Br
     consoleErrors,
     cmd,
     ev,
+    on: (listener) => void listeners.push(listener),
     async open(url, ready, timeout = 20000) {
       // Through about:blank: a hash-only navigation would keep the previous checkpoint's document and state.
       await cmd("Page.navigate", { url: "about:blank" });
