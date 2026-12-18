@@ -10,6 +10,7 @@ import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, read
 import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type WebsiteOptions } from "./export";
 import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
 import { colorTokens, sizeTokens } from "./tokens";
+import { checkWebsite, clearPublishStage, publishStage, stagedPublisher } from "./readiness";
 import { applyEdit, editInfo } from "./edit";
 import { historyState, newHistory, record, step, type History } from "./history";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
@@ -662,10 +663,16 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       return json({ error: "Not found" }, 404);
     }
 
-    if (p === "/__cd/website" || p === "/__cd/website/export" || p === "/__cd/website/publish") {
+    if (["/__cd/website", "/__cd/website/check", "/__cd/website/stage", "/__cd/website/export", "/__cd/website/publish"].includes(p)) {
       if (via || remote) return json({error:"Website publishing is available only in the local viewer"},403);
       if (p === "/__cd/website" && req.method === "GET") return json({...websiteDefaults(root), publishing:publishingStatus(root)});
+      if (p === "/__cd/website/stage" && req.method === "GET") return json({stage:publishStage(root)});
       if (req.method !== "POST") return json({error:"Method not allowed"},405);
+      if (p === "/__cd/website/check") {
+        const b = await req.json() as WebsiteOptions;
+        if (typeof b.name !== 'string' || typeof b.start !== 'string' || !Array.isArray(b.pages) || b.pages.some(x=>typeof x!=='string')) return json({error:"Invalid website options"},400);
+        return json(await checkWebsite(root, {name:b.name,start:b.start,pages:b.pages}));
+      }
       if (updating) return json({ error: "Wait for cdesign to finish updating." }, 409);
       if (websiteJobs.has(root)) return json({error:"An export or publication is already running for this project"},409);
       websiteJobs.add(root);
@@ -673,12 +680,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         const b = await req.json() as WebsiteOptions;
         if (typeof b.name !== 'string' || typeof b.start !== 'string' || b.pages !== undefined && (!Array.isArray(b.pages) || b.pages.some(x=>typeof x!=='string'))) return json({error:"Invalid website options"},400);
         const options = {name:b.name,start:b.start,pages:b.pages};
-        if (p.endsWith("/publish")) return json(await publishWebsite(root,options));
+        if (p.endsWith("/publish")) return json(await publishWebsite(root,options,stagedPublisher(root)));
         const result = await exportWebsite(root,options); saveWebsite(root,options);
         let server = websitePreviews.get(root);
         if (!server) {server=previewWebsite(result.directory);websitePreviews.set(root,server);}
         return json({directory:result.directory,url:`http://127.0.0.1:${server.port}/${options.name}/`});
-      } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);}
+      } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);clearPublishStage(root);}
     }
     if (p === "/__cd/shares" || p === "/__cd/shares/delete") {
       if (via || remote) return json({error:"Sharing is available only in the local viewer"},403);

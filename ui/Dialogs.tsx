@@ -1,3 +1,4 @@
+import type { WebsiteCheck } from "../src/readiness";
 import { useEffect, useRef, useState } from "react";
 import { openDialog, type TunnelInfo } from "./lib";
 
@@ -129,6 +130,32 @@ export function WebsiteDialog({
   const [resultUrl, setResultUrl] = useState<string | null>(null);
   const [showCopy, setShowCopy] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [check, setCheck] = useState<WebsiteCheck | null>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
+
+  // Readiness follows the current choices; a reply for older ones is dropped.
+  const trimmed = name.trim();
+  useEffect(() => {
+    setCheck(null);
+    if (!openSeq || busy || !trimmed || !selected.length || !start) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch("/__cd/website/check", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: trimmed, start, pages: selected }),
+        });
+        if (res.ok && current) setCheck(await res.json());
+      } catch {
+        /* export and publish report their own errors */
+      }
+    }, 500);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [openSeq, busy, trimmed, start, selected]);
 
   useEffect(() => {
     if (!openSeq) return;
@@ -166,7 +193,16 @@ export function WebsiteDialog({
     }
     setBusy(true);
     setStatus(action === "publish" ? "Building and publishing website…" : "Building website…");
-    setResultUrl(null);
+    // The published address stays on screen: it keeps working while, and if, this attempt fails.
+    const published = info?.publishing.previous?.name === name.trim() ? info.publishing.previous.url : null;
+    setResultUrl(action === "publish" ? published : null);
+    setShowCopy(true);
+    const poll =
+      action === "publish" &&
+      setInterval(async () => {
+        const stage = await fetch("/__cd/website/stage").then((r) => r.json(), () => null);
+        if (stage?.stage) setStatus(stage.stage);
+      }, 500);
     try {
       const res = await fetch("/__cd/website/" + action, {
         method: "POST",
@@ -175,6 +211,7 @@ export function WebsiteDialog({
       });
       const result = await res.json();
       if (!res.ok) throw Error(result.error);
+      if (poll) clearInterval(poll);
       setResultUrl(result.url);
       setShowCopy(action === "publish");
       setStatus(
@@ -186,11 +223,26 @@ export function WebsiteDialog({
         setInfo({ ...info, publishing: { ...info.publishing, previous: { name: name.trim(), ...result } } });
       }
     } catch (e) {
-      setStatus(String(e));
+      if (poll) clearInterval(poll);
+      // A deployment that may have gone live says so itself; do not claim otherwise.
+      const kept = action === "publish" && published && !/may already be live/.test(String(e));
+      setStatus(String(e) + (kept ? "\nThe previously published version was not replaced." : ""));
     } finally {
+      if (poll) clearInterval(poll);
       setBusy(false);
     }
   };
+
+  const copy = () =>
+    resultUrl &&
+    navigator.clipboard.writeText(resultUrl).then(
+      () => onToast("Link copied"),
+      () => {
+        urlRef.current?.select();
+        onToast("Could not copy. The address is selected.");
+      }
+    );
+  const problems = check ? [...check.problems, ...check.publishProblems.filter(() => info?.publishing.configured)] : [];
 
   return (
     <dialog
@@ -210,6 +262,10 @@ export function WebsiteDialog({
         }}
       >
         <h2 id="website-title">Export website</h2>
+        <p>
+          <b>Export &amp; preview</b> writes files to .cdesign/export and opens them on this computer only. <b>Publish</b> puts them
+          on a public address. To send a single screen privately, use Share screen.
+        </p>
         <label>
           Website name{" "}
           <input
@@ -256,6 +312,31 @@ export function WebsiteDialog({
         <p id="website-address">
           {(info?.publishing.origin || "https://cdesign-ds.vercel.app") + "/" + name.trim() + "/"}
         </p>
+        {selected.length > 0 && start && (
+          <p id="website-summary">
+            {selected.length} page{selected.length === 1 ? "" : "s"}, opening on {start.replace("design/pages/", "")}. Each page is
+            included once: flow layouts and repeated states are not (open a state by adding #name to the page address). Links to
+            pages left out stop the export. Prototypes, previews, comments and the viewer are never included.
+          </p>
+        )}
+        {problems.length > 0 && (
+          <ul id="website-problems" role="alert">
+            {problems.map((p) => (
+              <li key={p.message}>
+                {p.message}
+                <small>{p.fix}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+        {info?.publishing.previous?.name === trimmed && (
+          <p id="website-published">
+            Published {new Date(info.publishing.previous.publishedAt).toLocaleString()}.
+            {check?.changed === true && " Local pages have changed since."}
+            {check?.changed === false && " Local pages match it."} Updating replaces it at the same address; pages you leave out go
+            offline. cdesign cannot delete a published website.
+          </p>
+        )}
         <p id="website-status" role="status" aria-live="polite">
           {status}
         </p>
@@ -265,21 +346,11 @@ export function WebsiteDialog({
           <pre id="website-instructions">{info?.publishing.setup ?? ""}</pre>
         </details>
         <p id="website-result" hidden={!resultUrl}>
+          <input id="website-url" ref={urlRef} readOnly aria-label="Website address" value={resultUrl ?? ""} onFocus={(e) => e.target.select()} />{" "}
           <a id="website-open" href={resultUrl ?? undefined} target="_blank" rel="noopener">
             Open website
           </a>{" "}
-          <button
-            id="website-copy"
-            type="button"
-            hidden={!showCopy}
-            disabled={busy}
-            onClick={() =>
-              resultUrl &&
-              navigator.clipboard
-                .writeText(resultUrl)
-                .then(() => onToast("Link copied"), () => onToast("Copy the address from Open website"))
-            }
-          >
+          <button id="website-copy" type="button" hidden={!showCopy} disabled={busy} onClick={copy}>
             Copy link
           </button>
         </p>

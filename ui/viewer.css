@@ -133,6 +133,7 @@ body:has(#project-tools:popover-open) iframe{pointer-events:none}
 #website-form{display:grid;gap:16px} #website-form p{margin:0}
 #website-form>label{display:grid;gap:6px} #website-form input:not([type=checkbox]),#website-form select{width:100%;padding:8px}
 #website-pages{display:grid;gap:8px;max-height:220px;overflow:auto} #website-pages label{display:flex;align-items:center;gap:8px}
+#website-problems{margin:0;padding-left:18px;overflow-wrap:anywhere} #website-problems small{display:block;opacity:.75} #website-url{min-width:0}
 #website-form footer{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px} #website-status{white-space:pre-wrap;overflow-wrap:anywhere} #website-instructions{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 #share-box{display:grid;gap:14px} #share-box h3,#share-box p{margin:0} #share-box h3{font-size:14px}
 #share-page{overflow-wrap:anywhere;font-size:13px;color:var(--mut)} #share-status{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere} #share-status:empty{display:none}
