@@ -468,6 +468,23 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cv-layout-bar [aria-label=\"Remove selected frames\"]').click()");
     await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
     expect(readFileSync(join(root, "design/pages/Home.tsx"), "utf8")).toBe(homeSourceBefore);
+    // Cross-flow move destination save failure leaves both source and destination intact
+    await ev("document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    const mainBeforeMove = readFileSync(join(root, "design/flows/main.json"), "utf8");
+    const altBeforeMove = readFileSync(join(root, "design/flows/alt.json"), "utf8");
+    await ev(`(() => {
+      window.__origFetch = window.fetch;
+      window.fetch = (u, o) => String(u).startsWith('/__cd/flows/alt') && o?.method === 'POST' ? Promise.reject(new TypeError('Failed to fetch')) : window.__origFetch(u, o);
+      const s = document.querySelector('.cv-layout-bar select[aria-label="Move selected frames to another flow"]');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'alt');
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until(() => ev("document.querySelector('#toast')?.textContent.includes('Original frames were kept.')"));
+    await ev("window.fetch = window.__origFetch");
+    expect(readFileSync(join(root, "design/flows/main.json"), "utf8")).toBe(mainBeforeMove);
+    expect(readFileSync(join(root, "design/flows/alt.json"), "utf8")).toBe(altBeforeMove);
+    expect(await ev("document.querySelectorAll('.cv-canvas .frame').length")).toBe(2);
 
     // #49: live toast region, keyboard sidebar resize, 320px/landscape mobile sheets, and Escape focus restore
     expect(await ev("document.querySelector('#toast')?.getAttribute('role') + ':' + document.querySelector('#toast')?.getAttribute('aria-live')")).toBe("status:polite");
