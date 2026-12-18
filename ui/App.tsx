@@ -233,6 +233,8 @@ export function App() {
   const [remote, setRemote] = useState(false);
 
   const [files, setFiles] = useState<string[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
@@ -536,6 +538,21 @@ export function App() {
     },
     [loadPreview, report]
   );
+
+  /** From a chat reference: show that page and flash the element (now, or when the preview loads). */
+  const jumpTo = useCallback(({ file, cdId }: { file: string; cdId?: string }) => {
+    const open = !mapRouteRef.current && !sheetRef.current && curRef.current === file;
+    // a component file is not a page: show it in the Components space, or flash its element in the open page
+    if (!open && !filesRef.current.includes(file)) {
+      if (cdId && !mapRouteRef.current && !sheetRef.current) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+      else location.hash = "components";
+      return;
+    }
+    if (!open) setCur(file);
+    if (!cdId) return;
+    if (open) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+    else pendingFocusRef.current = { file, cdId };
+  }, [setCur]);
 
   const setMode = useCallback(
     (m: Exclude<ViewerMode, null>, toggle = true) => {
@@ -1602,7 +1619,7 @@ export function App() {
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
-          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} onJump={jumpTo}
           corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
           chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner} offline={conn !== "connected"}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}

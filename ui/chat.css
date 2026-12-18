@@ -422,3 +422,23 @@ body:not(.review-board):has(.has-review) #lrs{display:none}
   .mchat:not(.minimized) .cc-formrow{display:flex;align-items:flex-end;gap:6px}
   .mchat:not(.minimized) .cc-form{flex:1;min-width:0;padding:4px;border-radius:var(--v-r-l);background:#1a1a1a;border-color:#333}
 }
+/* context references, activity and run state */
+.cc-chip-go{width:auto!important;height:auto!important;display:block!important;min-width:0;margin:0!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-chip.pg{background:var(--line);color:var(--v-text-2)}
+button.cc-chip.cm{border:0;cursor:pointer}
+.cc-chip.cm.item{width:100%}
+.cc-chip.cm.item .cc-chip-go{flex:1;text-align:left}
+.cc-activity,.cc-sent{font-size:12px;color:var(--mut)}
+.cc-activity{padding:0 8px}
+.cc-activity summary,.cc-sent summary{padding:2px 0;font-weight:500;color:var(--mut)}
+.cc-activity ul,.cc-sent ul{margin:4px 0 0;padding:0 0 0 18px;list-style:none;max-height:160px;overflow:auto}
+.cc-activity li{display:flex;gap:8px}
+.cc-activity li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-activity li em{font-style:normal}
+.cc-sent{align-self:flex-end;max-width:85%;margin-top:-20px}
+.cc-sent summary{justify-content:flex-end}
+.cc-sent button{max-width:100%;padding:2px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.cc-run{padding:0 8px;font-size:12px;color:var(--mut);flex:none}
+.cc-search{flex:none;font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:var(--v-r-s);padding:5px 8px}
+.cc-scope{flex:none;max-width:35%;font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cc-att button.cc-retry{top:auto;bottom:2px;right:2px;left:2px;width:auto;border-radius:4px;font-size:10px}

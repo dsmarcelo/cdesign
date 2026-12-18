@@ -123,7 +123,7 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
 
     // Chips are removed one by one; Send attaches the rest and the agent receives them, even when Send beats the (delayed) removal write.
     await ev("window.__realFetch=fetch;window.fetch=(u,o)=>String(u).includes('/__cd/selection')?new Promise((r)=>setTimeout(r,800)).then(()=>__realFetch(u,o)):__realFetch(u,o)");
-    await ev("[...document.querySelectorAll('#chat .cc-chip.sel')].find((c) => c.dataset.kind === 'element' && c.textContent.startsWith('h2')).querySelector('button').click()");
+    await ev("[...document.querySelectorAll('#chat .cc-chip.sel')].find((c) => c.dataset.kind === 'element' && c.textContent.startsWith('h2')).querySelector('button:not(.cc-chip-go)').click()");
     await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'Tighten these');t.dispatchEvent(new Event('input',{bubbles:true}))}");
     await until(() => ev("!document.querySelector('.cc-form .go')?.disabled"));
     await ev("document.querySelector('.cc-form .go').click()");

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AttachmentPrimitive,
   ComposerPrimitive,
@@ -17,7 +17,19 @@ import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
 
 /** One transcript entry as the chat server stores it (`conv.items`). */
-export type ChatItem = { id: string; kind: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
+export type ChatItem = { id: string; kind: string; title?: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
+
+/** A design target a message or chip can jump back to. */
+export type Target = { file: string; cdId?: string };
+/** The parts of a recorded context reference the transcript shows (see src/chat-context.ts). */
+export type SentRef = { kind: string; file: string; cdId?: string; tag?: string; name?: string; text?: string };
+
+const fileName = (f: string) => f.split("/").pop()!;
+export const refLabel = (r: SentRef) =>
+  r.kind === "page" ? fileName(r.file) : r.kind === "component" ? r.name || fileName(r.file) : r.kind === "comment" ? `Comment: ${r.text ?? ""}` : `${r.tag || "element"} in ${fileName(r.file)}`;
+const JumpContext = createContext<(t: Target) => void>(() => {});
+const RetryContext = createContext<(id: string) => void>(() => {});
+export const JumpProvider = JumpContext.Provider;
 
 export const imageUrl = (id: string) => "/__cd/chat/image/" + encodeURIComponent(id);
 /** The upload id a sent attachment carries in its image part; it survives a refused send that hands the image back. */
@@ -106,7 +118,7 @@ const PlainText = ({ text }: { text: string }) => <>{text}</>;
 
 /** Each visible item becomes its own assistant-ui message, so ids stay the server's and the DOM keeps one `.cc-msg` per item. */
 function toMessage(it: ChatItem, live: boolean): ThreadMessageLike {
-  const custom = { kind: it.kind, status: it.status ?? "", images: it.images ?? [] };
+  const custom = { kind: it.kind, status: it.status ?? "", images: it.images ?? [], context: it.context ?? [], steps: (it as ActivityItem).steps ?? [] };
   const text = it.text ?? "";
   if (it.kind === "user") return { id: it.id, role: "user", content: [{ type: "text", text }], metadata: { custom } };
   if (it.kind === "notice") return { id: it.id, role: "system", content: [{ type: "text", text }], metadata: { custom } };
@@ -130,8 +142,53 @@ function CopyMessage() {
   );
 }
 
+type ActivityItem = ChatItem & { steps?: ChatItem[] };
+const STEP: Record<string, [string, string]> = { command: ["command", "commands"], file: ["file change", "file changes"], tool: ["tool call", "tool calls"] };
+const STEP_STATE: Record<string, string> = { inProgress: "running", failed: "failed", interrupted: "stopped", declined: "declined" };
+
+/** A run of tool work collapsed into one line; only titles and states, never their output. */
+function Activity({ steps }: { steps: ChatItem[] }) {
+  const count = (k: string) => steps.filter((s) => s.kind === k).length;
+  const summary = Object.keys(STEP).flatMap((k) => (count(k) ? [`${count(k)} ${STEP[k][count(k) > 1 ? 1 : 0]}`] : [])).join(", ");
+  const states = ["inProgress", "failed", "declined", "interrupted"].flatMap((s) => {
+    const n = steps.filter((x) => x.status === s).length;
+    return n ? [`${n} ${STEP_STATE[s]}`] : [];
+  });
+  return (
+    <details className="cc-activity">
+      <summary>
+        {summary}{states.length ? ` · ${states.join(", ")}` : ""}
+      </summary>
+      <ul>
+        {steps.map((s) => (
+          <li key={s.id}><span>{s.title || s.kind}</span>{STEP_STATE[s.status ?? ""] ? <em>{STEP_STATE[s.status!]}</em> : null}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** What the server recorded for this turn, which stays true after navigating or editing. */
+function SentContext({ refs }: { refs: SentRef[] }) {
+  const jump = useContext(JumpContext);
+  const [open, setOpen] = useState(false);
+  return (
+    // the list exists only while open: closed `details` content cannot take focus
+    <details className="cc-sent" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Sent with {refs.length} {refs.length === 1 ? "reference" : "references"}</summary>
+      {open && <ul>
+        {refs.map((r, i) => (
+          <li key={i}>
+            <button type="button" title={r.cdId ? `${r.file}:${r.cdId}` : r.file} onClick={() => jump({ file: r.file, cdId: r.cdId })}>{refLabel(r)}</button>
+          </li>
+        ))}
+      </ul>}
+    </details>
+  );
+}
+
 function Row({ message, liveId }: { message: { id: string; metadata: { custom: Record<string, unknown> } }; liveId: string | null }) {
-  const { kind, status, images } = message.metadata.custom as { kind: string; status: string; images: string[] };
+  const { kind, status, images, context, steps } = message.metadata.custom as { kind: string; status: string; images: string[]; context: SentRef[]; steps: ChatItem[] };
   const live = message.id === liveId;
   if (kind === "thinking") {
     return (
@@ -146,6 +203,7 @@ function Row({ message, liveId }: { message: { id: string; metadata: { custom: R
       </details>
     );
   }
+  if (kind === "activity") return <Activity steps={steps} />;
   if (kind === "message") {
     return (
       <MessagePrimitive.Root className="cc-amsg">
@@ -156,7 +214,7 @@ function Row({ message, liveId }: { message: { id: string; metadata: { custom: R
       </MessagePrimitive.Root>
     );
   }
-  return (
+  const bubble = (
     <div className={`cc-msg ${kind}`} data-status={kind === "notice" ? status : undefined}>
       <MessagePrimitive.Parts components={{ Text: PlainText }} />
       {kind === "user" && images.length ? (
@@ -170,6 +228,8 @@ function Row({ message, liveId }: { message: { id: string; metadata: { custom: R
       ) : null}
     </div>
   );
+  // outside the bubble, which holds only what the user wrote
+  return kind === "user" && context.length ? <>{bubble}<SentContext refs={context} /></> : bubble;
 }
 
 function JumpToLatest() {
@@ -181,8 +241,19 @@ function JumpToLatest() {
   );
 }
 
-const visibleOf = (items: ChatItem[]) =>
-  items.filter((it) => it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice");
+/** Messages as they are; consecutive tool work becomes one "activity" entry. */
+const visibleOf = (items: ChatItem[]) => {
+  const out: ActivityItem[] = [];
+  for (const it of items) {
+    if (it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice") out.push(it);
+    else if (STEP[it.kind]) {
+      const last = out.at(-1);
+      if (last?.kind === "activity") last.steps!.push(it);
+      else out.push({ id: "act-" + it.id, kind: "activity", steps: [it] });
+    }
+  }
+  return out;
+};
 /** The streaming item: the last one, while this tab's turn runs. */
 const liveIdOf = (items: ChatItem[], running: boolean) => {
   const last = items.at(-1);
@@ -260,7 +331,8 @@ export function createImageAdapter() {
       const base = { id: Math.random().toString(36).slice(2), type: "image", name: file.name || "pasted image", contentType: file.type, file };
       yield { ...base, status: { type: "running", reason: "uploading", progress: 0 } };
       let done = uploads.get(file);
-      if (!done) uploads.set(file, (done = upload(file)));
+      // a failed upload is forgotten, so adding the same file again (Retry) uploads it again
+      if (!done) uploads.set(file, (done = upload(file).then((r) => (r.id ? r : (uploads.delete(file), r)))));
       const { id, error = "Upload failed" } = await done;
       if (id) {
         ids.set(base.id, id);
@@ -290,40 +362,83 @@ function ImageChip({ attachment }: { attachment: Attachment }) {
     setUrl(u);
     return () => URL.revokeObjectURL(u);
   }, [attachment.file]);
+  const retry = useContext(RetryContext);
   const st = attachment.status;
   const error = st.type === "incomplete" ? st.message || "Upload failed" : "";
   return (
     <span className={`cc-att${error ? " err" : st.type === "running" ? " up" : ""}`} title={error || (st.type === "running" ? "Uploading…" : attachment.name)}>
       {url && <img src={url} alt={attachment.name} />}
+      {error && <button type="button" className="cc-retry" aria-label={"Retry " + attachment.name} onClick={() => retry(attachment.id)}>Retry</button>}
       <AttachmentPrimitive.Remove type="button" aria-label={"Remove " + attachment.name}>×</AttachmentPrimitive.Remove>
     </span>
   );
 }
 
-export function ComposerImages() {
+export function ComposerImages({ onRetry }: { onRetry: (id: string) => void }) {
   return (
-    <div className="cc-atts" aria-label="Images sent with your message">
-      <ComposerPrimitive.Attachments>{({ attachment }) => <ImageChip attachment={attachment} />}</ComposerPrimitive.Attachments>
+    <RetryContext.Provider value={onRetry}>
+      <div className="cc-atts" aria-label="Images sent with your message">
+        <ComposerPrimitive.Attachments>{({ attachment }) => <ImageChip attachment={attachment} />}</ComposerPrimitive.Attachments>
+      </div>
+    </RetryContext.Provider>
+  );
+}
+
+/** What the run is doing, from states the server reports; elapsed time shows once it is long. */
+function RunStatus({ label, since }: { label: string; since?: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!since) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [since]);
+  const s = since ? Math.max(0, Math.floor((now - since) / 1000)) : 0;
+  return (
+    <div className="cc-run" role="status">
+      {label}
+      {s >= 10 ? <span aria-hidden="true"> · {s >= 60 ? `${Math.floor(s / 60)}m ` : ""}{s % 60}s</span> : null}
     </div>
   );
 }
+
+/** Scroll position of each chat left part-way up, for this page's lifetime. */
+const scrollMemory = new Map<string, number>();
 
 /** The transcript, rendered by assistant-ui; it reads the runtime `ChatPane` provides. */
 export function ChatThread({
   items,
   running,
   onSuggestSlot,
+  scrollKey,
+  status,
 }: {
   items: ChatItem[];
   running: boolean;
   onSuggestSlot?: (el: HTMLDivElement | null) => void;
+  /** The conversation on screen; its scroll position is restored on return. */
+  scrollKey?: string;
+  status?: { label: string; since?: number } | null;
 }) {
+  const viewRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = viewRef.current, top = scrollKey ? scrollMemory.get(scrollKey) : undefined;
+    if (!el || top === undefined) return;
+    // after the viewport's own jump to the newest message
+    const t = setTimeout(() => (el.scrollTop = top), 60);
+    return () => clearTimeout(t);
+  }, [scrollKey]);
   const empty = !visibleOf(items).length;
   const liveId = liveIdOf(items, running);
   return (
     <div className="cc-logwrap">
       {/* A new turn does not pull a reader away from older output; "Latest" brings them back. */}
-      <ThreadPrimitive.Viewport className="cc-log" scrollToBottomOnRunStart={false} aria-live="polite" tabIndex={0} aria-label="Conversation">
+      <ThreadPrimitive.Viewport ref={viewRef} onScroll={(e: React.UIEvent<HTMLDivElement>) => {
+        const el = e.currentTarget;
+        if (!scrollKey) return;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 8) scrollMemory.delete(scrollKey);
+        else scrollMemory.set(scrollKey, el.scrollTop);
+      }} className="cc-log" scrollToBottomOnRunStart={false} aria-live="polite" tabIndex={0} aria-label="Conversation">
         {empty ? (
           <div className="cc-empty">
             Ask the agent to change this design. Your project&apos;s files are edited directly and the preview reloads.
@@ -333,6 +448,7 @@ export function ChatThread({
             {({ message }) => <Row message={message as never} liveId={liveId} />}
           </ThreadPrimitive.Messages>
         )}
+        {status && <RunStatus {...status} />}
         <div className="cc-suggest" ref={onSuggestSlot} />
       </ThreadPrimitive.Viewport>
       <JumpToLatest />

@@ -23,7 +23,7 @@ export class ChatError extends Error {
 }
 
 export type ChatEvent =
-  | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; context?: ContextRef[]; images?: string[] }
+  | { type: "turn.begin"; conversation: { id: string; title: string; scope?: string | null; provider: string; fullAccess: boolean; model: string | null; effort: string | null }; text: string; itemId: string; at?: number; context?: ContextRef[]; images?: string[] }
   | ProviderEvent
   | { type: "reset" }
   | { type: "stop.requested" }
@@ -56,6 +56,12 @@ function generationNotice(takes: TakesAttempt, status: TurnStatus, error?: strin
     : `Generation ${status}. ${error || ""} Staged files kept for recovery:\n${takes.deck.stack?.map(item => item.page).join("\n")}`;
   return { id: "stage-" + rid(), kind: "notice" as const, text, status };
 }
+
+/** A send with no words of its own is named after what it carried, not after the stand-in sentence. */
+const autoTitle = (text: string, refs: ContextRef[]) => {
+  const comment = text === "Apply the attached comments." ? refs.find((r) => r.kind === "comment") : undefined;
+  return comment?.kind === "comment" ? comment.text : text;
+};
 
 const rid = () => Math.random().toString(36).slice(2, 10);
 
@@ -104,7 +110,7 @@ export function apply(conv: Conversation, ev: ChatEvent) {
   switch (ev.type) {
     case "turn.begin":
       conv.retrySettings = { model: ev.conversation.model, effort: ev.conversation.effort, fullAccess: ev.conversation.fullAccess };
-      conv.status = "running"; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
+      conv.status = "running"; conv.turnStartedAt = ev.at; conv.turnId = null; conv.error = null; conv.approvals = []; conv.fullAccess = ev.conversation.fullAccess; conv.model = ev.conversation.model; conv.effort = ev.conversation.effort;
       conv.items.push({ id: ev.itemId, kind: "user", text: ev.text, ...(ev.context?.length ? { context: ev.context } : {}), ...(ev.images?.length ? { images: ev.images } : {}) });
       break;
     case "turn.started": conv.turnId = ev.turnId; break;
@@ -477,7 +483,7 @@ export class ProjectChat {
     const created = !conv;
     if (!conv) {
       const now = Date.now();
-      conv = { id: rid(), title: titleOf(text) || "Chat", scope, provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
+      conv = { id: rid(), title: titleOf(autoTitle(text, context)) || "Chat", scope, provider: provider.id, fullAccess: typeof b.fullAccess === "boolean" ? b.fullAccess : this.fullAccess, model, effort, last: null, sessionId: null, createdAt: now, updatedAt: now, status: "idle", turnId: null, items: [], approvals: [], error: null };
       this.convs.set(conv.id, conv);
     }
     const scopeKey = conv.scope ?? scope ?? "__global__";
@@ -503,7 +509,7 @@ export class ProjectChat {
     // the agent now has these comments in its prompt: they leave the undelivered pool (resolve still marks them done)
     const ids = new Set(context.flatMap((r) => (r.kind === "comment" ? [r.id] : [])));
     if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
-    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
+    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), at: Date.now(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
     if (run.generation) {
       void this.generationStep(run, "plan").then((next) => {
