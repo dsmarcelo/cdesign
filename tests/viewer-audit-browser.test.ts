@@ -469,6 +469,33 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
     expect(readFileSync(join(root, "design/pages/Home.tsx"), "utf8")).toBe(homeSourceBefore);
 
+    // #49: live toast region, keyboard sidebar resize, 320px/landscape mobile sheets, and Escape focus restore
+    expect(await ev("document.querySelector('#toast')?.getAttribute('role') + ':' + document.querySelector('#toast')?.getAttribute('aria-live')")).toBe("status:polite");
+    await ev("location.hash = '#design/pages/Home.tsx'");
+    await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
+    await ev("if (document.body.classList.contains('hl')) document.querySelector('#tl').click()");
+    await until(() => ev("!document.body.classList.contains('hl')"));
+    const lw0 = await ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10)");
+    await ev("document.querySelector('#lrs').focus()");
+    expect(await ev("document.activeElement?.id")).toBe("lrs");
+    await chord("ArrowRight", "shiftKey: false");
+    await until(async () => (await ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10)")) > lw0);
+    await chord("Enter", "shiftKey: false");
+    await until(() => ev("parseInt(getComputedStyle(document.body).getPropertyValue('--lw'), 10) === 340"));
+    for (const [width, height] of [[320, 568], [568, 320]] as const) {
+      await cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+      await until(() => ev(`innerWidth === ${width}`));
+      expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
+    }
+    await ev("document.querySelector('#mdock-menu').click()");
+    await until(() => ev("document.querySelector('#project-tools').matches(':popover-open')"));
+    expect(await ev("document.querySelector('#project-tools .pt-sec > button').getBoundingClientRect().height")).toBeGreaterThanOrEqual(44);
+    await ev("document.querySelector('#project-tools').hidePopover()");
+    await ev("document.querySelector('#chat textarea').click()");
+    await until(() => ev("!document.querySelector('#lside').classList.contains('minimized')"));
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await until(() => ev("document.querySelector('#lside').classList.contains('minimized') && document.activeElement?.id === 'mdock-mode'"));
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");

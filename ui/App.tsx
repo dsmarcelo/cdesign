@@ -857,10 +857,27 @@ export function App() {
     for (const f of allFrames()) applyThemeToFrame(f, theme);
   }, [theme, allFrames, applyThemeToFrame]);
 
-  // Sidebar width init
+  // Sidebar width init & keyboard resize helper
+  const setSidebarWidth = useCallback((width: number) => {
+    const clamped = Math.round(Math.min(Math.max(width, 200), Math.max(260, innerWidth - 500)));
+    document.body.style.setProperty("--lw", clamped + "px");
+    lsSet("cd-lw", String(clamped));
+  }, []);
   useEffect(() => {
     const w = +(lsGet("cd-lw") || 0) || 340;
     document.body.style.setProperty("--lw", Math.round(Math.min(Math.max(w, 200), Math.max(260, innerWidth - 500))) + "px");
+  }, []);
+
+  // Track visualViewport height so open mobile sheets and inputs stay clear of virtual keyboards.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    return () => vv.removeEventListener("resize", sync);
   }, []);
 
   // Mobile media query listener
@@ -1260,6 +1277,12 @@ export function App() {
       }
       // An open dialog or popover is the topmost surface: its keys stay its own.
       if (document.querySelector(".sv-overlay, dialog[open], [popover]:popover-open, .tab-menu")) return;
+      if (e.key === "Escape" && matchMedia("(max-width:700px)").matches && document.querySelector("#lside.mchat:not(.minimized)")) {
+        e.preventDefault();
+        setMobHideLeft(true);
+        document.querySelector<HTMLElement>("#mdock-mode")?.focus();
+        return;
+      }
       if (id === "palette.open") {
         e.preventDefault();
         setPalette("search");
@@ -1287,7 +1310,13 @@ export function App() {
         else goMap();
       }
     };
-    const onVis = () => { if (!document.hidden) report(); };
+    const onVis = () => {
+      if (!document.hidden) {
+        report();
+        void fetchMap();
+        void fetchComments();
+      }
+    };
     const onMsg = (e: MessageEvent) => {
       if (e.data?.cd === "review-pick" && !mapRouteRef.current && e.origin === location.origin) {
         const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
@@ -1890,7 +1919,24 @@ export function App() {
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : mob ? () => setMobHideLeft(true) : undefined} />
 
-        <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
+        <i
+          id="lrs"
+          title="Drag or use Left/Right arrows to resize sidebar"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          tabIndex={0}
+          onPointerDown={startSidebarResize}
+          onKeyDown={(e) => {
+            const curW = parseInt(getComputedStyle(document.body).getPropertyValue("--lw"), 10) || 340;
+            const step = e.shiftKey ? 64 : 24;
+            if (e.key === "ArrowLeft") { e.preventDefault(); setSidebarWidth(curW - step); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); setSidebarWidth(curW + step); }
+            else if (e.key === "Home") { e.preventDefault(); setSidebarWidth(200); }
+            else if (e.key === "End") { e.preventDefault(); setSidebarWidth(Math.max(260, innerWidth - 500)); }
+            else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSidebarWidth(340); }
+          }}
+        />
       </aside>
 
       <Canvas
@@ -2127,7 +2173,7 @@ export function App() {
         )}
       </div>
 
-      <div id="toast" className={toastOn ? "on" : undefined}>
+      <div id="toast" className={toastOn ? "on" : undefined} role="status" aria-live="polite" aria-atomic="true">
         {toastText}
       </div>
 

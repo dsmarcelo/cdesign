@@ -163,10 +163,16 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 #project-tools .pt-sec>button:disabled{opacity:.45}
 #project-tools .pt-screen[aria-current=page]{background:#222}
 @media (max-width:700px){
-  #project-tools{inset:auto 0 0 0!important;width:100%;max-width:none;max-height:min(80dvh,640px);overscroll-behavior:contain;border-width:1px 0 0;border-radius:16px 16px 0 0;padding:6px 6px calc(10px + env(safe-area-inset-bottom))}
+  #project-tools{inset:auto 0 0 0!important;width:100%;max-width:none;max-height:min(80dvh,640px,calc(var(--vvh,100dvh) - 24px));overscroll-behavior:contain;border-width:1px 0 0;border-radius:16px 16px 0 0;padding:6px 6px calc(10px + env(safe-area-inset-bottom))}
   #project-tools::before{content:"";display:block;width:32px;height:4px;border-radius:2px;background:#3a3a3a;margin:2px auto 6px}
   #project-tools::backdrop{background:#0008}
-  #project-tools .pt-sec>button{height:36px;font-size:13.5px}
+  #project-tools .pt-sec>button{min-height:44px;height:auto;padding:8px 10px;font-size:14px}
+}
+@media (max-width:360px){
+  #mdock{padding:6px 8px max(8px,calc(env(safe-area-inset-bottom,0px) - 12px));gap:4px}
+}
+@media (max-height:500px){
+  #project-tools{max-height:calc(var(--vvh,100dvh) - 16px)}
 }
 
 #palette { width: min(560px, calc(100vw - 24px)); max-height: min(560px, calc(100dvh - 24px)); margin-top: min(12vh, 90px); padding: 0; overflow: hidden; }
