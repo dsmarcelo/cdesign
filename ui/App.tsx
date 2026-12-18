@@ -540,7 +540,11 @@ export function App() {
   );
 
   /** From a chat reference: show that page and flash the element (now, or when the preview loads). */
-  const jumpTo = useCallback(({ file, cdId }: { file: string; cdId?: string }) => {
+  const jumpTo = useCallback(({ file, cdId, flowId }: { file: string; cdId?: string; flowId?: string }) => {
+    if (flowId && !file) {
+      location.hash = "flow:" + flowId;
+      return;
+    }
     const open = !mapRouteRef.current && !sheetRef.current && curRef.current === file;
     // a component file is not a page: show it in the Components space, or flash its element in the open page
     if (!open && !filesRef.current.includes(file)) {

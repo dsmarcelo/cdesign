@@ -126,8 +126,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     })));
     p.watchers.push(quiet(watch(root, { recursive: true }, (_e, f) => {
       if (!f || f.split(sep).some((s) => SKIP.has(s))) return;
+      const rel = f.split(sep).join("/");
+      chats.get(p.id)?.noteWatch(rel);
       /** Canvas layout changes (a frame dragged) only refresh the tabs, so the live previews keep their state. */
-      if (f.split(sep).join("/").startsWith("design/flows/") && f.endsWith(".json")) {
+      if (rel.startsWith("design/flows/") && rel.endsWith(".json")) {
         clearTimeout(ft);
         ft = setTimeout(() => push(p, "flows"), 50);
         return;

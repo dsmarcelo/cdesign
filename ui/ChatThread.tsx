@@ -16,11 +16,22 @@ import {
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
 
+/** Derived turn-level result summary (see src/chat-summary.ts). */
+export type TurnSummary = {
+  status: "completed" | "interrupted" | "failed";
+  files: string[];
+  externalFiles?: string[];
+  affected: { file: string; flowId?: string; frameId?: string; via?: string; missing?: boolean }[];
+  comments?: { attached: number; resolved: number };
+  comparisons?: { label: string; flowId: string; original: string; variant: string }[];
+  warnings?: string[];
+};
+
 /** One transcript entry as the chat server stores it (`conv.items`). */
-export type ChatItem = { id: string; kind: string; title?: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[] };
+export type ChatItem = { id: string; kind: string; title?: string; text?: string; output?: string; status?: string; context?: unknown; images?: string[]; summary?: TurnSummary };
 
 /** A design target a message or chip can jump back to. */
-export type Target = { file: string; cdId?: string };
+export type Target = { file: string; cdId?: string; flowId?: string; frameId?: string };
 /** The parts of a recorded context reference the transcript shows (see src/chat-context.ts). */
 export type SentRef = { kind: string; file: string; cdId?: string; tag?: string; name?: string; text?: string };
 
@@ -118,10 +129,10 @@ const PlainText = ({ text }: { text: string }) => <>{text}</>;
 
 /** Each visible item becomes its own assistant-ui message, so ids stay the server's and the DOM keeps one `.cc-msg` per item. */
 function toMessage(it: ChatItem, live: boolean): ThreadMessageLike {
-  const custom = { kind: it.kind, status: it.status ?? "", images: it.images ?? [], context: it.context ?? [], steps: (it as ActivityItem).steps ?? [] };
+  const custom = { kind: it.kind, status: it.status ?? "", images: it.images ?? [], context: it.context ?? [], steps: (it as ActivityItem).steps ?? [], summary: it.summary ?? null };
   const text = it.text ?? "";
   if (it.kind === "user") return { id: it.id, role: "user", content: [{ type: "text", text }], metadata: { custom } };
-  if (it.kind === "notice") return { id: it.id, role: "system", content: [{ type: "text", text }], metadata: { custom } };
+  if (it.kind === "notice" || it.kind === "summary") return { id: it.id, role: "system", content: [{ type: "text", text }], metadata: { custom } };
   return {
     id: it.id,
     role: "assistant",
@@ -187,9 +198,92 @@ function SentContext({ refs }: { refs: SentRef[] }) {
   );
 }
 
+const MAX_SUMMARY_LINKS = 4;
+
+/** Compact completion card derived from confirmed edits, shared-component usage and concurrent writes. */
+function TurnSummaryCard({ summary }: { summary: TurnSummary }) {
+  const jump = useContext(JumpContext);
+  const n = summary.files.length;
+  const baseTitle = n > 0 ? `Updated ${n} ${n === 1 ? "file" : "files"}` : "No files changed";
+  const head =
+    summary.status === "interrupted" ? (n > 0 ? `Stopped · ${baseTitle}` : "Stopped · No files changed")
+      : summary.status === "failed" ? (n > 0 ? `Failed · ${baseTitle}` : "Failed · No files changed")
+        : baseTitle;
+  const shown = summary.affected.slice(0, MAX_SUMMARY_LINKS);
+  const extra = summary.affected.slice(MAX_SUMMARY_LINKS);
+  const renderDesign = (a: TurnSummary["affected"][number]) => (
+    <li key={a.file} className="cc-sum-design">
+      {a.missing ? (
+        <span className="cc-sum-missing" title={a.file}>{fileName(a.file)} (removed)</span>
+      ) : (
+        <button type="button" className="cc-sum-link" title={a.file} onClick={() => jump({ file: a.file })}>{fileName(a.file)}</button>
+      )}
+      {a.via && <span className="cc-sum-via">via {a.via}</span>}
+      {!a.missing && a.flowId && (
+        <button type="button" className="cc-sum-board" title={`Open on board ${a.flowId}`} onClick={() => jump({ file: "", flowId: a.flowId, frameId: a.frameId })}>
+          Board
+        </button>
+      )}
+    </li>
+  );
+  return (
+    <div className="cc-summary" data-status={summary.status}>
+      <div className="cc-sum-head">{head}</div>
+      {shown.length > 0 && (
+        <ul className="cc-sum-list">
+          {shown.map(renderDesign)}
+        </ul>
+      )}
+      {extra.length > 0 && (
+        <details className="cc-sum-more">
+          <summary>+{extra.length} more affected {extra.length === 1 ? "design" : "designs"}</summary>
+          <ul className="cc-sum-list">{extra.map(renderDesign)}</ul>
+        </details>
+      )}
+      {summary.comparisons && summary.comparisons.length > 0 && (
+        <div className="cc-sum-cmp">
+          {summary.comparisons.map((c, i) => (
+            <button key={i} type="button" className="cc-sum-link" title={`${c.original} vs ${c.variant}`} onClick={() => jump({ file: "", flowId: c.flowId })}>
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {summary.comments && summary.comments.attached > 0 && (
+        <div className="cc-sum-meta">
+          {summary.comments.attached} {summary.comments.attached === 1 ? "comment" : "comments"} attached
+          {summary.comments.resolved > 0 ? ` · ${summary.comments.resolved} resolved` : ""}
+        </div>
+      )}
+      {summary.files.length > 0 && (
+        <details className="cc-sum-files">
+          <summary>{summary.files.length} confirmed {summary.files.length === 1 ? "file" : "files"}</summary>
+          <ul>
+            {summary.files.map((f) => <li key={f} title={f}>{f}</li>)}
+          </ul>
+        </details>
+      )}
+      {summary.externalFiles && summary.externalFiles.length > 0 && (
+        <details className="cc-sum-ext">
+          <summary>{summary.externalFiles.length} concurrent {summary.externalFiles.length === 1 ? "change" : "changes"} (unconfirmed origin)</summary>
+          <ul>
+            {summary.externalFiles.map((f) => <li key={f} title={f}>{f}</li>)}
+          </ul>
+        </details>
+      )}
+      {summary.warnings && summary.warnings.length > 0 && (
+        <ul className="cc-sum-warn">
+          {summary.warnings.map((w, i) => <li key={i}>{w}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function Row({ message, liveId }: { message: { id: string; metadata: { custom: Record<string, unknown> } }; liveId: string | null }) {
-  const { kind, status, images, context, steps } = message.metadata.custom as { kind: string; status: string; images: string[]; context: SentRef[]; steps: ChatItem[] };
+  const { kind, status, images, context, steps, summary } = message.metadata.custom as { kind: string; status: string; images: string[]; context: SentRef[]; steps: ChatItem[]; summary: TurnSummary | null };
   const live = message.id === liveId;
+  if (kind === "summary") return summary ? <TurnSummaryCard summary={summary} /> : null;
   if (kind === "thinking") {
     return (
       <details className={`cc-thinking${live ? " live" : ""}`} open={live}>
@@ -245,7 +339,7 @@ function JumpToLatest() {
 const visibleOf = (items: ChatItem[]) => {
   const out: ActivityItem[] = [];
   for (const it of items) {
-    if (it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice") out.push(it);
+    if (it.kind === "user" || it.kind === "message" || it.kind === "thinking" || it.kind === "notice" || it.kind === "summary") out.push(it);
     else if (STEP[it.kind]) {
       const last = out.at(-1);
       if (last?.kind === "activity") last.steps!.push(it);

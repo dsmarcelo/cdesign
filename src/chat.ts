@@ -10,6 +10,7 @@ import { removeImages, resolveImages, saveImage } from "./chat-images";
 import { loadConversations, removeConversation, saveConversation, type Conversation } from "./chat-store";
 import { discardVariant, hasStagedEdits, publishTakes, stagedFingerprint, takesPublished, takesStillStaged, variantDir, type TakesAttempt } from "./review-variants";
 import { baseFile, listFlows, pageFlowNote, readFlow } from "./flows";
+import { buildTurnSummary, filesFromItem } from "./chat-summary";
 export type { Conversation };
 
 /** Per-project chat state: saved conversations (./chat-store) plus concurrent per-scope running turns. Events never touch the preview broadcast (`push` in server.ts). */
@@ -39,7 +40,7 @@ type GenerationTurn = { text: string; images: TurnImage[]; repair?: boolean };
 export type Generation = (phase: "plan" | "check" | "final", progress: (message: string) => void, signal: AbortSignal) => Promise<GenerationTurn | null>;
 type SendOptions = { published?: () => void; generation?: Generation; takes?: TakesAttempt; replay?: Conversation["items"][number] };
 type LiveSession = ProviderSession & { provider: string; cid: string; settings: TurnSettings };
-type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; recoveringTakes?: boolean; stagedBefore?: string; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null };
+type ActiveRun = Pick<SendOptions, "published" | "generation"> & { controller?: AbortController; repaired?: boolean; recoveringTakes?: boolean; stagedBefore?: string; cid: string; scopeKey: string; stopping: boolean; stopTimer?: Timer; finishing?: Promise<void>; starting: Pick<ProviderSession, "terminate"> | null; local?: boolean; confirmedFiles: Set<string>; watchedFiles: Set<string>; warnings: string[]; commentIds: string[] };
 const scopeOf = (raw: unknown): string | null => (typeof raw === "string" && raw.trim() && raw.trim().length <= 240 ? raw.trim() : null);
 
 /** Saved per project; Full access unless the user chose Normal. Unreadable files fall back to the default. */
@@ -466,7 +467,7 @@ export class ProjectChat {
       const at = this.convs.get(conflict);
       throw new ChatError(409, `The agent is already working${at ? ` in the chat "${at.title}"` : ""}. Wait for it to finish or Stop it first.`, { activeConversationId: conflict });
     }
-    if (!options?.generation && conv && conv.items.some((i) => i.kind !== "user") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
+    if (!options?.generation && conv && conv.items.some((i) => i.kind !== "user" && i.kind !== "summary") && !conv.sessionId && !this.sessions.has(conv.id)) throw new ChatError(409, "This chat has no saved agent session to continue. Start a new chat.");
     if (model !== (conv?.model ?? null) || effort !== (conv?.effort ?? null)) {
       await checkSettings(provider.id, model, effort);
     }
@@ -487,7 +488,8 @@ export class ProjectChat {
       this.convs.set(conv.id, conv);
     }
     const scopeKey = conv.scope ?? scope ?? "__global__";
-    const run: ActiveRun = { cid: conv.id, scopeKey, stopping: false, starting: null, generation: options?.generation, published: options?.published };
+    const commentIds = context.flatMap((r) => (r.kind === "comment" ? [r.id] : []));
+    const run: ActiveRun = { cid: conv.id, scopeKey, stopping: false, starting: null, generation: options?.generation, published: options?.published, local, confirmedFiles: new Set(), watchedFiles: new Set(), warnings: [], commentIds };
     this.runs.set(conv.id, run);
     // The editor session ends before comparison, so it never saw the outcome.
     const previous = conv.takes;
@@ -606,6 +608,19 @@ export class ProjectChat {
           },
         }, cid);
       }
+    }
+    if (!run.local && conv) {
+      const summary = buildTurnSummary({
+        root: this.root,
+        status,
+        error,
+        confirmedFiles: run.confirmedFiles,
+        watchedFiles: run.watchedFiles,
+        warnings: run.warnings,
+        commentIds: run.commentIds,
+        takes: conv.takes,
+      });
+      this.emit({ type: "item.completed", item: { id: "sum-" + rid(), kind: "summary", status, summary } }, cid);
     }
     this.runs.delete(cid);
     this.emit({ type: "turn.completed", status, error }, cid);
@@ -766,10 +781,30 @@ export class ProjectChat {
     if (id && conv && session?.cid === conv.id && conv.sessionId !== id) { conv.sessionId = id; this.touch(conv, true); }
   }
 
+  /** Records a project file change observed by the filesystem watcher while turns are running. */
+  noteWatch(relPath: string) {
+    if (!relPath || !this.runs.size) return;
+    for (const run of this.runs.values()) {
+      if (!run.local) run.watchedFiles.add(relPath);
+    }
+  }
+
   private onProvider(cid: string, e: ProviderEvent) {
     if (e.type === "turn.completed") return this.finish(cid, e.status, e.error);
     const run = this.runs.get(cid);
-    if (run && (!run.stopping || e.type === "item.completed" || e.type === "approval.resolved")) { this.emit(e, cid); if (e.type === "turn.started") this.noteSession(cid); }
+    if (run && (!run.stopping || e.type === "item.completed" || e.type === "approval.resolved")) {
+      if (e.type === "item.completed") {
+        if (e.item.kind === "file" && e.item.status !== "failed" && e.item.status !== "declined") {
+          for (const f of filesFromItem(this.root, e.item)) run.confirmedFiles.add(f);
+        }
+        if (e.item.status === "failed" || e.item.status === "declined") {
+          const what = e.item.title || e.item.kind;
+          run.warnings.push(`${e.item.status === "declined" ? "Declined" : "Failed"}: ${what}`);
+        }
+      }
+      this.emit(e, cid);
+      if (e.type === "turn.started") this.noteSession(cid);
+    }
   }
 
   stop(body: unknown) {
