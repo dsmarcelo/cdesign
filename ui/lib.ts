@@ -49,7 +49,7 @@ export type BoardElement = {
   text: string;
   size: string;
 };
-export type SidebarTab = "chat" | "files";
+export type SidebarTab = "chat" | "files" | "feedback";
 
 export type CommentItem = {
   id: string;
@@ -59,11 +59,25 @@ export type CommentItem = {
   status: string;
   createdAt?: string;
   uses?: string[];
+  selector?: string;
+  snippet?: string;
   /** Page (and URL state) the comment was left on. */
   page?: string;
+  /** Identifying metadata for target verification. */
+  tag?: string;
+  targetText?: string;
+  /** True when the stored source position no longer matches the original element. */
+  detached?: boolean;
+  detachedReason?: string;
+  /** Handling chat conversation and user turn item id, when known. */
+  turn?: { conversationId: string; itemId: string };
+  resolution?: "implemented" | "rejected";
   /** Scope of the open review that holds this comment. */
   claim?: string;
 };
+
+/** Key for transient comment drafts in sessionStorage so closing the popover preserves unsent text. */
+export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft:${file}:${cdId}`;
 
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 

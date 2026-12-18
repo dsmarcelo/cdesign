@@ -3,11 +3,14 @@ import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom
 import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus, ReviewVariant, showsVariant } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  commentDraftKey,
   FRAME_PRESETS,
   previewPath,
   splitState,
   lsGet,
   lsSet,
+  ssGet,
+  ssSet,
   type BoardElement,
   type Flow,
   type FlowFrame,
@@ -73,6 +76,8 @@ export const applyComment = (id: string, text: string, page?: string) =>
 
 /** Mirrors overlay.js .__cd-pop: anchored under the picked element, `file:id · selector`, a one-to-three-line input, Cancel / Add (queue) / Apply (send to chat now). */
 function BoardComment({ element, style, onClose }: { element: BoardElement; style: React.CSSProperties; onClose: () => void }) {
+  const draftKey = commentDraftKey(element.file, element.cdId);
+  const [text, setText] = useState(() => ssGet(draftKey) ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -81,9 +86,9 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
   }, []);
 
   const save = async (apply: boolean) => {
-    const text = input.current?.value.trim();
+    const trimmed = (input.current?.value ?? text).trim();
     if (pending) return;
-    if (!text) {
+    if (!trimmed) {
       setError("Enter a comment.");
       input.current?.focus();
       return;
@@ -91,16 +96,17 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
     setPending(true);
     setError("");
     try {
-      const { file, cdId, uses, selector, page } = element;
+      const { file, cdId, uses, selector, page, tag, text: targetText } = element;
       const response = await fetch("/__cd/comments", {
         method: "POST",
         headers: { "content-type": "application/json" },
         // The page and state the note was written on, so a review of it captures only that frame.
-        body: JSON.stringify({ file, cdId, uses, selector, text, ...(page ? { page } : {}) }),
+        body: JSON.stringify({ file, cdId, uses, selector, text: trimmed, ...(page ? { page } : {}), ...(tag ? { tag } : {}), ...(targetText ? { targetText: targetText.slice(0, 120) } : {}) }),
       });
       if (!response.ok) throw new Error();
+      ssSet(draftKey, "");
       const saved = await response.json().catch(() => null);
-      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text, element.page);
+      if (apply && saved?.id) applyComment(saved.id, saved.text ?? trimmed, element.page);
       if (input.current?.isConnected) onClose();
     } catch {
       setError("Could not save the comment. Try again.");
@@ -118,11 +124,13 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
           onClose();
         } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          e.currentTarget.requestSubmit();
+          if (e.shiftKey) void save(true);
+          else e.currentTarget.requestSubmit();
         }
       }}>
       <small title={element.file}>{element.file}:{element.cdId}{element.selector ? ` · ${element.selector}` : ""}</small>
-      <textarea ref={input} rows={1} name="comment" aria-label="Comment" placeholder="Comment…" required />
+      <textarea ref={input} rows={1} name="comment" aria-label="Comment" placeholder="Comment…" required
+        value={text} onChange={(e) => { const v = e.currentTarget.value; setText(v); ssSet(draftKey, v); if (error) setError(""); }} />
       {error && <p role="alert">{error}</p>}
       <div className="grp">
         <button type="button" className="cancel" onClick={onClose}>Cancel</button>

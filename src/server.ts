@@ -20,6 +20,7 @@ import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, revie
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
+import { inspectCommentTarget } from "./comments";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
 import { MAX_IMAGE, imageFile } from "./chat-images";
@@ -828,11 +829,18 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/comments" && req.method === "GET") {
       const claims = reviewOf(project).claims();
-      return json(readComments(root).map((c) => claims.has(c.id) ? { ...c, claim: claims.get(c.id)!.key } : c));
+      return json(readComments(root).map((c) => {
+        const check = inspectCommentTarget(root, c);
+        return {
+          ...c,
+          ...(claims.has(c.id) ? { claim: claims.get(c.id)!.key } : {}),
+          ...(check.detached ? { detached: true, detachedReason: check.reason } : { detached: false }),
+        };
+      }));
     }
 
     if (p === "/__cd/comments" && req.method === "POST") {
-      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown };
+      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown; tag?: unknown; targetText?: unknown };
       if (!b.file || !b.cdId || !b.text?.trim()) return json({ error: "file, cdId, text required" }, 400);
       let snippet = "";
       try {
@@ -849,6 +857,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         status: "draft",
         createdAt: new Date().toISOString(),
         ...(typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0]) ? { page: b.page } : {}),
+        ...(typeof b.tag === "string" && b.tag.trim() ? { tag: b.tag.trim().slice(0, 80) } : {}),
+        ...(typeof b.targetText === "string" && b.targetText.trim() ? { targetText: b.targetText.trim().slice(0, 120) } : {}),
       };
       update(root, (l) => l.push(c));
       push(project, "comments");
@@ -856,20 +866,93 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/send" && req.method === "POST") {
+      let ids: Set<string> | null = null;
+      try {
+        const raw = await req.text();
+        if (raw.trim()) {
+          const b = JSON.parse(raw) as { ids?: unknown };
+          if (Array.isArray(b?.ids)) ids = new Set(b.ids.filter((x): x is string => typeof x === "string"));
+        }
+      } catch { /* empty body: queue all unclaimed drafts */ }
       let n = 0;
       const claims = reviewOf(project).claims();
-      update(root, (l) => l.forEach((c) => c.status === "draft" && !claims.has(c.id) && ((c.status = "queued"), n++)));
+      update(root, (l) => l.forEach((c) => {
+        if (c.status === "draft" && !claims.has(c.id) && (!ids || ids.has(c.id))) {
+          c.status = "queued";
+          n++;
+        }
+      }));
       push(project, "comments");
       return json({ queued: n });
     }
 
+    const editMatch = p.match(/^\/__cd\/comments\/([^/]+)\/(edit|reattach)$/);
+    if (editMatch && req.method === "POST") {
+      const id = editMatch[1], action = editMatch[2];
+      const claims = reviewOf(project).claims();
+      if (claims.has(id)) return json({ error: "Comment is claimed by an active review" }, 409);
+      const b = await req.json().catch(() => null) as Record<string, unknown> | null;
+      if (!b || typeof b !== "object") return json({ error: "Invalid request body" }, 400);
+      if (action === "edit") {
+        const text = typeof b.text === "string" ? b.text.trim() : "";
+        if (!text) return json({ error: "Comment text is required" }, 400);
+        let status = 200;
+        let updated: Comment | null = null;
+        update(root, (l) => {
+          const c = l.find((x) => x.id === id);
+          if (!c) { status = 404; return; }
+          if (c.status !== "draft" && c.status !== "queued") { status = 409; return; }
+          c.text = text;
+          updated = { ...c };
+        });
+        if (status === 404) return json({ error: "Comment not found" }, 404);
+        if (status === 409) return json({ error: "Only draft or queued comments can be edited" }, 409);
+        push(project, "comments");
+        return json(updated);
+      }
+      // Manual reattachment: validate target exists in source and persist new location + metadata.
+      const file = typeof b.file === "string" ? b.file : "";
+      const cdId = typeof b.cdId === "string" ? b.cdId : "";
+      if (!file || !cdId || !insideProject(root, file)) return json({ error: "Valid project file and cdId required" }, 400);
+      let snippet = "";
+      try { snippet = sourceSnippet(root, file, cdId); } catch {}
+      if (!snippet) return json({ error: `No element found at ${file}:${cdId}` }, 400);
+      let updated: Comment | null = null;
+      update(root, (l) => {
+        const c = l.find((x) => x.id === id);
+        if (!c) return;
+        c.file = file;
+        c.cdId = cdId;
+        c.snippet = snippet;
+        c.selector = typeof b.selector === "string" ? b.selector : "";
+        c.uses = Array.isArray(b.uses) ? b.uses.filter((u): u is string => typeof u === "string") : [];
+        if (typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0])) c.page = b.page;
+        else if (b.page === null) delete c.page;
+        if (typeof b.tag === "string" && b.tag.trim()) c.tag = b.tag.trim().slice(0, 80);
+        else delete c.tag;
+        if (typeof b.targetText === "string" && b.targetText.trim()) c.targetText = b.targetText.trim().slice(0, 120);
+        else delete c.targetText;
+        delete c.detached;
+        delete c.detachedReason;
+        updated = { ...c };
+      });
+      if (!updated) return json({ error: "Comment not found" }, 404);
+      push(project, "comments");
+      return json(updated);
+    }
+
     const m = p.match(/^\/__cd\/comments\/([^/]+)\/(done|open|delete)$/);
     if (m && req.method === "POST") {
+      const claims = reviewOf(project).claims();
+      if (claims.has(m[1])) return json({ error: "Comment is claimed by an active review" }, 409);
       update(root, (l) => {
         const i = l.findIndex((c) => c.id === m[1]);
         if (i < 0) return;
         if (m[2] === "delete") l.splice(i, 1);
-        else l[i].status = m[2] === "open" ? "draft" : "done";
+        else {
+          l[i].status = m[2] === "open" ? "draft" : "done";
+          if (m[2] === "open") delete l[i].resolution;
+        }
       });
       push(project, "comments");
       return json({ ok: true });

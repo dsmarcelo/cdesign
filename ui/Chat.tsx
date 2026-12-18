@@ -912,13 +912,19 @@ export function ChatPane({
       setText((e as CustomEvent).detail.append && cur ? text + "\n" + cur : text);
       requestAnimationFrame(() => boxRef.current?.focus());
     };
+    const onOpenConv = (e: Event) => {
+      const { conversationId } = (e as CustomEvent<{ conversationId?: unknown }>).detail ?? {};
+      if (typeof conversationId === "string" && conversationId) openChat(conversationId);
+    };
     addEventListener("cd-apply-comment", onApply);
     addEventListener("cd-send-prompt", onPrompt);
     addEventListener("cd-chat-prefill", onPrefill);
+    addEventListener("cd-open-conversation", onOpenConv);
     return () => {
       removeEventListener("cd-apply-comment", onApply);
       removeEventListener("cd-send-prompt", onPrompt);
       removeEventListener("cd-chat-prefill", onPrefill);
+      removeEventListener("cd-open-conversation", onOpenConv);
     };
   }, []);
 

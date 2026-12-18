@@ -278,6 +278,20 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const open = async (id: string) => { await openRow(`[data-id="${id}"]`); await until(() => ev(`document.querySelector('#chat .cc-row.on')?.dataset.id === '${id}'`)); };
     await open(target);
     await setText("their own draft");
+
+    // Comment popover draft survives a transient Escape close, and Feedback panel lists comments with turn links.
+    await ev("document.querySelector('#mode').click()");
+    await ev("document.querySelector('#fr').contentDocument.querySelector('h1').click()");
+    await until(() => ev("!!document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea')"));
+    await ev("{const t=document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea');t.value='Draft survives close';t.dispatchEvent(new Event('input',{bubbles:true}));t.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))}");
+    await until(() => ev("!document.querySelector('#fr').contentDocument.querySelector('.__cd-pop')"));
+    await ev("document.querySelector('#fr').contentDocument.querySelector('h1').click()");
+    await until(() => ev("document.querySelector('#fr').contentDocument.querySelector('.__cd-pop textarea')?.value === 'Draft survives close'"));
+    await ev("document.querySelector('#fr').contentDocument.querySelector('.__cd-pop .x').click()");
+    await ev("document.querySelector('#feedback-toggle').click()");
+    await until(() => ev("getComputedStyle(document.querySelector('#feedback')).display !== 'none'"));
+    expect(await ev("document.querySelectorAll('#feedback .fb-item').length >= 1")).toBe(true);
+    await ev("document.querySelector('#feedback-toggle').click()");
     await open(origin);
     await until(async () => (await value()) === "wrong chat");
     await send_();

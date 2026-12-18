@@ -509,9 +509,15 @@ export class ProjectChat {
     conv.model = model; conv.effort = effort;
     if (!created && typeof b.fullAccess === "boolean") conv.fullAccess = b.fullAccess;
     // the agent now has these comments in its prompt: they leave the undelivered pool (resolve still marks them done)
+    const userItemId = "u" + rid();
     const ids = new Set(context.flatMap((r) => (r.kind === "comment" ? [r.id] : [])));
-    if (ids.size) update(this.root, (l) => l.forEach((c) => ids.has(c.id) && (c.status === "draft" || c.status === "queued") && (c.status = "sent")));
-    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: "u" + rid(), at: Date.now(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
+    if (ids.size) update(this.root, (l) => l.forEach((c) => {
+      if (ids.has(c.id) && (c.status === "draft" || c.status === "queued")) {
+        c.status = "sent";
+        c.turn = { conversationId: conv!.id, itemId: userItemId };
+      }
+    }));
+    this.emit({ type: "turn.begin", conversation: { id: conv.id, title: conv.title, scope: conv.scope, provider: conv.provider, fullAccess: conv.fullAccess, model, effort }, text, itemId: userItemId, at: Date.now(), ...(context.length ? { context } : {}), ...(images.length ? { images: images.map((i) => i.id) } : {}) }, conv.id);
     if (created) this.emit({ type: "list" }, null);
     if (run.generation) {
       void this.generationStep(run, "plan").then((next) => {
