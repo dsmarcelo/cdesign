@@ -270,3 +270,61 @@ test("daemon redo replays exact bytes, keeps history on refusals, drops stale br
     expect(bytes(join(two.root, f))).toBe(v0);
   } finally { daemon.kill(); await daemon.exited; for (const d of [one.root, two.root, home]) rmSync(d, { recursive: true, force: true }); }
 }, 60_000);
+
+test("spacing, radius, opacity edits, explicit detection and external-change conflict guard (#45)", () => {
+  const { rmSync } = require("node:fs");
+  const tw = project("react", true, {
+    "design/pages/Home.tsx": 'export default function Home(){return <div className="px-4 py-2 rounded-md opacity-75 text-zinc-900">Hi</div>}',
+  });
+  const plain = project("react", false, {
+    "design/pages/Home.tsx": 'export default function Home(){return <div style={{ padding: "8px", borderRadius: "4px" }}>Hi</div>}',
+  });
+  const html = project("html", false, {
+    "design/index.html": '<!doctype html><html><body><div style="padding: 8px; opacity: 0.8;">Hi</div></body></html>',
+  });
+  try {
+    const f = "design/pages/Home.tsx";
+    const info = editInfo(tw.root, f, "1:39");
+    expect(info.element.ok).toBe(true);
+    expect(info.element.hash).toBeTruthy();
+    expect(info.element.explicit).toEqual(expect.arrayContaining(["padding", "border-radius", "opacity", "color"]));
+
+    // Tailwind edits replace spacing, radius and opacity cleanly
+    const r1 = applyEdit(tw.root, {
+      file: f, cdId: "1:39", baseHash: info.element.hash,
+      changes: [{ prop: "padding", value: "20px" }, { prop: "margin", value: "12px" }, { prop: "border-radius", value: "8px" }, { prop: "opacity", value: "0.5" }],
+    });
+    expect(r1.ok).toBe(true);
+    expect(tw.read(f)).toContain('className="text-zinc-900 p-[20px] m-[12px] rounded-[8px] opacity-50"');
+
+    // Stale baseHash detects external edit before writing
+    const beforeConflict = tw.read(f);
+    const conflict = applyEdit(tw.root, {
+      file: f, cdId: "1:39", baseHash: info.element.hash,
+      changes: [{ prop: "padding", value: "32px" }],
+    });
+    expect(conflict).toMatchObject({ ok: false, code: "conflict" });
+    expect(tw.read(f)).toBe(beforeConflict);
+
+    // React without Tailwind updates inline style object
+    const pInfo = editInfo(plain.root, f, "1:39");
+    expect(pInfo.element.explicit).toEqual(expect.arrayContaining(["padding", "border-radius"]));
+    expect(applyEdit(plain.root, {
+      file: f, cdId: "1:39", baseHash: pInfo.element.hash,
+      changes: [{ prop: "padding", value: "16px" }, { prop: "opacity", value: "0.9" }],
+    }).ok).toBe(true);
+    expect(plain.read(f)).toContain('style={{ padding: "16px", borderRadius: "4px", opacity: "0.9" }}');
+
+    // HTML inline style updates cleanly
+    const hf = "design/index.html";
+    const hInfo = editInfo(html.root, hf, "1:28");
+    expect(hInfo.element.explicit).toEqual(expect.arrayContaining(["padding", "opacity"]));
+    expect(applyEdit(html.root, {
+      file: hf, cdId: "1:28", baseHash: hInfo.element.hash,
+      changes: [{ prop: "padding", value: "24px" }, { prop: "border-radius", value: "6px" }],
+    }).ok).toBe(true);
+    expect(html.read(hf)).toContain('style="padding: 24px; opacity: 0.8; border-radius: 6px;"');
+  } finally {
+    for (const p of [tw, plain, html]) rmSync(p.root, { recursive: true, force: true });
+  }
+});

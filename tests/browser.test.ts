@@ -557,6 +557,45 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await status("ok", "Undone");
     expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
     await Bun.sleep(400);
+    // #45: grouped sections, source tags, Redo, preview/reset and coalesced numeric increments
+    expect(await ev("[...document.querySelectorAll('.__cd-insp section[data-sec]')].map(s => s.dataset.sec)")).toEqual([
+      "selection", "layout", "dimensions", "spacing", "typography", "appearance", "border", "effects",
+    ]);
+    expect(await ev("document.querySelectorAll('.__cd-insp .src-tag').length")).toBeGreaterThan(0);
+    await until(() => ev("document.querySelector('.__cd-insp .redo')?.disabled === false"));
+    await press("redo");
+    await status("ok", "Redone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium);
+    await Bun.sleep(400);
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    // Preview + Reset restores pre-preview inline style without writing to disk
+    await ev("const p=document.querySelector('.__cd-insp .pad');p.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',shiftKey:true,bubbles:true,cancelable:true}))");
+    expect(await ev("getComputedStyle(document.querySelector('button')).paddingTop")).toBe("26px");
+    await press("reset");
+    expect(await ev("getComputedStyle(document.querySelector('button')).paddingTop")).toBe("16px");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    // Continuous increments coalesce into one history entry
+    await ev("const r=document.querySelector('.__cd-insp .rad');r.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));r.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',shiftKey:true,bubbles:true,cancelable:true}))");
+    await until(() => readFileSync(join(root, attrs.file), "utf8").includes("rounded-["));
+    await Bun.sleep(400);
+    await status("ok", "saved to");
+    const withRad = readFileSync(join(root, attrs.file), "utf8");
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    await until(() => ev("document.querySelector('.__cd-insp .redo')?.disabled === false"));
+    await press("redo");
+    await status("ok", "Redone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(withRad);
+    await Bun.sleep(400);
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
     await weight("500", "font-medium");
     writeFileSync(join(root, attrs.file), medium + "\n// external\n");
     await Bun.sleep(400);

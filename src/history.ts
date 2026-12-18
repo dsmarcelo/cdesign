@@ -2,6 +2,7 @@
  * Source history of one project's direct style edits (canvas layout has no part in it).
  * Callers serialize access: a step verifies the top entry, writes, and only then moves it.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { insideProject } from "./modes";
@@ -52,5 +53,6 @@ export function step(root: string, h: History, dir: Direction, want: string | nu
   if (now !== expected) return fail("conflict", `${last.file} changed since that ${dir === "undo" ? "edit" : "undo"}`, 409);
   try { writeFileSync(path, next); } catch (e) { return fail("write", `could not write ${last.file}: ${(e as Error).message}`, 500); }
   h[dir === "undo" ? "redo" : "undo"].push(from.pop()!);
-  return reply(200, { ok: true, file: last.file });
+  const hash = createHash("sha256").update(next).digest("hex").slice(0, 16);
+  return reply(200, { ok: true, file: last.file, hash });
 }

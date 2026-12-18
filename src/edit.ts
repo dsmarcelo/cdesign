@@ -3,25 +3,37 @@
 import ts from "typescript";
 import postcss from "postcss";
 import { parse, parseFragment } from "parse5";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readConfig } from "./project";
 import { insideProject } from "./modes";
 import { TAILWIND_SIZE_NAMES, sizeTokens } from "./tokens";
 
-export type Prop = "color" | "background-color" | "border-color" | "font-size" | "font-weight";
-/** `token`: a color token name, or a font-size token name; `value`: the raw CSS value (used when there is no token). */
+export type Prop = "color" | "background-color" | "border-color" | "font-size" | "font-weight" | "padding" | "margin" | "border-radius" | "opacity";
+/** `token`: a color, font-size, spacing or radius token name; `value`: the raw CSS value (used when there is no token). */
 export type Change = { prop: Prop; token?: string; value: string };
 export type Scope = "element" | "instance";
 type Target = { file: string; id: string };
 type Result = { ok: boolean; text?: string; edits?: SourceEdit[]; reason?: string };
 type N = any;
 
-export const PROPS: Prop[] = ["color", "background-color", "border-color", "font-size", "font-weight"];
-const CAMEL: Record<Prop, string> = { color: "color", "background-color": "backgroundColor", "border-color": "borderColor", "font-size": "fontSize", "font-weight": "fontWeight" };
+export const PROPS: Prop[] = ["color", "background-color", "border-color", "font-size", "font-weight", "padding", "margin", "border-radius", "opacity"];
+const CAMEL: Record<Prop, string> = {
+  color: "color",
+  "background-color": "backgroundColor",
+  "border-color": "borderColor",
+  "font-size": "fontSize",
+  "font-weight": "fontWeight",
+  padding: "padding",
+  margin: "margin",
+  "border-radius": "borderRadius",
+  opacity: "opacity",
+};
 const WEIGHTS: Record<string, string> = { "100": "thin", "200": "extralight", "300": "light", "400": "normal", "500": "medium", "600": "semibold", "700": "bold", "800": "extrabold", "900": "black" };
 const fail = (reason: string): Result => ({ ok: false, reason });
 const parseUse = (use: string): Target | null => { const m = use.match(/^(.*):(\d+:\d+)$/); return m ? { file: m[1], id: m[2] } : null; };
+export const fileHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 // ---------- Tailwind classes ----------
 /** Which edited property a utility class sets (plain utilities only: variants like hover:/dark:/md: are left alone). */
@@ -44,6 +56,10 @@ export function classGroup(cls: string, sizeNames: Set<string>): Prop | null {
     return "border-color";
   }
   if (/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black|\[\d+\])$/.test(c)) return "font-weight";
+  if (/^p(?:[xytrblse])?-(?:\d+(?:\.\d+)?|px|\[.+\])$/.test(c)) return "padding";
+  if (/^-?m(?:[xytrblse])?-(?:\d+(?:\.\d+)?|px|auto|\[.+\])$/.test(c)) return "margin";
+  if (/^rounded(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|full|\[.+\]))?$/.test(c)) return "border-radius";
+  if (/^opacity-(?:\d+|\[[\d.]+\])$/.test(c)) return "opacity";
   return null;
 }
 const arbitrary = (v: string) => `[${v.trim().replace(/\s+/g, "_")}]`;
@@ -51,6 +67,13 @@ function utility(ch: Change, important: boolean): string {
   let c: string;
   if (ch.prop === "font-weight") c = WEIGHTS[ch.value] ? `font-${WEIGHTS[ch.value]}` : `font-${arbitrary(ch.value)}`;
   else if (ch.prop === "font-size") c = `text-${ch.token ?? arbitrary(ch.value)}`;
+  else if (ch.prop === "padding") c = `p-${ch.token ?? arbitrary(ch.value)}`;
+  else if (ch.prop === "margin") c = `m-${ch.token ?? arbitrary(ch.value)}`;
+  else if (ch.prop === "border-radius") c = ch.token ? `rounded-${ch.token}` : ch.value === "0px" ? "rounded-none" : `rounded-${arbitrary(ch.value)}`;
+  else if (ch.prop === "opacity") {
+    const n = Number(ch.value), pct = Math.round(n * 100);
+    c = Number.isFinite(n) && n >= 0 && n <= 1 && Math.abs(n * 100 - pct) < 1e-6 && pct % 5 === 0 ? `opacity-${pct}` : `opacity-${arbitrary(ch.value)}`;
+  }
   else c = `${{ color: "text", "background-color": "bg", "border-color": "border" }[ch.prop]}-${ch.token ?? arbitrary(ch.value)}`;
   return important ? c + "!" : c;
 }
@@ -59,7 +82,7 @@ const strip = (list: string, props: Set<Prop>, sizes: Set<string>) => list.split
 const conflicts = (list: string, props: Set<Prop>, sizes: Set<string>) => list.split(/\s+/).some((c) => c && props.has(classGroup(c, sizes)!));
 
 // ---------- inline style ----------
-const cssValue = (ch: Change) => (ch.token ? (ch.prop === "font-size" ? ch.token : `var(--color-${ch.token})`) : ch.value);
+const cssValue = (ch: Change) => (ch.token ? (ch.prop === "font-size" ? ch.token : ch.prop === "color" || ch.prop === "background-color" || ch.prop === "border-color" ? `var(--color-${ch.token})` : `var(--${ch.token})`) : ch.value);
 function editStyleText(style: string, changes: Change[]): string {
   const root = postcss.parse(style);
   for (const ch of changes) {
@@ -252,16 +275,74 @@ function forwards(el: Target, tailwind: boolean, readSource: (file: string) => s
   return `only the component's outer element takes a ${name} from the instance`;
 }
 
+/** Properties explicitly set on this element in source (`className`/`class` or inline `style`). */
+function explicitProps(t: Target, ctx: Ctx, readSource: (file: string) => string): Prop[] {
+  let text: string;
+  try { text = readSource(t.file); } catch { return []; }
+  const found = new Set<Prop>();
+  const addClasses = (list: string) => {
+    for (const c of list.split(/\s+/)) {
+      const g = c && classGroup(c, ctx.sizes);
+      if (g) found.add(g);
+    }
+  };
+  if (t.file.endsWith(".tsx")) {
+    const src = sf(text, t.file), node = jsxAt(src, t.id);
+    if (!node) return [];
+    const cls = jsxAttr(node, "className")?.initializer;
+    const expr = cls && ts.isJsxExpression(cls) ? cls.expression : cls;
+    if (expr) {
+      if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) addClasses(expr.text);
+      else if (ts.isTemplateExpression(expr)) {
+        addClasses(expr.head.rawText ?? "");
+        for (const sp of expr.templateSpans) addClasses(sp.literal.rawText ?? "");
+      } else if (ts.isCallExpression(expr)) {
+        for (const a of expr.arguments) if (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) addClasses(a.text);
+      }
+    }
+    const st = jsxAttr(node, "style")?.initializer;
+    const stExpr = st && ts.isJsxExpression(st) ? st.expression : undefined;
+    if (stExpr && ts.isObjectLiteralExpression(stExpr)) {
+      for (const p of stExpr.properties) {
+        if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
+          const nm = p.name.text;
+          const hit = PROPS.find((k) => CAMEL[k] === nm || k === nm);
+          if (hit) found.add(hit);
+        }
+      }
+    }
+    return [...found];
+  }
+  const { text: norm } = normalizeMapped(text), hit = htmlAt(norm, t.id);
+  if (!hit) return [];
+  const cls = hit.el.attrs.find((a: N) => a.name === "class")?.value;
+  if (cls) addClasses(cls);
+  const st = hit.el.attrs.find((a: N) => a.name === "style")?.value;
+  if (st) {
+    try {
+      postcss.parse(st).walkDecls((d) => {
+        const p = d.prop.toLowerCase() as Prop;
+        if (PROPS.includes(p)) found.add(p);
+      });
+    } catch {}
+  }
+  return [...found];
+}
+
 export type EditInfo = {
-  element: { ok: boolean; reason?: string; file: string };
+  element: { ok: boolean; reason?: string; file: string; hash?: string; explicit?: Prop[] };
   /** set when the element belongs to a shared component */
-  instance: { ok: boolean; reason?: string; file: string; where: string; component: string } | null;
+  instance: { ok: boolean; reason?: string; file: string; where: string; component: string; hash?: string; explicit?: Prop[] } | null;
 };
 export function editInfo(root: string, file: string, id: string, uses: string[] = [], readSource = (f: string) => read(root, f)): EditInfo {
   const ctx = context(root, false);
   const probe = (t: Target, important: boolean) => plan(t, [{ prop: "color", value: "#000" }], { ...ctx, important }, readSource);
+  const hashOf = (f: string) => { try { return fileHash(readSource(f)); } catch { return undefined; } };
   const el = probe({ file, id }, false);
-  const info: EditInfo = { element: { ok: el.ok, reason: el.ok ? undefined : el.reason, file }, instance: null };
+  const info: EditInfo = {
+    element: { ok: el.ok, reason: el.ok ? undefined : el.reason, file, hash: hashOf(file), explicit: explicitProps({ file, id }, ctx, readSource) },
+    instance: null,
+  };
   const use = uses[0] ? parseUse(uses[0]) : null;
   if (!use) return info;
   // content passed into a component from the same file (children/slots) is not shared
@@ -274,7 +355,15 @@ export function editInfo(root: string, file: string, id: string, uses: string[] 
     } else return info;
   }
   const reason = forwards({ file, id }, ctx.tailwind, readSource) ?? (() => { const r = probe(use, true); return r.ok ? null : r.reason; })();
-  info.instance = { ok: !reason, reason: reason ?? undefined, file: use.file, where: `${use.file}:${use.id.split(":")[0]}`, component: componentName(file) };
+  info.instance = {
+    ok: !reason,
+    reason: reason ?? undefined,
+    file: use.file,
+    where: `${use.file}:${use.id.split(":")[0]}`,
+    component: componentName(file),
+    hash: hashOf(use.file),
+    explicit: explicitProps(use, ctx, readSource),
+  };
   return info;
 }
 
@@ -339,8 +428,8 @@ export function planEdits(root: string, requests: EditRequest[], source = (file:
   return plans;
 }
 
-export type Applied = { ok: true; file: string; before: string; after: string } | { ok: false; reason: string };
-export function applyEdit(root: string, req: { file: string; cdId: string; uses?: string[]; scope?: Scope; changes: Change[] }): Applied {
+export type Applied = { ok: true; file: string; before: string; after: string; hash: string } | { ok: false; code?: string; reason: string };
+export function applyEdit(root: string, req: { file: string; cdId: string; uses?: string[]; scope?: Scope; changes: Change[]; baseHash?: string }): Applied {
   if (!req.changes?.length) return { ok: false, reason: "nothing to change" };
   let target: Target = { file: req.file, id: req.cdId }, important = false;
   if (req.scope === "instance") {
@@ -354,6 +443,9 @@ export function applyEdit(root: string, req: { file: string; cdId: string; uses?
   const r = plan(target, req.changes, ctx, (file) => read(root, file));
   if (!r.ok) return { ok: false, reason: r.reason! };
   const path = resolve(root, target.file), prev = readFileSync(path, "utf8");
+  if (req.baseHash && fileHash(prev) !== req.baseHash) {
+    return { ok: false, code: "conflict", reason: `${target.file} changed since you selected this element. Re-select it to avoid overwriting external edits.` };
+  }
   if (prev !== r.text) writeFileSync(path, r.text!);
-  return { ok: true, file: target.file, before: prev, after: r.text! };
+  return { ok: true, file: target.file, before: prev, after: r.text!, hash: fileHash(r.text!) };
 }

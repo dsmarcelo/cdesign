@@ -721,16 +721,16 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
     if (p === "/__cd/edit/info" && req.method === "POST") {
       const b = (await req.json()) as { file: string; cdId: string; uses?: string[] };
-      try { return json(editInfo(root, b.file, b.cdId, b.uses)); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
+      try { return json({ ...editInfo(root, b.file, b.cdId, b.uses), history: historyState(project.history) }); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
     }
     if (p === "/__cd/edit" && req.method === "POST") {
       const body = await req.json().catch(() => null);
       return serialEdit(project, () => {
         let r;
         try { r = applyEdit(root, body); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
-        if (!r.ok) return json(r, 422);
+        if (!r.ok) return json(r, r.code === "conflict" ? 409 : 422);
         const id = record(project.history, r.file, r.before, r.after);
-        return json({ ok: true, file: r.file, ...historyState(project.history), id });
+        return json({ ok: true, file: r.file, hash: r.hash, ...historyState(project.history), id });
       });
     }
     /** Undo/redo of those edits, and `/discard` to drop a step without writing; see history.ts. */
