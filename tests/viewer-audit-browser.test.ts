@@ -249,6 +249,18 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cc-close').click()");
     await until(() => ev("document.body.classList.contains('hl') && document.querySelector('#lside').classList.contains('minimized')"));
 
+    // Revisiting a page by hash after Back reloads it: Back restores the iframe's earlier history entry
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    for (let i = 0; i < 2; i++) {
+      await ev("location.hash = '#flow:main'");
+      await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+      await ev("location.hash = '#design/pages/Home.tsx'");
+      await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
+      await ev("history.back()");
+      // Joint history (iframe entries) decides where Back lands; all that matters is that it left the page.
+      await until(() => ev("location.hash !== '#design/pages/Home.tsx'"));
+    }
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");

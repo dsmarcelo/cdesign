@@ -156,7 +156,7 @@ async function timings(n: number) {
 
       await measure("repeatedNav", () => elapsed(async () => {
         for (let i = 0; i < 5; i++) {
-          // The frame's Open button, not a bare hash change: see "Known behaviour" in docs/viewer-baseline.md.
+          // The frame's Open button, as a user would.
           await b.ev("document.querySelector('.frame[data-frame=f0] .frame-acts button[aria-label^=Open]').click()");
           await until(() => b.ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"), 30000, "page view");
           // The canvas by hash, not history.back(): see "Known behaviour".

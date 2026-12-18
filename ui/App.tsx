@@ -998,7 +998,11 @@ export function App() {
       }
       setMapRoute(null);
       if (h && h !== (curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : ""))) setCur(h);
-      else if (h && fr1Ref.current?.contentDocument?.location.pathname === "about:blank") setCur(h);
+      else if (h) {
+        // Back restores the iframe's earlier joint-history entry (or about:blank), so the hidden preview may no longer show `cur`.
+        const shown = fr1Ref.current?.contentDocument?.location.pathname;
+        if (shown !== new URL(previewPath(splitState(h)[0]), location.href).pathname) setCur(h);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
