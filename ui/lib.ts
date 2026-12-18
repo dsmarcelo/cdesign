@@ -115,15 +115,35 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
 }
 
 /** Selection writes in flight from App, Components and overlay.js (same-origin frames reach this through `top.__cdSelWrite`).
- * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context. */
+ * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context.
+ * If the newest one failed the server still holds an older target, so Send refuses until it is repeated or replaced. */
+type SelectionWrite = { tabId: string; selection?: unknown; selections?: unknown };
 const selWrites = new Set<Promise<unknown>>();
 let lastSeq = 0;
-export const postSelection = (body: { tabId: string; selection?: unknown; selections?: unknown }): Promise<Response | null> => {
-  lastSeq = Math.max(Date.now(), lastSeq + 1);
-  const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq: lastSeq }) }).catch(() => null);
+let failedWrite: SelectionWrite | null = null;
+let reportedFile: string | null | undefined;
+export const postSelection = (body: SelectionWrite): Promise<Response | null> => {
+  const seq = (lastSeq = Math.max(Date.now(), lastSeq + 1));
+  failedWrite = null;
+  const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq }), signal: AbortSignal.timeout(10000) })
+    .catch(() => null)
+    .then((r) => {
+      if (seq === lastSeq && !r?.ok) failedWrite = body;
+      return r;
+    });
   selWrites.add(p);
   void p.finally(() => selWrites.delete(p));
   return p;
 };
-export const selectionSettled = async () => { while (selWrites.size) await Promise.allSettled([...selWrites]); };
+/** Waits for every pending write; false when the newest one did not land. */
+export const selectionSettled = async () => {
+  while (selWrites.size) await Promise.allSettled([...selWrites]);
+  return !failedWrite;
+};
+export const retrySelection = () => { if (failedWrite) void postSelection(failedWrite); };
+/** A selection belongs to one page: after moving on, a failed write for the old page must not be repeated. */
+export const selectionPage = (file: string | null) => {
+  if (reportedFile !== undefined && file !== reportedFile) failedWrite = null;
+  reportedFile = file;
+};
 if (typeof window !== "undefined") (window as unknown as { __cdSelWrite?: typeof postSelection }).__cdSelWrite = postSelection;

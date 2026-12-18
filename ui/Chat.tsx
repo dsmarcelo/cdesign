@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
 import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
-import { lsGet, lsSet, selectionSettled, type CommentItem, type SidebarTab } from "./lib";
+import { lsGet, lsSet, retrySelection, selectionSettled, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
@@ -350,7 +350,10 @@ export function ChatPane({
     refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
 
+  /** Counts the user's own chat switches, which a send in flight must notice before React has the new conversation. */
+  const switchRef = useRef(0);
   const openChat = (id: string, explicit = true) => {
+    if (explicit) switchRef.current++;
     setOpenFailure(null);
     const pending = load(id, explicit);
     const seq = loadSeqRef.current;
@@ -366,6 +369,7 @@ export function ChatPane({
   const newChat = () => {
     ++loadSeqRef.current;
     openingRef.current = null;
+    switchRef.current++;
     setOpenFailure(null);
     stateRef.current.draft = true;
     setConv(null);
@@ -411,9 +415,12 @@ export function ChatPane({
   /** Only the newest request for the current tab may set the chips; a late answer for an older one or another tab is dropped. */
   const ctxReqRef = useRef({ n: 0, tabId });
   ctxReqRef.current.tabId = tabId;
+  /** A poll must not supersede the read a Send is waiting on, however slow. */
+  const forcingRef = useRef(false);
   /** Returns the snapshot it applied, or null when it could not be confirmed (or was superseded); `force` reads even while hidden, for Send. */
   const refreshContext = async (force = false): Promise<AutoCtx | null> => {
-    if (!force && (document.hidden || activeTab !== "chat")) return null;
+    if (!force && (forcingRef.current || document.hidden || activeTab !== "chat")) return null;
+    if (force) forcingRef.current = true;
     const n = ++ctxReqRef.current.n, forTab = tabId;
     try {
       const r = await fetch("/__cd/chat/context?tab=" + encodeURIComponent(forTab), { signal: AbortSignal.timeout(10000) });
@@ -425,6 +432,8 @@ export function ChatPane({
       return next;
     } catch {
       return null;
+    } finally {
+      if (force) forcingRef.current = false;
     }
   };
 
@@ -714,21 +723,15 @@ export function ChatPane({
     skipCtxRef.current = false;
     try {
       /** Build the turn from one confirmed snapshot taken after every pending pick landed, never from the last render. */
-      const scopeAt = stateRef.current.scopeKey;
+      const chatAt = () => JSON.stringify([stateRef.current.scopeKey, stateRef.current.conv?.id, switchRef.current]);
+      const startedIn = chatAt();
       let snap: AutoCtx | null = { page: autoCtx.page, selection: null };
-      if (!skipCtx) {
-        await selectionSettled();
-        snap = await refreshContext(true);
-        if (!snap) {
-          setCtxFailed(true);
-          showNote("Could not confirm the selection, so nothing was sent.", true);
-          setPosting(false);
-          stateRef.current.posting = false;
-          return false;
-        }
-      }
-      /** the user switched chats while the context was read: this send belonged to the other one */
-      if (stateRef.current.scopeKey !== scopeAt) {
+      if (!skipCtx) snap = (await selectionSettled()) ? await refreshContext(true) : null;
+      /** the user switched chats meanwhile: this send belonged to the other one, so the draft goes back to the composer */
+      const moved = chatAt() !== startedIn;
+      if (!snap || moved) {
+        if (!moved) setCtxFailed(true);
+        showNote(moved ? "The chat changed, so nothing was sent." : "Could not confirm the selection, so nothing was sent.", true);
         setPosting(false);
         stateRef.current.posting = false;
         return false;
@@ -1137,7 +1140,7 @@ export function ChatPane({
           {showRunRetry && conv?.last === "failed" && "The run failed. "}
           {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
           {ctxFailed && note.err && <>{" "}<button type="button" disabled={posting}
-            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); submit(); }}>Retry</button>
+            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); retrySelection(); submit(); }}>Retry</button>
             {" "}<button type="button" disabled={posting}
             onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); skipCtxRef.current = isReady && !scopeBusy && !uploading && !failedImages; submit(); }}>Send without selection</button></>}
           {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}

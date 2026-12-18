@@ -17,7 +17,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
   const dir = mkdtempSync(join(tmpdir(), "cdesign-ctx-browser-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "codex.log");
   mkdirSync(root); mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n</body></html>");
+  writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</body></html>");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
@@ -77,7 +77,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const comments = () => fetch(`${base}/__cd/comments`).then((r) => r.json()) as Promise<any[]>;
     await until(async () => (await chips()).includes("cm:2 comments"));
     await Bun.sleep(300);
-    const prompts = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.method === "turn/start") : [];
+    const prompts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.method === "turn/start") : [];
     expect(prompts()).toHaveLength(0);
     expect((await comments()).every((c) => c.status === "draft")).toBe(true);
     expect(await ev("document.querySelector('#chat textarea').value")).toBe("Please do these");
@@ -164,9 +164,58 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     expect(prompts()[5].params.input[0].text).toStartWith("skip it");
     expect(prompts()[5].params.input[0].text).not.toContain("Selected element");
     await ev("window.fetch=__realFetch");
+    const idle = async () => { await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy); await until(() => ev("!document.querySelector('#chat .cc-form .stop')?.offsetParent")); };
+    const send_ = () => ev("document.querySelector('.cc-form .go').click()");
+    const noteHas = (t: string) => until(() => ev(`document.querySelector('#chat').textContent.includes(${JSON.stringify(t)})`));
+    const pick = (tag: string) => ev(`document.querySelector('#fr').contentDocument.querySelector('${tag}').click()`);
+    const selChip = (tag: string) => until(async () => (await chips()).some((c: string) => c.startsWith("sel:" + tag)));
+    const retry = () => ev("[...document.querySelectorAll('.cc-note button')].find((b)=>b.textContent==='Retry').click()");
+    const slowContext = "window.fetch=(u,o)=>String(u).includes('/__cd/chat/context')?new Promise((r)=>setTimeout(r,2500)).then(()=>__realFetch(u,o)):__realFetch(u,o)";
+    await idle();
+
+    // A context read slower than the 1 s poll still sends: a poll never supersedes it.
+    await ev(slowContext);
+    await setText("delayed read");
+    await send_();
+    await until(() => prompts().length === 7);
+    expect(prompts()[6].params.input[0].text).toStartWith("delayed read");
+    await ev("window.fetch=__realFetch");
+    await idle();
+
+    // The latest selection write failed (network, then HTTP): the server still holds the previous target, so nothing is sent until Retry lands it.
+    for (const [tag, fail, at, n] of [["em", "Promise.reject(new TypeError('offline'))", "4:1", 7], ["p", "Promise.resolve(new Response('{}',{status:500}))", "3:1", 8]] as const) {
+      await ev(`window.fetch=(u,o)=>String(u).includes('/__cd/selection')?${fail}:__realFetch(u,o)`);
+      await pick(tag);
+      await setText("target " + tag);
+      await send_();
+      await noteHas("nothing was sent");
+      await send_();
+      await Bun.sleep(300);
+      expect(prompts()).toHaveLength(n);
+      expect(await ev("document.querySelector('#chat textarea').value")).toBe("target " + tag);
+      await ev("window.fetch=__realFetch");
+      await retry();
+      await until(() => prompts().length === n + 1);
+      expect(prompts()[n].params.input[0].text).toContain("at " + at + " <" + tag + ">");
+      await idle();
+      await selChip(tag);
+    }
+
+    // Switching chat within the same page while the read is in flight sends nothing and keeps the text and image.
+    await ev("{const c=document.createElement('canvas');c.width=c.height=4;c.toBlob((b)=>{const d=new DataTransfer();d.items.add(new File([b],'a.png',{type:'image/png'}));const i=document.querySelector('#chat input[type=file]');i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}))})}");
+    await until(() => ev("!!document.querySelector('.cc-att:not(.up):not(.err)')"));
+    await ev(slowContext);
+    await setText("wrong chat");
+    await send_();
+    await ev("document.querySelector('#chat [aria-label=\"New chat\"]').click()");
+    await noteHas("The chat changed");
+    expect(prompts()).toHaveLength(9);
+    expect(await ev("document.querySelector('#chat textarea').value")).toBe("wrong chat");
+    expect(await ev("document.querySelectorAll('.cc-att:not(.err)').length")).toBe(1);
+    await ev("window.fetch=__realFetch");
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60000);
+}, 120000);

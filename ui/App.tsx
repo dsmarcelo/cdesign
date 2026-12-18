@@ -20,6 +20,7 @@ import {
   ssGet,
   ssSet,
   postSelection,
+  selectionPage,
   type BoardElement,
   type CommentItem,
   type FlowFrame,
@@ -477,11 +478,13 @@ export function App() {
   }, []);
 
   const report = useCallback(() => {
+    const file = sheetRef.current ? null : boardPageRef.current ?? curRef.current;
+    selectionPage(file);
     fetch("/__cd/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
       /** The Components space has no open page; reporting one would drop its picks (a selection belongs to one page). */
-      body: JSON.stringify({ tabId: tabIdRef.current, file: sheetRef.current ? null : boardPageRef.current ?? curRef.current }),
+      body: JSON.stringify({ tabId: tabIdRef.current, file }),
       keepalive: true,
     }).catch(() => {});
   }, []);
