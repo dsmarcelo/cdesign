@@ -201,6 +201,31 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
       await selChip(tag);
     }
 
+    // Dismissed stays dismissed through polls and a delayed read that still carries it; picking it again brings only it back.
+    await ev("window.fetch=async(u,o)=>{const r=await __realFetch(u,o);if(String(u).includes('/__cd/chat/context'))window.__withP=await r.clone().text();return r}");
+    await until(() => ev("window.__withP?.includes('3:1')"));
+    const dismiss = async () => { await ev("document.querySelector('.cc-chip.sel button').click()"); await until(async () => !(await chips()).some((c: string) => c.startsWith("sel:"))); };
+    await dismiss();
+    await pick("em");
+    await selChip("em");
+    await dismiss();
+    await ev("window.fetch=(u,o)=>String(u).includes('/__cd/chat/context')?new Promise((r)=>setTimeout(r,1500)).then(()=>new Response(__withP,{headers:{'content-type':'application/json'}})):__realFetch(u,o)");
+    await Bun.sleep(3500);
+    expect(await chips()).toEqual([]);
+    await ev("window.fetch=__realFetch");
+    await pick("p");
+    await selChip("p");
+    await Bun.sleep(1200);
+    expect((await chips()).filter((c: string) => c.startsWith("sel:"))).toHaveLength(1);
+    await setText("picked again");
+    await send_();
+    await until(() => prompts().length === 10);
+    const again = prompts()[9].params.input[0].text as string;
+    expect(again).toStartWith("picked again");
+    expect(again.match(/Selected element/g)).toHaveLength(1);
+    expect(again).toContain("at 3:1 <p>");
+    await idle();
+
     // Switching chat within the same page while the read is in flight sends nothing and keeps the text and image.
     await ev("{const c=document.createElement('canvas');c.width=c.height=4;c.toBlob((b)=>{const d=new DataTransfer();d.items.add(new File([b],'a.png',{type:'image/png'}));const i=document.querySelector('#chat input[type=file]');i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}))})}");
     await until(() => ev("!!document.querySelector('.cc-att:not(.up):not(.err)')"));
@@ -209,9 +234,18 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     await send_();
     await ev("document.querySelector('#chat [aria-label=\"New chat\"]').click()");
     await noteHas("The chat changed");
-    expect(prompts()).toHaveLength(9);
+    expect(prompts()).toHaveLength(10);
     expect(await ev("document.querySelector('#chat textarea').value")).toBe("wrong chat");
     expect(await ev("document.querySelectorAll('.cc-att:not(.err)').length")).toBe(1);
+
+    // Opening a saved chat mid-send is refused the same way.
+    await until(() => ev("!!document.querySelector('#chat .cc-row:not(.on) .cc-open')"));
+    await send_();
+    await ev("document.querySelector('#chat .cc-row:not(.on) .cc-open').click()");
+    await until(() => ev("!!document.querySelector('#chat .cc-row.on')"));
+    await noteHas("The chat changed");
+    expect(prompts()).toHaveLength(10);
+    expect(await ev("document.querySelector('#chat textarea').value")).toBe("wrong chat");
     await ev("window.fetch=__realFetch");
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();

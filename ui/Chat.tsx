@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
 import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
-import { lsGet, lsSet, retrySelection, selectionSettled, type CommentItem, type SidebarTab } from "./lib";
+import { lsGet, lsSet, retrySelection, selectionSettled, SELECTION_WRITE_EVENT, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
@@ -155,6 +155,16 @@ export function ChatPane({
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const dismissedRef = useRef(dismissed);
   dismissedRef.current = dismissed;
+  useEffect(() => {
+    /** Picking a dismissed element again brings back that one; a clear (null, or nothing in the list) restores none. */
+    const onWrite = (e: Event) => {
+      const { selection, selections } = (e as CustomEvent<{ selection?: { file: string; cdId: string } | null; selections?: { file: string; cdId?: string }[] }>).detail;
+      const keys = [selection, ...(selections ?? [])].flatMap((p) => (p?.cdId ? ["el:" + p.file + ":" + p.cdId] : []));
+      setDismissed((prev) => (keys.some((k) => prev.has(k)) ? new Set([...prev].filter((k) => !keys.includes(k))) : prev));
+    };
+    addEventListener(SELECTION_WRITE_EVENT, onWrite);
+    return () => removeEventListener(SELECTION_WRITE_EVENT, onWrite);
+  }, []);
   /** Set when Send could not confirm the selection: the draft stays and the note offers Retry or Send without it. */
   const [ctxFailed, setCtxFailed] = useState(false);
   const skipCtxRef = useRef(false);

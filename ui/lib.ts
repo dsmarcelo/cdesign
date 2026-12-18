@@ -122,7 +122,10 @@ const selWrites = new Set<Promise<unknown>>();
 let lastSeq = 0;
 let failedWrite: SelectionWrite | null = null;
 let reportedFile: string | null | undefined;
+/** Only a write is user intent (polls and reads never pass here), so it announces itself: a picked element stops being dismissed. */
+export const SELECTION_WRITE_EVENT = "cd-selection-write";
 export const postSelection = (body: SelectionWrite): Promise<Response | null> => {
+  if (typeof window !== "undefined") dispatchEvent(new CustomEvent(SELECTION_WRITE_EVENT, { detail: body }));
   const seq = (lastSeq = Math.max(Date.now(), lastSeq + 1));
   failedWrite = null;
   const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq }), signal: AbortSignal.timeout(10000) })
