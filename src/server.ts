@@ -43,7 +43,7 @@ type Project = {
   root: string;
   clients: Set<ReadableStreamDefaultController>;
   tabOf: Map<ReadableStreamDefaultController, string>;
-  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[] }>; // viewer tabs: the most recently active one is "the page the user has open"
+  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[]; selSeq?: number }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
   undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
   watchers: FSWatcher[];
@@ -768,9 +768,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/selection" && req.method === "POST") {
-      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown };
+      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown; seq?: unknown };
       if (!b.tabId) return json({ error: "tabId required" }, 400);
       const t = tab(b.tabId);
+      /** writes race on separate connections: one older than the last applied is obsolete and must not undo a newer pick or a clear */
+      if (typeof b.seq === "number") {
+        if (t.selSeq !== undefined && b.seq < t.selSeq) return json({ ok: true, stale: true, selections: tabPicks(t) });
+        t.selSeq = b.seq;
+      }
       t.at = Date.now();
       /** The Components space sends every pick at once; each is validated against this project before it is kept. */
       if (b.selections !== undefined) {
