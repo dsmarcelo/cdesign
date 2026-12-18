@@ -113,3 +113,19 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
   if (s.phase === "error") return { text: s.message ?? "", action: { kind: "check", label: "Check again", disabled: false }, alert: true };
   return { text: s.phase === "not-available" ? (s.message ?? "") : "", action: { kind: "check", label: "Check for updates", disabled: false }, alert: false };
 }
+
+/**
+ * `showModal` that gives focus back on close. A trigger inside a popover (the project menu) is hidden by the
+ * time the dialog closes, which would drop focus on <body>; return it to the popover's own button instead.
+ */
+export function openDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog || dialog.open) return;
+  const active = document.activeElement as HTMLElement | null;
+  const popover = active?.closest<HTMLElement>("[popover]");
+  const origin = popover
+    ? [...document.querySelectorAll<HTMLElement>(`[popovertarget="${popover.id}"]`)].find((n) => n.checkVisibility())
+    : active;
+  dialog.addEventListener("close", () => origin?.focus(), { once: true });
+  popover?.hidePopover();
+  dialog.showModal();
+}

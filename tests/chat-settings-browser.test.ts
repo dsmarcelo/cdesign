@@ -163,6 +163,10 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     await cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     expect(await ev("document.activeElement.id!=='' || document.activeElement.tagName!=='TEXTAREA'")).toBe(true);
+    // composer controls share one size, and a keyboard-focused one shows a ring
+    expect(await ev("[...document.querySelectorAll('.cc-form .cc-attach, .cc-form .cc-send:not([hidden])')].filter((b)=>b.offsetParent).every((b)=>b.offsetHeight===28)")).toBe(true);
+    await ev("document.querySelector('.cc-pick').focus({ focusVisible: true })");
+    expect(await ev("getComputedStyle(document.querySelector('.cc-pick')).outlineStyle")).toBe("solid");
     await ev("document.body.style.setProperty('--lw','200px')");
     expect(await ev("(()=>{const c=document.querySelector('#chat');const r=document.querySelector('#chat textarea').getBoundingClientRect();return c.scrollWidth<=c.clientWidth && r.bottom<=innerHeight && r.width>100})()")).toBe(true);
   } finally {

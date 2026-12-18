@@ -249,6 +249,34 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cc-close').click()");
     await until(() => ev("document.body.classList.contains('hl') && document.querySelector('#lside').classList.contains('minimized')"));
 
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+    // Dialogs opened from the project menu give focus back to the menu button
+    const shiftTab = () => cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    await ev("location.hash = '#flow:main'");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
+    for (const [item, dialog] of [["#share", "#share-dialog"], ["#tunnel", "#tunnel-dialog"]]) {
+      await ev("document.querySelector('#project-tools-toggle').click()");
+      await ev(`document.querySelector('${item}').focus(); document.querySelector('${item}').click()`);
+      await until(() => ev(`document.querySelector('${dialog}').open`));
+      await ev(`document.querySelector('${dialog}').close()`);
+      await until(() => ev("document.activeElement?.id === 'project-tools-toggle'"));
+    }
+    // Escape in the canvas menu returns to its button, and a keyboard focus ring is visible
+    await ev("document.querySelector('.cv-menu-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-menu')"));
+    await ev("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await until(() => ev("!document.querySelector('.cv-menu') && document.activeElement?.classList.contains('cv-menu-btn')"));
+    await shiftTab();
+    expect(await ev("getComputedStyle(document.activeElement).outlineStyle")).toBe("solid");
+    // Toolbar and top bar controls share their sizes; phones never scroll the page sideways
+    expect(await ev("[...document.querySelectorAll('.cv-toolbar button')].every((b) => b.offsetWidth === 32 && b.offsetHeight === 32)")).toBe(true);
+    expect(await ev("[...document.querySelectorAll('.viewer-bar button.ic')].filter((b) => b.offsetParent).every((b) => b.offsetHeight === 28)")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await ev("location.hash = '#components'");
+    await until(() => ev("!!document.querySelector('#cmp .cmp-head')"));
+    expect(await ev("document.documentElement.scrollWidth <= document.documentElement.clientWidth")).toBe(true);
+    await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
+
     // Revisiting a page by hash after Back reloads it: Back restores the iframe's earlier history entry
     await cmd("Emulation.setDeviceMetricsOverride", { width: 998, height: 800, deviceScaleFactor: 1, mobile: false });
     for (let i = 0; i < 2; i++) {

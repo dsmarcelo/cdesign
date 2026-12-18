@@ -27,6 +27,7 @@ import {
   type SidebarTab,
   type TunnelInfo,
   type ViewerMode,
+  openDialog,
 } from "./lib";
 import { Canvas } from "./Canvas";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
@@ -834,7 +835,7 @@ export function App() {
     if (!e.nativeEvent.isTrusted) return;
     setUpdateBusy(true);
     setUpdateMessage("Updating cdesign…");
-    updateDialogRef.current?.showModal();
+    openDialog(updateDialogRef.current);
     try {
       const r = await fetch("/__cd/update", { method: "POST" });
       const result = await r.json();
@@ -1829,7 +1830,7 @@ export function App() {
               title="Tunnel details"
               onClick={() => {
                 fetchTunnelStatus();
-                tunnelDialogRef.current?.showModal();
+                openDialog(tunnelDialogRef.current);
               }}
             >
               Details
