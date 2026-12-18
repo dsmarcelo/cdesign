@@ -55,6 +55,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("matchMedia('(pointer:coarse)').matches && [...document.querySelectorAll('textarea,select,input:not([type=checkbox],[type=radio],[type=file],[type=hidden])')].every((e) => getComputedStyle(e).fontSize === '16px')")).toBe(true);
     await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
     // the bottom bar fits the phone: no page overflow; the menu reaches the tunnel and the preview theme
+    await until(() => ev("!!document.querySelector('#mdock-menu') && !!document.querySelector('#mdock-mode')"));
     expect(await ev("document.documentElement.scrollWidth <= innerWidth && ['#mdock-menu', '#mdock-mode'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width >= 36 && r.height >= 36 && r.right <= innerWidth && r.bottom <= innerHeight; })")).toBe(true);
     await ev("document.querySelector('#mdock-menu').click()");
     expect(await ev("document.querySelector('#project-tools').matches(':popover-open')")).toBe(true);
