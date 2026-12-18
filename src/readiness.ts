@@ -47,12 +47,12 @@ const json = (path: string): any => {
 export async function checkWebsite(root: string, options: WebsiteOptions): Promise<WebsiteCheck> {
   const problems: Problem[] = [], publishProblems: Problem[] = [];
   const config = publisherConfig();
+  const owner = config ? json(join(config.directory, "sites.json"))?.[options.name]?.root : undefined;
   if (!config) publishProblems.push({ message: "Publishing is not set up.", fix: "Follow Set up Vercel publishing below. Export and preview work without it." });
   else {
     const link = json(join(config.directory, ".vercel/project.json"));
     if (link?.projectId !== config.projectId || link?.orgId !== config.orgId) publishProblems.push({ message: "The publisher folder is no longer linked to the configured Vercel project.", fix: "Run cdesign publish setup again." });
     if (!Bun.which("vercel")) publishProblems.push({ message: "The Vercel CLI was not found.", fix: "Install it and run vercel login." });
-    const owner = json(join(config.directory, "sites.json"))?.[options.name]?.root;
     if (owner && owner !== root) publishProblems.push({ message: `The name ${options.name} is used by another project (${owner}).`, fix: "Choose another website name." });
   }
   const scratch = join(root, ".cdesign", `export-check-${randomUUID()}`);
@@ -60,7 +60,7 @@ export async function checkWebsite(root: string, options: WebsiteOptions): Promi
   try {
     await exportWebsite(root, options, scratch);
     const published = config && join(config.directory, "sites", options.name);
-    if (published && existsSync(published) && !publishProblems.length) changed = digest(join(scratch, options.name)) !== digest(published);
+    if (published && existsSync(published) && (!owner || owner === root)) changed = digest(join(scratch, options.name)) !== digest(published);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     problems.push({ message, fix: fixFor(message) });
