@@ -9,7 +9,7 @@ import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, read
 
 import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type WebsiteOptions } from "./export";
 import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
-import { colorTokens, sizeTokens } from "./tokens";
+import { applyTokenEdit, colorTokens, previewTokenEdit, queryTokens, sizeTokens, tokenUsages } from "./tokens";
 import { checkWebsite, clearPublishStage, publishStage, stagedPublisher } from "./readiness";
 import { applyEdit, editInfo } from "./edit";
 import { historyState, newHistory, record, step, type History } from "./history";
@@ -718,6 +718,36 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (p === "/__cd/style-options") {
       const safe = <T,>(f: () => T[]) => { try { return f(); } catch { return []; } };
       return json({ tailwind: readConfig(root).tailwind, colors: safe(() => colorTokens(root)), sizes: safe(() => sizeTokens(root)) });
+    }
+    if (p === "/__cd/tokens" && req.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const section = url.searchParams.get("section") ?? "";
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      try { return json(queryTokens(root, { q, section: section || undefined, offset, limit })); }
+      catch (e) { return json({ error: String((e as Error).message) }, 400); }
+    }
+    if (p === "/__cd/tokens/usages" && req.method === "GET") {
+      const section = url.searchParams.get("section") ?? "";
+      const name = url.searchParams.get("name") ?? "";
+      if (!section || !name) return json({ error: "section and name are required" }, 400);
+      try { return json(tokenUsages(root, section, name)); }
+      catch (e) { return json({ error: String((e as Error).message) }, 400); }
+    }
+    if (p === "/__cd/tokens/preview" && req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body.section !== "string" || typeof body.name !== "string") return json({ ok: false, error: "Invalid token edit request" }, 400);
+      const r = previewTokenEdit(root, body);
+      return json(r, r.ok ? 200 : (r as { code?: string }).code === "conflict" ? 409 : 400);
+    }
+    if (p === "/__cd/tokens/edit" && req.method === "POST") {
+      if (via || remote) return json({ ok: false, error: "Token edits are available only in the local viewer" }, 403);
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body.section !== "string" || typeof body.name !== "string") return json({ ok: false, error: "Invalid token edit request" }, 400);
+      return serialEdit(project, () => {
+        const r = applyTokenEdit(root, body);
+        return json(r, r.ok ? 200 : (r as { code?: string }).code === "conflict" ? 409 : 400);
+      });
     }
     if (p === "/__cd/edit/info" && req.method === "POST") {
       const b = (await req.json()) as { file: string; cdId: string; uses?: string[] };

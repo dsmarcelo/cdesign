@@ -89,3 +89,84 @@ test("usage comments support multiline notes and warn once per undocumented sema
   tokens.initTailwind(root);
   expect(readFileSync(tokens.tailwindPath(root), "utf8")).toBe(original);
 });
+
+test("queryTokens paginates large projects, detects usages/dynamic matches, previews and safely edits (#47)", () => {
+  // 1) Tailwind CSS project with light/dark overrides, undocumented token, static + dynamic usages
+  const twRoot = fixture();
+  const many = Array.from({ length: 65 }, (_, i) => `  /* Swatch ${i} */\n  --color-swatch-${i}: #${String(100000 + i)};`).join("\n");
+  writeFileSync(tokens.tailwindPath(twRoot), `@import "tailwindcss";
+@theme {
+  /* Primary brand accent */
+  --color-brand: #2563eb;
+  --color-undoc: #ef4444;
+${many}
+}
+[data-theme="dark"] {
+  --color-brand: #60a5fa;
+}
+`);
+  mkdirSync(join(twRoot, "design/pages"), { recursive: true });
+  writeFileSync(join(twRoot, "design/pages/Home.tsx"), 'export default () => <div className="bg-brand text-brand">{`bg-${"brand"}`}</div>;\n');
+
+  const page1 = tokens.queryTokens(twRoot, { limit: 20, offset: 0 });
+  expect(page1.source).toBe("tailwind");
+  expect(page1.items).toHaveLength(20);
+  expect(page1.total).toBe(67);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.warnings.some((w) => w.includes("color/undoc"))).toBe(true);
+
+  const brandQ = tokens.queryTokens(twRoot, { q: "brand" });
+  expect(brandQ.items).toHaveLength(1);
+  expect(brandQ.items[0]).toMatchObject({ name: "brand", light: "#2563eb", dark: "#60a5fa", hasDarkOverride: true, usage: "Primary brand accent", undocumented: false });
+  expect(tokens.search(twRoot, ["brand"], 10)).toContain("#2563eb");
+
+  const usages = tokens.tokenUsages(twRoot, "color", "brand");
+  expect(usages.total).toBe(1);
+  expect(usages.matches[0].file).toBe("design/pages/Home.tsx");
+  expect(usages.incomplete).toBe(true);
+  expect(usages.note).toContain("dynamically");
+
+  // Preview leaves file byte-identical
+  const twBefore = readFileSync(tokens.tailwindPath(twRoot), "utf8");
+  const preTw = tokens.previewTokenEdit(twRoot, { section: "color", name: "brand", light: "#1d4ed8", dark: "#93c5fd", usage: "Updated brand accent", baseHash: brandQ.hash! });
+  expect(preTw.ok).toBe(true);
+  if (preTw.ok) expect(preTw.affectedFiles).toEqual(["design/tailwind.css"]);
+  expect(readFileSync(tokens.tailwindPath(twRoot), "utf8")).toBe(twBefore);
+
+  // Confirm updates tailwind.css and preserves description; stale hash detects conflict
+  const appliedTw = tokens.applyTokenEdit(twRoot, { section: "color", name: "brand", light: "#1d4ed8", dark: "#93c5fd", usage: "Updated brand accent", baseHash: brandQ.hash! });
+  expect(appliedTw.ok).toBe(true);
+  const twAfter = readFileSync(tokens.tailwindPath(twRoot), "utf8");
+  expect(twAfter).toContain("--color-brand: #1d4ed8");
+  expect(twAfter).toContain("--color-brand: #93c5fd");
+  expect(twAfter).toContain("Updated brand accent");
+  expect(tokens.applyTokenEdit(twRoot, { section: "color", name: "brand", light: "#000000", dark: "#ffffff", baseHash: brandQ.hash! })).toMatchObject({ ok: false, code: "conflict" });
+
+  // 2) Legacy JSON project: preview leaves byte-identical, confirm delegates to tokens.set() and rebuilds tokens.css
+  const jsonRoot = mkdtempSync(join(tmpdir(), "cdesign-tok-json-"));
+  roots.push(jsonRoot);
+  mkdirSync(join(jsonRoot, "design"), { recursive: true });
+  configure(jsonRoot, { mode: "html", tailwind: false });
+  tokens.init(jsonRoot);
+  tokens.set(jsonRoot, "color/ink", { light: "#111111", dark: "#fafafa", usage: "Main body copy" });
+
+  const jQ = tokens.queryTokens(jsonRoot, { q: "ink" });
+  expect(jQ.source).toBe("json");
+  expect(jQ.generatedFile).toBe("design/tokens.css");
+  expect(jQ.items[0]).toMatchObject({ name: "ink", light: "#111111", dark: "#fafafa", hasDarkOverride: true, usage: "Main body copy" });
+
+  const jsonBefore = readFileSync(tokens.tokensPath(jsonRoot), "utf8");
+  const cssBefore = readFileSync(tokens.cssPath(jsonRoot), "utf8");
+  const preJson = tokens.previewTokenEdit(jsonRoot, { section: "color", name: "ink", light: "#222222", dark: "#f5f5f5", usage: "Main body copy", baseHash: jQ.hash! });
+  expect(preJson.ok).toBe(true);
+  if (preJson.ok) expect(preJson.affectedFiles).toEqual(["design/tokens.json", "design/tokens.css"]);
+  expect(readFileSync(tokens.tokensPath(jsonRoot), "utf8")).toBe(jsonBefore);
+  expect(readFileSync(tokens.cssPath(jsonRoot), "utf8")).toBe(cssBefore);
+
+  const appliedJson = tokens.applyTokenEdit(jsonRoot, { section: "color", name: "ink", light: "#222222", dark: "#f5f5f5", usage: "Main body copy", baseHash: jQ.hash! });
+  expect(appliedJson.ok).toBe(true);
+  expect(readFileSync(tokens.tokensPath(jsonRoot), "utf8")).toContain("#222222");
+  expect(readFileSync(tokens.tokensPath(jsonRoot), "utf8")).toContain("Main body copy");
+  expect(readFileSync(tokens.cssPath(jsonRoot), "utf8")).toContain("--color-ink: #222222");
+  expect(readFileSync(tokens.cssPath(jsonRoot), "utf8")).toContain("--color-ink: #f5f5f5");
+});

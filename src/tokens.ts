@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import postcss from "postcss";
-import { readConfig } from "./project";
+import { projectFiles, readConfig } from "./project";
 
 // design/tokens.json uses the Claude Design shape:
 //   color:  { themes, tokens: [{ name, value: { light, dark }, usage }] }
@@ -374,4 +375,297 @@ export function sizeTokens(root: string): SizeToken[] {
   const doc = loadTokens(root), list = doc?.fontSize?.tokens ?? [];
   if (readConfig(root).tailwind) return list.length ? list.map((t) => tw(t.name.replace(/^font-/, ""), String(t.value))) : TW_SIZES.map(([n, v]) => tw(n, v));
   return list.map((t) => ({ name: t.name, value: String(t.value), var: `--${t.name}` }));
+}
+
+// ---------- visual token browser: incremental queries, usages, preview & safe edits (#47) ----------
+export type TokenRecord = {
+  section: string;
+  name: string;
+  varName: string;
+  value: string;
+  light?: string;
+  dark?: string;
+  hasDarkOverride?: boolean;
+  type?: { family?: string; fontSize?: string; lineHeight?: string; fontWeight?: string | number; letterSpacing?: string };
+  usage: string;
+  undocumented: boolean;
+  context?: string;
+  editable: boolean;
+};
+export type TokenQueryResult = {
+  source: "tailwind" | "json" | "none";
+  sourceFile: string | null;
+  generatedFile: string | null;
+  hash: string | null;
+  sections: { name: string; count: number }[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  items: TokenRecord[];
+  warnings: string[];
+};
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+function tokenRecords(root: string): { source: "tailwind" | "json" | "none"; sourceFile: string | null; generatedFile: string | null; hash: string | null; records: TokenRecord[] } {
+  if (hasTailwindTokens(root)) {
+    const raw = readFileSync(tailwindPath(root), "utf8");
+    const list = cssRows(root);
+    const byKey = new Map<string, TokenRecord>();
+    for (const r of list) {
+      const key = `${r.section}/${r.name}`;
+      const isDark = /dark/.test(r.context ?? "");
+      const vn = r.section === "color" ? `--color-${r.name}` : r.context === "@utility" ? `.type-${r.name}` : `--${r.name}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (r.section === "color") {
+          if (isDark) existing.dark = r.value;
+          else existing.light = r.value;
+          existing.hasDarkOverride = existing.light !== existing.dark;
+          existing.value = existing.hasDarkOverride ? `light ${existing.light}  dark ${existing.dark}` : (existing.light ?? r.value);
+        }
+        if (!existing.usage && r.usage) { existing.usage = r.usage; existing.undocumented = false; }
+        continue;
+      }
+      const rec: TokenRecord = {
+        section: r.section,
+        name: r.name,
+        varName: vn,
+        value: r.value,
+        usage: r.usage,
+        undocumented: !r.usage.trim(),
+        context: r.context,
+        editable: r.context !== "@utility",
+      };
+      if (r.section === "color") {
+        rec.light = r.value;
+        rec.dark = r.value;
+        rec.hasDarkOverride = false;
+      } else if (r.context === "@utility") {
+        const decl = (p: string) => r.value.match(new RegExp(`${p}\\s*:\\s*([^;]+)`))?.[1]?.trim();
+        rec.type = { family: decl("font-family"), fontSize: decl("font-size"), lineHeight: decl("line-height"), fontWeight: decl("font-weight"), letterSpacing: decl("letter-spacing") };
+      }
+      byKey.set(key, rec);
+    }
+    return { source: "tailwind", sourceFile: "design/tailwind.css", generatedFile: null, hash: sha(raw), records: [...byKey.values()] };
+  }
+  const doc = loadTokens(root);
+  if (!doc) return { source: "none", sourceFile: null, generatedFile: null, hash: null, records: [] };
+  const raw = readFileSync(tokensPath(root), "utf8");
+  const out: TokenRecord[] = [];
+  for (const t of doc.color?.tokens ?? []) {
+    const v = isThemed(t.value) ? t.value : { light: String(t.value), dark: String(t.value) };
+    out.push({
+      section: "color", name: t.name, varName: `--color-${t.name}`, value: fmt(t.value),
+      light: v.light, dark: v.dark, hasDarkOverride: v.light !== v.dark,
+      usage: t.usage ?? "", undocumented: !(t.usage ?? "").trim(), editable: true,
+    });
+  }
+  for (const s of FLAT) {
+    for (const t of doc[s]?.tokens ?? []) {
+      out.push({
+        section: s, name: t.name, varName: varName(s, t.name), value: fmt(t.value),
+        usage: t.usage ?? "", undocumented: !(t.usage ?? "").trim(), editable: true,
+      });
+    }
+  }
+  for (const s of styles(doc)) {
+    out.push({
+      section: "type", name: s.name, varName: `.type-${s.name}`,
+      value: `${s.family} ${s.fontSize}/${s.lineHeight} w${s.fontWeight}${s.letterSpacing ? ` ls ${s.letterSpacing}` : ""}`,
+      type: { family: doc.type?.families?.[s.family] ?? s.family, fontSize: s.fontSize, lineHeight: s.lineHeight, fontWeight: s.fontWeight, letterSpacing: s.letterSpacing },
+      usage: s.usage ?? "", undocumented: !(s.usage ?? "").trim(), editable: false,
+    });
+  }
+  return { source: "json", sourceFile: "design/tokens.json", generatedFile: "design/tokens.css", hash: sha(raw), records: out };
+}
+
+/** Targeted, paginated token query so large token files are never sent whole to the viewer. */
+export function queryTokens(root: string, opts: { q?: string; section?: string; offset?: number; limit?: number } = {}): TokenQueryResult {
+  const { source, sourceFile, generatedFile, hash, records } = tokenRecords(root);
+  const terms = (opts.q ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchedAll = terms.length
+    ? records.filter((r) => terms.every((t) => `${r.section} ${r.name} ${r.varName} ${r.value} ${r.usage}`.toLowerCase().includes(t)))
+    : records;
+  const counts = new Map<string, number>();
+  for (const r of matchedAll) counts.set(r.section, (counts.get(r.section) ?? 0) + 1);
+  const sections = [...counts.entries()].map(([name, count]) => ({ name, count }));
+  const filtered = opts.section ? matchedAll.filter((r) => r.section === opts.section) : matchedAll;
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? 50)));
+  const items = filtered.slice(offset, offset + limit);
+  const warnings = source === "none" ? [] : tokenWarnings(root);
+  return { source, sourceFile, generatedFile, hash, sections, total: filtered.length, offset, limit, hasMore: offset + items.length < filtered.length, items, warnings };
+}
+
+export type TokenUsageResult = {
+  matches: { file: string; line: number; text: string }[];
+  total: number;
+  truncated: boolean;
+  incomplete: boolean;
+  note: string;
+};
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Static usage scan across design/ pages, components and stylesheets; flags dynamic patterns as potentially incomplete. */
+export function tokenUsages(root: string, section: string, name: string, max = 50): TokenUsageResult {
+  const files = projectFiles(root, join(root, "design")).filter((f) =>
+    /\.(tsx|ts|jsx|js|html|css)$/.test(f) && f !== "design/tokens.css" && f !== "design/tailwind.css" && f !== "design/tokens.json"
+  );
+  const patterns: RegExp[] = [];
+  const esc = escapeRe(name);
+  if (section === "color") {
+    patterns.push(new RegExp(`--color-${esc}(?![\\w-])`));
+    patterns.push(new RegExp(`(?<![\\w-])(?:bg|text|border|ring|fill|stroke|outline|divide|decoration|accent|caret|from|via|to)-${esc}(?![\\w-])`));
+  } else if (section === "type") {
+    patterns.push(new RegExp(`(?<![\\w-])type-${esc}(?![\\w-])`));
+    patterns.push(new RegExp(`--${esc}(?![\\w-])`));
+  } else if (section === "fontSize") {
+    const short = escapeRe(name.replace(/^(?:font|text)-/, ""));
+    patterns.push(new RegExp(`--(?:text-${short}|${esc})(?![\\w-])`));
+    patterns.push(new RegExp(`(?<![\\w-])text-${short}(?![\\w-])`));
+  } else if (section === "radius") {
+    const short = escapeRe(name.replace(/^radius-/, ""));
+    patterns.push(new RegExp(`--(?:radius-${short}|${esc})(?![\\w-])`));
+    patterns.push(new RegExp(`(?<![\\w-])rounded-${short}(?![\\w-])`));
+  } else if (section === "spacing" || section === "size") {
+    const short = escapeRe(name.replace(/^(?:space|spacing|size)-/, ""));
+    patterns.push(new RegExp(`--${esc}(?![\\w-])`));
+    patterns.push(new RegExp(`(?<![\\w-])(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|w|h|size|space-x|space-y)-${short}(?![\\w-])`));
+  } else {
+    patterns.push(new RegExp(`--${esc}(?![\\w-])`));
+  }
+  const dynamicRe = /`[^`]*(?:--color-|--space-|--radius-|--text-|\b(?:bg|text|border|rounded|type)-)\$\{|\bvar\(\s*["'`][^"'`]*\$\{/;
+  const matches: { file: string; line: number; text: string }[] = [];
+  let total = 0, dynamicFiles = 0;
+  for (const file of files) {
+    let text: string;
+    try { text = readFileSync(join(root, file), "utf8"); } catch { continue; }
+    if (dynamicRe.test(text)) dynamicFiles++;
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (patterns.some((re) => re.test(lines[i]))) {
+        total++;
+        if (matches.length < max) matches.push({ file, line: i + 1, text: lines[i].trim().slice(0, 140) });
+      }
+    }
+  }
+  const incomplete = dynamicFiles > 0;
+  const note = incomplete
+    ? `Static scan only: ${dynamicFiles} file${dynamicFiles === 1 ? "" : "s"} build class or CSS variable names dynamically, so some usages may not appear.`
+    : "Static scan across design/ files. Dynamically constructed class or variable names are not detected.";
+  return { matches, total, truncated: total > matches.length, incomplete, note };
+}
+
+export type TokenEditInput = {
+  section: string;
+  name: string;
+  value?: string;
+  light?: string;
+  dark?: string;
+  usage?: string;
+  baseHash?: string;
+};
+export type TokenEditPreview = {
+  ok: true;
+  sourceFile: string;
+  affectedFiles: string[];
+  before: { value: string; light?: string; dark?: string; usage: string };
+  after: { value: string; light?: string; dark?: string; usage: string };
+  hash: string;
+} | { ok: false; code?: string; error: string };
+
+function updateTailwindCss(raw: string, req: TokenEditInput): { ok: true; next: string } | { ok: false; error: string } {
+  const ast = postcss.parse(raw);
+  const prop = req.section === "color" ? `--color-${req.name}` : `--${req.name}`;
+  let matched = 0, darkMatched = 0;
+  let firstNode: postcss.Declaration | null = null;
+  ast.walkDecls(prop, (d) => {
+    const isDark = d.parent?.type === "rule" && /dark/.test(d.parent.selector);
+    if (!firstNode && !isDark) firstNode = d;
+    if (req.section === "color") {
+      if (isDark && req.dark !== undefined) { d.value = req.dark.trim(); darkMatched++; matched++; }
+      else if (!isDark && req.light !== undefined) { d.value = req.light.trim(); matched++; }
+      else if (!isDark && req.value !== undefined) { d.value = req.value.trim(); matched++; }
+    } else if (req.value !== undefined) {
+      d.value = req.value.trim();
+      matched++;
+    }
+  });
+  if (!matched) return { ok: false, error: `Declaration ${prop} not found in design/tailwind.css` };
+  if (req.section === "color" && req.dark !== undefined && !darkMatched && req.dark.trim() !== (req.light ?? req.value ?? "").trim()) {
+    return { ok: false, error: `No dark-theme override block found for ${prop} in design/tailwind.css; add one in the stylesheet directly.` };
+  }
+  if (req.usage !== undefined && firstNode) {
+    const clean = req.usage.trim().replace(/\*\//g, "* /");
+    const prev = (firstNode as postcss.Declaration).prev();
+    if (prev?.type === "comment") {
+      if (clean) prev.text = clean;
+      else prev.remove();
+    } else if (clean) {
+      (firstNode as postcss.Declaration).before(postcss.comment({ text: clean }));
+    }
+  }
+  return { ok: true, next: ast.toString() };
+}
+
+/** Preview a token edit and its affected files without writing anything to disk. */
+export function previewTokenEdit(root: string, req: TokenEditInput): TokenEditPreview {
+  const { source, sourceFile, generatedFile, hash, records } = tokenRecords(root);
+  if (source === "none" || !sourceFile || !hash) return { ok: false, error: "No design token source found in this project." };
+  const rec = records.find((r) => r.section === req.section && r.name === req.name);
+  if (!rec) return { ok: false, error: `Token ${req.section}/${req.name} not found.` };
+  if (!rec.editable) return { ok: false, error: `Edit ${rec.varName} directly in ${sourceFile}.` };
+  if (req.baseHash && req.baseHash !== hash) return { ok: false, code: "conflict", error: `${sourceFile} changed on disk since you loaded it. Refresh tokens before saving.` };
+  const nextUsage = req.usage !== undefined ? req.usage.trim() : rec.usage;
+  if (req.section === "color") {
+    const light = (req.light ?? req.value ?? rec.light ?? "").trim();
+    const dark = (req.dark ?? req.value ?? rec.dark ?? light).trim();
+    if (!light || !dark) return { ok: false, error: "Color tokens require light and dark values." };
+    if (source === "tailwind") {
+      const check = updateTailwindCss(readFileSync(tailwindPath(root), "utf8"), { ...req, light, dark, usage: nextUsage });
+      if (!check.ok) return { ok: false, error: (check as { error: string }).error };
+    }
+    return {
+      ok: true, sourceFile, affectedFiles: generatedFile ? [sourceFile, generatedFile] : [sourceFile], hash,
+      before: { value: rec.value, light: rec.light, dark: rec.dark, usage: rec.usage },
+      after: { value: light === dark ? light : `light ${light}  dark ${dark}`, light, dark, usage: nextUsage },
+    };
+  }
+  const value = (req.value ?? rec.value).trim();
+  if (!value) return { ok: false, error: "Token value cannot be empty." };
+  if (source === "tailwind") {
+    const check = updateTailwindCss(readFileSync(tailwindPath(root), "utf8"), { ...req, value, usage: nextUsage });
+    if (!check.ok) return { ok: false, error: (check as { error: string }).error };
+  }
+  return {
+    ok: true, sourceFile, affectedFiles: generatedFile ? [sourceFile, generatedFile] : [sourceFile], hash,
+    before: { value: rec.value, usage: rec.usage },
+    after: { value, usage: nextUsage },
+  };
+}
+
+/** Apply a confirmed token edit, delegating legacy JSON writes to `set()` and guarding against external changes. */
+export function applyTokenEdit(root: string, req: TokenEditInput): { ok: true; message: string; hash: string; affectedFiles: string[] } | { ok: false; code?: string; error: string } {
+  const pre = previewTokenEdit(root, req);
+  if (!pre.ok) return pre as { ok: false; code?: string; error: string };
+  if (hasTailwindTokens(root)) {
+    const res = updateTailwindCss(readFileSync(tailwindPath(root), "utf8"), req);
+    if (!res.ok) return { ok: false, error: (res as { error: string }).error };
+    writeFileSync(tailwindPath(root), res.next);
+    return { ok: true, message: `Updated ${req.section}/${req.name} in design/tailwind.css`, hash: sha(res.next), affectedFiles: pre.affectedFiles };
+  }
+  const flags: Record<string, string> = {};
+  if (req.section === "color") {
+    if (pre.after.light) flags.light = pre.after.light;
+    if (pre.after.dark) flags.dark = pre.after.dark;
+  } else {
+    flags.value = pre.after.value;
+  }
+  if (req.usage !== undefined && req.usage.trim()) flags.usage = req.usage.trim();
+  const msg = set(root, `${req.section}/${req.name}`, flags);
+  if (!msg.startsWith("saved ")) return { ok: false, error: msg };
+  return { ok: true, message: msg, hash: sha(readFileSync(tokensPath(root), "utf8")), affectedFiles: pre.affectedFiles };
 }

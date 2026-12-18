@@ -5,6 +5,7 @@ import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewF
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopAbout, DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { Diagnostics } from "./Diagnostics";
+import { TokensDialog, type TokensRequest } from "./TokensDialog";
 import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
@@ -247,6 +248,7 @@ export function App() {
   const [missing, setMissing] = useState<Omit<ProjectInfo, "url">[]>([]);
   const [setup, setSetup] = useState<SetupRequest>({ seq: 0 });
   const [checkSeq, setCheckSeq] = useState(0);
+  const [tokensReq, setTokensReq] = useState<TokensRequest>({ seq: 0 });
 
   const [files, setFiles] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState("");
@@ -1223,6 +1225,13 @@ export function App() {
         dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id: e.data.id, text: typeof e.data.text === "string" ? e.data.text : undefined } }));
       }
       if (e.data?.cd === "palette" && e.source && allFrames().some((f) => f.contentWindow === e.source)) setPalette("search");
+      if (e.data?.cd === "tokens" && e.source && allFrames().some((f) => f.contentWindow === e.source)) {
+        setTokensReq((prev) => ({
+          seq: prev.seq + 1,
+          section: typeof e.data.section === "string" ? e.data.section : "",
+          query: typeof e.data.query === "string" ? e.data.query : "",
+        }));
+      }
       if (e.data?.cd === "sidebar" && e.source && allFrames().some((f) => f.contentWindow === e.source)) toggleLeft();
       if (e.data?.cd === "hash" && e.source === fr1Ref.current?.contentWindow && !mapRouteRef.current) {
         const value = typeof e.data.hash === "string" ? e.data.hash.slice(1) : "";
@@ -1428,6 +1437,7 @@ export function App() {
       { id: "map.toggle", label: "Switch between canvas and page", keys: ["m"], disabled: inMap && !cur ? "No page is open" : undefined, run: () => { if (inMap && cur) setCur(cur); else goMap(); } },
       { id: "sidebar.toggle", label: "Hide or show the sidebar", keys: ["mod+b"], run: toggleLeft },
       ...(isReact ? [{ id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } }] : []),
+      { id: "tokens.open", label: "Design tokens", run: () => setTokensReq((prev) => ({ seq: prev.seq + 1 })) },
       { id: "theme.toggle", label: "Toggle light/dark preview", run: toggleTheme },
       { id: "share.open", label: "Share screen", disabled: cur ? undefined : "No page is open", run: () => setShareSeq((s) => s + 1) },
       { id: "website.open", label: "Export website", run: () => setWebsiteSeq((s) => s + 1) },
@@ -2045,6 +2055,14 @@ export function App() {
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="7" cy="7" r="4.25" /><path d="m10.5 10.5 3 3" /></svg>
             <span>Search and commands</span>
           </button>
+          <button id="tokens-open" type="button" role="menuitem" onClick={() => { toolsPopoverRef.current?.hidePopover(); setTokensReq((prev) => ({ seq: prev.seq + 1 })); }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="5.5" cy="5.5" r="2.5" />
+              <circle cx="10.5" cy="10.5" r="2.5" />
+              <path d="M9.5 4.5h4M2.5 11.5h4" />
+            </svg>
+            <span>Design tokens</span>
+          </button>
           <button id="website" type="button" role="menuitem" onClick={() => setWebsiteSeq((s) => s + 1)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="2.5" width="12" height="11" rx="2" />
@@ -2122,6 +2140,7 @@ export function App() {
       />
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
       <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
+      <TokensDialog request={tokensReq} onToast={toast} />
     </>
   );
 }
