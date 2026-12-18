@@ -10,7 +10,7 @@ import { uiAsset } from "./ui";
 import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, readComments, readProjects, readTunnelConfig, readTunnelRuntime, update, writeProjects, writeTunnelRuntime, type Comment } from "./store";
 
 import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type WebsiteOptions } from "./export";
-import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
+import { publishWebsite, publishingStatus, shareFlow, updateShare, listShares, deleteShare } from "./publish";
 import { applyTokenEdit, colorTokens, previewTokenEdit, queryTokens, sizeTokens, tokenUsages } from "./tokens";
 import { checkWebsite, clearPublishStage, publishStage, stagedPublisher } from "./readiness";
 import { applyEdit, editInfo } from "./edit";
@@ -698,7 +698,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         return json({directory:result.directory,url:`http://127.0.0.1:${server.port}/${options.name}/`});
       } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);clearPublishStage(root);}
     }
-    if (p === "/__cd/shares" || p === "/__cd/shares/delete") {
+    if (p === "/__cd/shares" || p === "/__cd/shares/update" || p === "/__cd/shares/delete") {
       if (via || remote) return json({error:"Sharing is available only in the local viewer"},403);
       if (p === "/__cd/shares" && req.method === "GET") { const status = publishingStatus(root); return json({configured:status.configured, origin:status.origin, setup:status.setup, shares:listShares(root)}); }
       if (req.method !== "POST") return json({error:"Method not allowed"},405);
@@ -706,10 +706,11 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       if (websiteJobs.has(root)) return json({error:"An export or publication is already running for this project"},409);
       websiteJobs.add(root);
       try {
-        const b = await req.json() as {page?: unknown; name?: unknown};
+        const b = await req.json() as {flowId?: unknown; name?: unknown};
         if (p.endsWith("/delete")) { if (typeof b.name !== "string") return json({error:"Invalid share"},400); await deleteShare(root, b.name); return json({ok:true}); }
-        if (typeof b.page !== "string") return json({error:"Invalid page"},400);
-        return json(await shareScreen(root, b.page));
+        if (p.endsWith("/update")) { if (typeof b.name !== "string") return json({error:"Invalid share"},400); return json(await updateShare(root, b.name)); }
+        if (typeof b.flowId !== "string") return json({error:"Invalid flow"},400);
+        return json(await shareFlow(root, b.flowId));
       } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);}
     }
     if (p === "/__cd/files") return json(listPages(root));

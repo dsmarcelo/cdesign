@@ -378,16 +378,20 @@ export function WebsiteDialog({
 type ShareInfo = {
   configured: boolean;
   setup: string;
-  shares: { name: string; page: string; url: string; publishedAt: string }[];
+  shares: { name: string; url: string; publishedAt: string; flowId?: string; flowTitle?: string; pages?: string[]; page?: string }[];
 };
+
+/** Base design/pages files of a flow's frames, in frame order. An estimate for the dialog; `shareFlow` decides which pages are published. */
+const flowPages = (flow: { frames: { page: string }[] } | null) =>
+  [...new Set((flow?.frames ?? []).map((f) => f.page.split("#")[0]))].filter((p) => /^design\/pages\/.+\.(html|tsx)$/.test(p));
 
 export function ShareDialog({
   openSeq,
-  cur,
+  flow,
   onToast,
 }: {
   openSeq: number;
-  cur: string | null;
+  flow: { id: string; title: string; frames: { page: string }[] } | null;
   onToast: (t: string) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -399,7 +403,8 @@ export function ShareDialog({
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const armedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const page = cur && /^design\/pages\/.+\.(html|tsx)$/.test(cur) ? cur : null;
+  const pages = flowPages(flow);
+  const canShare = !!flow && pages.length > 0;
 
   const copyUrl = (url: string) =>
     navigator.clipboard.writeText(url).then(
@@ -449,34 +454,38 @@ export function ShareDialog({
       }}
     >
       <div id="share-box">
-        <h2 id="share-title">Share screen</h2>
+        <h2 id="share-title">Share flow</h2>
         <p id="share-page">
-          {page ? "Open screen: " + page.replace("design/pages/", "") : "Open a page from design/pages to share it."}
+          {!flow
+            ? "Open a flow to share it."
+            : canShare
+              ? `Flow: ${flow.title} · ${pages.length} page${pages.length === 1 ? "" : "s"}`
+              : `Flow: ${flow.title} has no pages from design/pages to share.`}
         </p>
         <div>
           <button
             id="share-create"
             className="go"
-            disabled={busy || !page || !info?.configured}
+            disabled={busy || !canShare || !info?.configured}
             onClick={() =>
               run(async () => {
                 setNewUrl("");
-                setStatus({ text: "Building and publishing this screen… usually 10–30 seconds.", spin: true });
+                setStatus({ text: "Building and publishing this flow… usually 10–30 seconds.", spin: true });
                 const r = await fetch("/__cd/shares", {
                   method: "POST",
                   headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ page }),
+                  body: JSON.stringify({ flowId: flow!.id }),
                 });
                 const j = await r.json();
                 if (!r.ok) throw Error(j.error);
                 setNewUrl(j.url);
-                setStatus({ text: "Link ready. Anyone with it can view this screen.", spin: false });
+                setStatus({ text: "Link ready. Anyone with it can view this flow.", spin: false });
                 copyUrl(j.url);
                 setTimeout(() => urlInputRef.current?.select(), 0);
               })
             }
           >
-            Create link for this screen
+            Create link for this flow
           </button>
         </div>
         <p id="share-status" role="status" aria-live="polite">
@@ -512,7 +521,7 @@ export function ShareDialog({
             info.shares.map((share) => (
               <li key={share.name}>
                 <div className="info">
-                  <b title={share.page}>{share.page.replace("design/pages/", "")}</b>
+                  <b title={share.pages?.join("\n") ?? share.page}>{share.flowTitle ?? share.page?.replace("design/pages/", "")}</b>
                   <small title={share.url}>
                     {new Date(share.publishedAt).toLocaleString()} · {share.url}
                   </small>
@@ -532,6 +541,27 @@ export function ShareDialog({
                     Open
                   </button>
                 </a>
+                {share.flowId && (
+                  <button
+                    type="button"
+                    disabled={busy || !info?.configured}
+                    onClick={() =>
+                      run(async () => {
+                        setStatus({ text: "Updating shared flow… usually 10–30 seconds.", spin: true });
+                        const r = await fetch("/__cd/shares/update", {
+                          method: "POST",
+                          headers: { "content-type": "application/json" },
+                          body: JSON.stringify({ name: share.name }),
+                        });
+                        const j = await r.json();
+                        if (!r.ok) throw Error(j.error);
+                        setStatus({ text: "Flow updated. The existing link now serves the latest pages.", spin: false });
+                      })
+                    }
+                  >
+                    Update
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`del${armedDel === share.name ? " sure" : ""}`}
@@ -565,7 +595,7 @@ export function ShareDialog({
             ))
           )}
         </ul>
-        <p>Anyone with a link can view that one screen, and it cannot navigate elsewhere. Delete a link to take it offline.</p>
+        <p>Anyone with a link can view the pages of that flow and move between them; links to other pages do nothing. Delete a link to take it offline.</p>
         <footer>
           <button id="share-close" type="button" onClick={() => dialogRef.current?.close()}>
             Close

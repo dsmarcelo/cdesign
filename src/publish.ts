@@ -3,9 +3,12 @@ import { join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { homeDir } from "./store";
 import { exportWebsite, websiteName, websitePages, saveWebsite, type WebsiteOptions } from "./export";
+import { baseFile, readFlow } from "./flows";
 
 type PublisherConfig = { directory: string; origin: string; projectId: string; orgId: string };
-type Published = { root: string; url: string; publishedAt: string; deployment: string; share?: { page: string } };
+type Published = { root: string; url: string; publishedAt: string; deployment: string; share?: ShareMeta };
+/** A shared flow; `{ page }` is the older single-screen share, still listed and deletable. */
+type ShareMeta = { flowId: string; flowTitle: string; pages: string[]; start: string } | { page: string };
 export const publisherDirectory = () => join(homeDir(), "publisher");
 const configuration = () => join(homeDir(), "publisher.json");
 const read = <T>(path: string, fallback: T): T => existsSync(path) ? JSON.parse(readFileSync(path,"utf8")) : fallback;
@@ -111,7 +114,7 @@ async function deployStatic(config: PublisherConfig, records: Records, job: stri
   return { deployment: deploymentURL(result), staticDir };
 }
 
-export async function publishWebsite(root: string, options: WebsiteOptions, run = vercelCommand, share?: { page: string }) {
+export async function publishWebsite(root: string, options: WebsiteOptions, run = vercelCommand, share?: ShareMeta) {
   websiteName(options.name);
   return withPublisher(async (config, records, job) => {
     if (records[options.name] && records[options.name].root !== root) throw new Error(`Website name ${options.name} belongs to another local project; choose another name`);
@@ -124,13 +127,13 @@ export async function publishWebsite(root: string, options: WebsiteOptions, run 
     rmSync(previous,{recursive:true,force:true}); if(existsSync(snapshot))renameSync(snapshot,previous); renameSync(next,snapshot);
     records[options.name] = published;
     writeRecords(config, records);
-    if (!options.locked) saveWebsite(root, options);
+    if (!share) saveWebsite(root, options);
     return published;
   });
 }
 
-export type Share = { name: string; url: string; page: string; publishedAt: string };
-const shareOf = (name: string, p: Published): Share => ({name, url:p.url, page:p.share!.page, publishedAt:p.publishedAt});
+export type Share = { name: string; url: string; publishedAt: string } & ShareMeta;
+const shareOf = (name: string, p: Published): Share => ({name, url:p.url, publishedAt:p.publishedAt, ...p.share!});
 export function listShares(root: string): Share[] {
   const config = publisherConfig();
   if (!config) return [];
@@ -138,11 +141,34 @@ export function listShares(root: string): Share[] {
     .map(([name, p]) => shareOf(name, p)).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
 }
 
-/** Publish one page as an unlisted, navigation-locked site at an unguessable address. */
-export async function shareScreen(root: string, page: string, run = vercelCommand): Promise<Share> {
-  if (!websitePages(realpathSync(root)).includes(page)) throw new Error("Only pages in design/pages can be shared. Open a page first.");
-  const name = "s-" + randomBytes(8).toString("hex");
-  return shareOf(name, await publishWebsite(root, {name, start:page, pages:[page], locked:true}, run, {page}));
+/** What a share of the flow publishes right now: its unique design/pages files in frame order. */
+function resolveFlowShare(root: string, flowId: string) {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(flowId) || !existsSync(join(root, "design/flows", `${flowId}.json`))) throw new Error(`Flow not found: ${flowId}`);
+  const flow = readFlow(root, flowId);
+  if (flow.errors.some(e => e.startsWith("invalid JSON"))) throw new Error(`Flow ${flowId} is not valid: ${flow.errors[0]}`);
+  const available = websitePages(realpathSync(root));
+  const pages = [...new Set(flow.frames.map(f => baseFile(f.page)))].filter(p => available.includes(p));
+  if (!pages.length) throw new Error("This flow has no pages from design/pages to share.");
+  return { flowId, flowTitle: flow.title, pages, start: pages[0] };
+}
+
+async function publishFlowShare(root: string, name: string, flowId: string, run: typeof vercelCommand): Promise<Share> {
+  const share = resolveFlowShare(root, flowId);
+  return shareOf(name, await publishWebsite(root, {name, start:share.start, pages:share.pages, unlisted:true}, run, share));
+}
+
+/** Publish the design/pages pages of one flow as an unlisted site at an unguessable address. Links to pages outside the flow become no-ops. */
+export async function shareFlow(root: string, flowId: string, run = vercelCommand): Promise<Share> {
+  return publishFlowShare(root, "s-" + randomBytes(8).toString("hex"), flowId, run);
+}
+
+/** Republish a shared flow at its existing address; a failure leaves the live version and its record as they were. */
+export async function updateShare(root: string, name: string, run = vercelCommand): Promise<Share> {
+  websiteName(name);
+  const config = publisherConfig();
+  const record = config && read<Records>(join(config.directory,"sites.json"),{})[name];
+  if (!record?.share || record.root !== root || !("flowId" in record.share)) throw new Error("Shared flow link not found");
+  return publishFlowShare(root, name, record.share.flowId, run);
 }
 
 /** Redeploy without the share, then drop its snapshot; a failed deployment leaves it live and listed. */
