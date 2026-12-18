@@ -337,9 +337,6 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .cv-guide.y{height:calc(1px / var(--z,1))}
 .cv-marquee{position:absolute;z-index:6;pointer-events:none;border:calc(1.5px / var(--z,1)) solid #0d99ff;background:rgba(13,153,255,.14)}
 .frame-badge{flex:none;padding:0 .4em;border-radius:.35em;background:rgba(255,255,255,.1);color:var(--v-text-2);font-size:.82em;font-weight:500}
-.cv-dims{display:inline-flex;align-items:center;gap:4px}
-.cv-dims input{width:56px;height:24px;padding:0 5px;border:1px solid rgba(255,255,255,.14);border-radius:var(--v-r-s);background:#000;color:var(--v-text);font:11.5px ui-monospace,monospace;font-variant-numeric:tabular-nums}
-.cv-align-grp{display:inline-flex;gap:2px}
 .flow-save{flex:none;display:flex;align-items:center;gap:6px;margin:0 8px;font-size:12px;color:var(--muted,#888);white-space:nowrap}
 .flow-save.unsaved,.flow-save.conflict,.flow-save.invalid{color:#c2410c}
 .flow-save button{font:inherit;padding:2px 8px;border-radius:6px;border:1px solid currentColor;background:none;color:inherit;cursor:pointer}

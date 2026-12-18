@@ -1,14 +1,10 @@
 import {
   FlowHistory,
-  alignFrames,
-  distributeFrames,
   legalPlacement,
   marqueeSelect,
   moveGroup,
   resizeGroup,
   snapMove,
-  type AlignMode,
-  type DistributeAxis,
   type SnapGuide,
 } from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
@@ -228,8 +224,6 @@ export function Canvas({
   onElementSelect,
   onOpen,
   onSave,
-  otherFlows,
-  onMoveToFlow,
   onToast,
   onFrameLoad,
   onNewTab,
@@ -253,8 +247,6 @@ export function Canvas({
   onElementSelect: (element: BoardElement | null) => void;
   onOpen: (page: string) => void;
   onSave: (flow: string, frames: FlowFrame[], previous: FlowFrame[]) => void;
-  otherFlows?: { id: string; title: string }[];
-  onMoveToFlow?: (sourceId: string, targetId: string, frameIds: string[]) => Promise<boolean>;
   onToast?: (msg: string) => void;
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onNewTab: () => void;
@@ -291,9 +283,6 @@ export function Canvas({
   const marqueeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const historyRef = useRef(new FlowHistory<FlowFrame>());
   const [, setHistTick] = useState(0);
-  const [lockedIds, setLockedIds] = useState<Set<string>>(() => new Set());
-  const [dimW, setDimW] = useState("");
-  const [dimH, setDimH] = useState("");
   const [reviewBoxes, setReviewBoxes] = useState<Box[]>([]);
   const reviewCamera = useRef<number | null>(null);
   const [hover, setHover] = useState<Box | null>(null);
@@ -320,27 +309,6 @@ export function Canvas({
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
   const cameraKey = `cd-cv-camera:${flowId}`;
-  const lockKey = `cd-cv-locked:${flowId}`;
-
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(lsGet(lockKey) || "[]");
-      setLockedIds(new Set(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : []));
-    } catch { setLockedIds(new Set()); }
-  }, [lockKey]);
-
-  const toggleLockSelected = () => {
-    if (!selectedFrameIds.length) return;
-    const allLocked = selectedFrameIds.every((id) => lockedIds.has(id));
-    const next = new Set(lockedIds);
-    for (const id of selectedFrameIds) {
-      if (allLocked) next.delete(id);
-      else next.add(id);
-    }
-    setLockedIds(next);
-    if (flowId) lsSet(lockKey, JSON.stringify([...next]));
-  };
-
   /** The server copy wins unless the user is mid-drag; our own saves come back identical. */
   useEffect(() => {
     if (busy.current) return;
@@ -722,7 +690,7 @@ export function Canvas({
     const keptGroup = ids.has(id);
     if (!keptGroup) ids.clear();
     ids.add(id);
-    const movable = [...ids].filter((fid) => !lockedIds.has(fid));
+    const movable = [...ids];
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     let moved = false;
     dragged.current = false;
@@ -780,12 +748,8 @@ export function Canvas({
     const x0 = e.clientX, y0 = e.clientY;
     const initial = framesRef.current;
     const targets = selectedFrameIds.includes(id) && selectedFrameIds.length > 1
-      ? selectedFrameIds.filter((fid) => !lockedIds.has(fid))
-      : lockedIds.has(id) ? [] : [id];
-    if (!targets.length) {
-      onToast?.("Locked frame cannot resize.");
-      return;
-    }
+      ? selectedFrameIds
+      : [id];
     busy.current = true;
     document.body.classList.add("drag");
     const move = (m: PointerEvent) => {
@@ -850,12 +814,6 @@ export function Canvas({
 
   const selectedFrameIds = useMemo(() => [...new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId))], [picks]);
 
-  useEffect(() => {
-    const first = frames.find((f) => f.id === selectedFrameIds[0]);
-    setDimW(first ? String(first.w) : "");
-    setDimH(first ? String(first.h) : "");
-  }, [selectedFrameIds, frames]);
-
   const sharedFiles = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of frames) {
@@ -889,46 +847,10 @@ export function Canvas({
   };
 
   const nudgeSelected = (dx: number, dy: number) => {
-    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
-    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
+    if (!selectedFrameIds.length) return;
     const initial = framesRef.current;
-    const res = moveGroup(initial, movable, dx, dy);
+    const res = moveGroup(initial, selectedFrameIds, dx, dy);
     if (!res.ok) { onToast?.("reason" in res ? res.reason : "Blocked by a nearby frame."); return; }
-    setFrames(res.frames);
-    save(res.frames, initial);
-  };
-
-  const alignSelected = (alignMode: AlignMode) => {
-    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
-    if (movable.length < 2) { onToast?.("Select at least two unlocked frames to align."); return; }
-    const initial = framesRef.current;
-    const res = alignFrames(initial, movable, alignMode);
-    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Alignment blocked."); return; }
-    setFrames(res.frames);
-    save(res.frames, initial);
-  };
-
-  const distributeSelected = (axis: DistributeAxis) => {
-    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
-    if (movable.length < 3) { onToast?.("Select at least three unlocked frames to distribute."); return; }
-    const initial = framesRef.current;
-    const res = distributeFrames(initial, movable, axis);
-    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Distribution blocked."); return; }
-    setFrames(res.frames);
-    save(res.frames, initial);
-  };
-
-  const applyCustomSize = () => {
-    const w = Number(dimW), h = Number(dimH);
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 200 || h < 200 || w > 4000 || h > 4000) {
-      onToast?.("Dimensions must be between 200 and 4000 px.");
-      return;
-    }
-    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
-    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
-    const initial = framesRef.current;
-    const res = resizeGroup(initial, movable, { w, h });
-    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Resize blocked."); return; }
     setFrames(res.frames);
     save(res.frames, initial);
   };
@@ -1549,7 +1471,6 @@ export function Canvas({
                             <span className="frame-name" title={sharedFiles.has(splitState(f.page)[0]) ? `${f.page} (shared source: edits affect all frames using this file)` : f.page} role="button" tabIndex={0} aria-pressed={sel}
                               onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
                             >{frameTitle(f)}</span>
-                            {lockedIds.has(f.id) && <span className="frame-badge" title="Frame is locked">Locked</span>}
                             {sharedFiles.has(splitState(f.page)[0]) && <span className="frame-badge" title="Shares the same source file with another frame">Shared</span>}
                           </>
                         )}
