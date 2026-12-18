@@ -252,6 +252,8 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       return;
     }
     if (mapsOnly) {
+      // Keep the pan and pinch origins clear of frames across headless Chrome defaults.
+      await cmd("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
       put("design/pages/Unassigned.html", "<main><h1>Unassigned page</h1></main>");
       put("design/pages/AnotherFlow.html", "<main><h1>Another flow</h1></main>");
       put("design/components/ui/FilterDialog.tsx", "export function Preview(){return <dialog open>Filters</dialog>}");
@@ -310,6 +312,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       const fitZoom = Number(await zoom());
       const {x, y} = await ev(`(() => { const r = document.querySelector('.cv-viewport').getBoundingClientRect(); return {x: Math.round(r.left + 40), y: Math.round(r.top + 60)}; })()`);
       // Dragging the empty canvas pans it; a two-finger pinch zooms.
+      expect(await ev(`document.elementFromPoint(${x}, ${y})?.matches('.cv-viewport')`)).toBe(true);
       const beforeDrag = await camera();
       await cmd("Input.dispatchMouseEvent", {type: "mouseMoved", x, y});
       await cmd("Input.dispatchMouseEvent", {type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1});

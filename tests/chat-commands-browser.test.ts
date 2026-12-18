@@ -99,7 +99,8 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     await until(() => ev("document.querySelector('#palette[open] input') === document.activeElement"));
     await key("Escape");
     await ev("document.querySelector('#palette').close()"); // a scripted Escape does not dismiss a native dialog
-    await until(() => ev("document.activeElement === document.querySelector('#chat textarea')"));
+    // Native focus returns before the queued close handler clears the search view.
+    await until(() => ev("!document.querySelector('#palette input') && document.activeElement === document.querySelector('#chat textarea')"));
     await palette("document.querySelector('#fr').contentDocument", "h1");
     await until(() => ev("document.querySelector('#palette').open"));
   } finally {
