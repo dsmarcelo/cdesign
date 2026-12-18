@@ -65,7 +65,7 @@ test.skipIf(!chrome)("browser: keyboard setup from an empty folder to a first pr
     await key("Escape", 27);
 
     // desktop: the native picker supplies the folder; a broken config is fixed without picking again
-    await b.cmd("Page.addScriptToEvaluateOnNewDocument", { source: `if (window === top) { window.__picks = 0; window.cdesignDesktop = { pickFolder: async () => (window.__picks++, ${JSON.stringify(native)}), installCli: async () => ({ ok: true, message: "" }), getUpdateState: async () => null, checkForUpdates: async () => null, quitAndInstall: async () => false, onUpdateState: () => () => {}, openExternal: async () => {} }; }` });
+    await b.cmd("Page.addScriptToEvaluateOnNewDocument", { source: `if (window === top) { window.__picks = 0; window.cdesignDesktop = { pickFolder: async () => (window.__picks++, ${JSON.stringify(native)}), installCli: async () => ({ ok: true, message: "" }), openLogs: async () => {}, getInfo: async () => ({ version: "1.2.3" }), getUpdateState: async () => null, checkForUpdates: async () => null, quitAndInstall: async () => false, onUpdateState: () => () => {}, openExternal: async () => {} }; }` });
     await b.open(daemon.base + "/", "document.querySelector('#project-tools [role=menuitem]')");
     await openSetup();
     await wait("document.querySelector('#setup-error')?.textContent.includes('Invalid design/cdesign.json')");

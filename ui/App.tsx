@@ -3,7 +3,7 @@ import { ChatPane, type ChatScope } from "./Chat";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
-import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
+import { DesktopAbout, DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { Diagnostics } from "./Diagnostics";
 import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
@@ -1831,6 +1831,7 @@ export function App() {
             ))}
             <button onClick={() => addFolder()}>Add folder…</button>
             <InstallCliButton />
+            <DesktopAbout />
           </>
         )}
       </div>

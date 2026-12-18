@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { probeDaemon, shutdownDaemon, spawnSidecar, startDaemon, type DaemonHandle } from "../electron/daemon";
+import { ensureDaemon, probeDaemon, shutdownDaemon, spawnSidecar, startDaemon, type DaemonHandle } from "../electron/daemon";
 
 const cli = join(import.meta.dir, "..", "src", "cli.ts");
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -42,6 +42,24 @@ describe("desktop daemon lifecycle", () => {
     expect(await until(() => !alive(pid))).toBe(true);
     expect(await probeDaemon(handle.port)).toBeNull();
   }, 30_000);
+
+  test("keeps a healthy daemon, replaces a stopped one and keeps its log", async () => {
+    const home = newHome();
+    const first = await ensureDaemon(null, deps(home));
+    cleanups.push(() => first.stop());
+    expect(await ensureDaemon(first, deps(home))).toBe(first);
+    await first.stop();
+    const second = await ensureDaemon(first, deps(home));
+    cleanups.push(() => second.stop());
+    expect(second.owned).toBe(true);
+    expect(existsSync(join(home, "daemon.log.1"))).toBe(true);
+  });
+
+  test("a runtime that cannot be launched fails instead of crashing", async () => {
+    const home = newHome();
+    const broken = { ...deps(home), spawn: () => spawnSidecar({ bun: join(home, "no-bun"), cli, resources: home, homeDir: home }) };
+    await expect(startDaemon(broken)).rejects.toThrow("did not start");
+  });
 
   test("attaches to a running daemon and leaves it alive on quit", async () => {
     const home = newHome();

@@ -45,9 +45,12 @@ export async function startDaemon(deps: DaemonDeps): Promise<DaemonHandle> {
 
   const child = deps.spawn();
   let exited = false;
-  child.once("exit", () => {
-    exited = true;
-  });
+  // A missing runtime only emits "error"; unhandled, that would take the app down instead of offering a retry.
+  for (const event of ["exit", "error"]) {
+    child.once(event, () => {
+      exited = true;
+    });
+  }
   const deadline = Date.now() + (deps.timeoutMs ?? 20_000);
   while (Date.now() < deadline && !exited) {
     const port = recordedPort(deps.homeDir);
@@ -67,6 +70,12 @@ export async function startDaemon(deps: DaemonDeps): Promise<DaemonHandle> {
   }
   if (!exited) child.kill();
   throw new Error("The cdesign daemon did not start (see daemon.log in the cdesign home folder).");
+}
+
+/** The current daemon while it answers; otherwise attaches or spawns again. */
+export async function ensureDaemon(current: DaemonHandle | null, deps: DaemonDeps): Promise<DaemonHandle> {
+  if (current && (await deps.probe(current.port))) return current;
+  return startDaemon(deps);
 }
 
 function waitForExit(child: ChildProcess, ms: number): Promise<void> {
@@ -108,7 +117,10 @@ export async function shutdownDaemon(port: number): Promise<void> {
 /** Spawns `bun cli.ts daemon` tied to this process: no idle exit, and it stops when the app dies. */
 export function spawnSidecar(opts: { bun: string; cli: string; resources: string; homeDir: string; port?: number; env?: NodeJS.ProcessEnv }): ChildProcess {
   fs.mkdirSync(opts.homeDir, { recursive: true });
-  const log = fs.openSync(path.join(opts.homeDir, "daemon.log"), "w");
+  const logFile = path.join(opts.homeDir, "daemon.log");
+  // A restart or retry must not erase the log that explains why it was needed.
+  if (fs.existsSync(logFile)) fs.renameSync(logFile, `${logFile}.1`);
+  const log = fs.openSync(logFile, "w");
   try {
     return spawn(opts.bun, [opts.cli, "daemon", ...(opts.port === undefined ? [] : ["--port", String(opts.port)])], {
       stdio: ["ignore", log, log],

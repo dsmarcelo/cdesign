@@ -5,6 +5,7 @@ const bridge: CdesignDesktopBridge = {
   getInfo: () => ipcRenderer.invoke("cdesign:get-info"),
   pickFolder: () => ipcRenderer.invoke("cdesign:pick-folder"),
   installCli: () => ipcRenderer.invoke("cdesign:install-cli"),
+  openLogs: () => ipcRenderer.invoke("cdesign:open-logs"),
   getUpdateState: () => ipcRenderer.invoke("cdesign:update-get-state"),
   checkForUpdates: () => ipcRenderer.invoke("cdesign:update-check"),
   quitAndInstall: () => ipcRenderer.invoke("cdesign:update-install"),
