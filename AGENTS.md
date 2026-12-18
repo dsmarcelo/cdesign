@@ -39,6 +39,7 @@ src/
   flows.ts      flows = canvas tabs (design/flows/<id>.json: frames with page, x/y, w/h): `cdesign flows`, MCP flows, viewer `/__cd/flows`
   edit.ts       direct style editing of elements, addressed by file + data-cd-id
   starter.ts    the viewer's "Create a first page" (`/__cd/starter`); setup UI is `ui/ProjectSetup.tsx`
+  diagnose.ts   read-only project checks behind `cdesign check` and `/__cd/diagnostics` (viewer: `ui/Diagnostics.tsx`)
   history.ts    per-project undo/redo stacks of those edits (`/__cd/edit/{undo,redo}[/discard]`, 50 steps, in daemon memory)
   tokens.ts     tokens.json / Tailwind `@theme` tokens: search, show, set, rm, build, export
   context.ts    compact `open` directions and `context` list/find/get/for retrieval

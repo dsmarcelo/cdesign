@@ -117,7 +117,7 @@ const tools = [
   },
   {
     name: "run",
-    description: 'Run any other cdesign command, for example "tokens search danger border", "tokens set color/x --light #fff --usage \\"…\\"", "check", "comments", "context", "init".',
+    description: 'Run any other cdesign command, for example "tokens search danger border", "tokens set color/x --light #fff --usage \\"…\\"", "check --json" (diagnose config, builds, flows, previews and tokens), "comments", "context", "init".',
     inputSchema: { type: "object", properties: { args: { type: "string", description: "Arguments after `cdesign`" } }, required: ["args"] },
   },
 ];

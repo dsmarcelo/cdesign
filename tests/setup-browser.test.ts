@@ -58,6 +58,12 @@ test.skipIf(!chrome)("browser: keyboard setup from an empty folder to a first pr
     await b.ev("document.querySelector('.cv-empty button').click()");
     await wait("document.querySelector('#map iframe')?.contentDocument?.querySelector('h1')?.textContent === 'Home'");
 
+    await b.ev("[...document.querySelectorAll('#project-tools [role=menuitem]')].find(n => n.textContent === 'Check project').click()");
+    await wait("/No errors or warnings|\\d+ (error|warning)/.test(document.querySelector('#check-dialog [role=status]')?.textContent)");
+    expect(await b.ev("document.querySelector('#check-dialog').open && !document.querySelector('#check-dialog li[data-severity=error]')")).toBe(true);
+    if (shot) writeFileSync(join(shot, "check.png"), await b.screenshot());
+    await key("Escape", 27);
+
     // desktop: the native picker supplies the folder; a broken config is fixed without picking again
     await b.cmd("Page.addScriptToEvaluateOnNewDocument", { source: `if (window === top) { window.__picks = 0; window.cdesignDesktop = { pickFolder: async () => (window.__picks++, ${JSON.stringify(native)}), installCli: async () => ({ ok: true, message: "" }), getUpdateState: async () => null, checkForUpdates: async () => null, quitAndInstall: async () => false, onUpdateState: () => () => {}, openExternal: async () => {} }; }` });
     await b.open(daemon.base + "/", "document.querySelector('#project-tools [role=menuitem]')");

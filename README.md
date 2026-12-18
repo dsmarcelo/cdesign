@@ -72,7 +72,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `flows [list\|show <id>\|check\|new <id> [--title t]\|add <id> <page[#state]> [--title t] [--stack <frame>]\|stack <id> <frame> <page[#state]> [--title t] [--rationale r]\|rm <id> <frame\|page>]` | Canvas tabs in `design/flows/<id>.json`: place pages as frames or stack variations onto an existing frame |
 | `init [dir]` | Scaffold the `design/` structure |
 | `tokens <sub>` | Search, show, set, remove, build and export tokens |
-| `check` | Verify tokens and components are defined and documented |
+| `check [root] [--fix] [--json]` | Diagnose configuration, page builds, flow references, previews, tokens and documentation. Each finding has a severity (`error`, `warning`, `info`) and a recovery step; errors and warnings exit 1, `info` (missing browser or agent CLI) does not. The viewer shows the same results under **Check project** |
 | `skills [get <name>]` | List available skills, or read one |
 | `context [list\|find <words>\|get <id>\|for <path>\|component <name>] [--offset n]` | Discover guidance, read a topic/contract, map dependencies or list component usage and preview paths. `--full` opts into legacy inventories |
 | `serve [dir] [--port n]` | Run the viewer in the foreground (it normally starts by itself) |

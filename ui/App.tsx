@@ -4,6 +4,7 @@ import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
+import { Diagnostics } from "./Diagnostics";
 import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
@@ -233,6 +234,7 @@ export function App() {
   const [remote, setRemote] = useState(false);
   const [missing, setMissing] = useState<Omit<ProjectInfo, "url">[]>([]);
   const [setup, setSetup] = useState<SetupRequest>({ seq: 0 });
+  const [checkSeq, setCheckSeq] = useState(0);
 
   const [files, setFiles] = useState<string[]>([]);
   const [fileFilter, setFileFilter] = useState("");
@@ -1360,6 +1362,7 @@ export function App() {
     <>
       <UpdateDialog dialogRef={updateDialogRef} message={updateMessage} />
       <ProjectSetup request={setup} />
+      <Diagnostics openSeq={checkSeq} />
 
       {conn !== "connected" && conn !== "connecting" && (
         <div className={`conn-status ${conn}`} role="status" aria-live="polite">
@@ -1887,6 +1890,12 @@ export function App() {
             <button type="button" role="menuitem" onClick={() => addFolder()}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
               <span>Add folder…</span>
+            </button>
+          )}
+          {currentProject && (
+            <button type="button" role="menuitem" onClick={() => setCheckSeq((n) => n + 1)}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>
+              <span>Check project</span>
             </button>
           )}
           {currentProject && !remote && (

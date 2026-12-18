@@ -178,3 +178,7 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 .setup-note{color:var(--v-mut);font-size:var(--v-font-s)}
 .setup-error{color:var(--v-bad-text)} #setup-dialog .setup-error:empty,#setup-dialog .setup-note:empty{display:none}
 .pt-moved small,.pt-proj small{display:block;color:var(--mut);font-size:11px;overflow-wrap:anywhere}
+#check-dialog ul{list-style:none;margin:0 0 16px;padding:0}
+#check-dialog li{padding:8px 0;border-top:1px solid var(--v-line);overflow-wrap:anywhere;white-space:pre-wrap}
+#check-dialog li small{display:block;color:var(--v-mut)}
+#check-dialog li[data-severity=error] b{color:var(--v-bad-text)} #check-dialog li[data-severity=warning] b{color:var(--v-warn)}

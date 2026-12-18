@@ -16,6 +16,7 @@ import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./c
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
 import { createStarterPage } from "./starter";
+import { diagnose } from "./diagnose";
 import { PREVIEW_HOST, siteResponse } from "./review-sites";
 import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
@@ -513,6 +514,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (!project) return json({ error: "no project: open one via its <id>.localhost address or pass ?project=<id>" }, 404);
     const { root } = project;
+    if (p === "/__cd/diagnostics" && req.method === "GET") return json(await diagnose(root));
     if (p === "/__cd/starter" && req.method === "POST") {
       try { return json(createStarterPage(root)); }
       catch (e) { return json({ error: (e as Error).message }, 409); }

@@ -12,6 +12,7 @@ import { previewOf, sourceOfPreview } from "./render";
 import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
 import { relocateImports } from "./tsx";
 import { componentPreview } from "./previews";
+import { diagnose, reportText } from "./diagnose";
 import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
@@ -741,7 +742,7 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
   }
   case "check": {
     const fix = rest.includes("--fix");
-    const root = resolve(rest.filter((a) => a !== "--fix")[0] ?? ".");
+    const root = resolve(rest.filter((a) => a !== "--fix" && a !== "--json")[0] ?? ".");
     const dir = join(root, "design");
     if (fix && existsSync(dir))
       for (const f of walk(dir, root).filter((f) => /\.preview\.(html|tsx)$/.test(f) && !/(^|\/)previews\//.test(f))) {
@@ -750,62 +751,11 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
         mkdirSync(dirname(join(root, to)), { recursive: true });
         if (f.endsWith(".tsx")) writeFileSync(join(root, f), relocateImports(readFileSync(join(root, f), "utf8"), join(root, f), join(root, to)));
         renameSync(join(root, f), join(root, to));
-        console.log(`moved   ${f} -> ${to}`);
+        console[rest.includes("--json") ? "error" : "log"](`moved   ${f} -> ${to}`);
       }
-    const reactMode = readConfig(root).mode === "react";
-    const files = existsSync(dir) ? walk(dir, root).filter((f) => (reactMode ? /\.(tsx|css)$/ : /\.(html|css)$/).test(f)) : [];
-    const read = (f: string) => readFileSync(join(root, f), "utf8");
-    const mdPath = join(dir, "design-system.md");
-    const md = existsSync(mdPath) ? readFileSync(mdPath, "utf8") : "";
-    const docs = guidanceFiles(root).map(f => ({ file: f, text: read(f) }));
-    const documented = docs.map(d => d.text).join("\n");
-    const problems: string[] = await adapter(root).diagnostics(root), warnings: string[] = [];
-    if (!md) problems.push("design/design-system.md is missing");
-    const defined = new Set<string>(), used = new Map<string, string>();
-    for (const f of files) {
-      const t = read(f);
-      for (const m of t.matchAll(/(--[\w-]+)\s*:/g)) defined.add(m[1]);
-      for (const m of t.matchAll(/var\(\s*(--[\w-]+)/g)) used.set(m[1], f);
-    }
-    for (const [v, f] of used) if (!defined.has(v)) problems.push(`${v} used in ${f} but never defined`);
-    const hasTokens = tk.hasTailwindTokens(root) || tk.loadTokens(root) !== null;
-    if (hasTokens) {
-      warnings.push(...tk.tokenWarnings(root));
-      for (const f of files.filter((f) => /\.(html|tsx)$/.test(f))) warnings.push(...tk.hardcoded(f, read(f)));
-    }
-    for (const v of defined) if (!hasTokens && md && !documented.includes(v)) warnings.push(`${v} is defined but not documented in design guidance`);
-    const dups: string[] = [];
-    const idx = componentIndex(root, dups);
-    for (const n of new Set(dups)) warnings.push(`component name "${n}" is used by more than one file`);
-    for (const f of files) {
-      if (!/\.preview\.(html|tsx)$/.test(f)) continue;
-      if (!/(^|\/)previews\//.test(f)) warnings.push(`${f} must live in a previews/ folder (run \`cdesign check --fix\`)`);
-      else if (!existsSync(join(root, sourceOfPreview(f)))) warnings.push(`${f} has no ${sourceOfPreview(f)}`);
-    }
-    for (const f of files.filter((f) => !reactMode && f.endsWith(".html")))
-      for (const m of read(f).matchAll(/<c-([\w-]+)/g)) if (!idx.has(m[1])) problems.push(`<c-${m[1]}> used in ${f} has no component file`);
-    for (const [n, rel] of idx) {
-      if (reactMode ? !componentPreview(root, rel) : !existsSync(join(root, previewOf(rel))))
-        warnings.push(`component "${n}" has no ${reactMode ? `named Preview export or ${previewOf(rel)}` : previewOf(rel)}`);
-    }
-    for (const [n, file] of idx) {
-      const hasContract = file.endsWith(".tsx") ? !!tsxInfo(read(file), file).header : /^\s*<!--[\s\S]*?\b(?:props|slots|purpose|contract)\s*:/i.test(read(file));
-      if (md && !documented.includes(n) && !hasContract) warnings.push(`component "${n}" needs a header contract or design guidance`);
-    }
-    for (const doc of docs) {
-      const prose = doc.text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*$/gm, "").replace(/`[^`\n]*`/g, "");
-      for (const match of prose.matchAll(/\[[^\]]*\]\((<[^>]*>|[^\s)]+)(?:\s+[^)]*)?\)/g)) {
-        const target = match[1].replace(/^<|>$/g, "").split("#")[0];
-        if (!target || /^(?:[a-z][\w+.-]*:|\/)/i.test(target)) continue;
-        let decoded: string;
-        try { decoded = decodeURIComponent(target); } catch { warnings.push(`${doc.file}: invalid link ${target}`); continue; }
-        if (!existsSync(resolve(dirname(join(root, doc.file)), decoded))) warnings.push(`${doc.file}: broken guidance link ${target}`);
-      }
-    }
-    for (const p of problems) console.log("ERROR  " + p);
-    for (const w of warnings) console.log("WARN   " + w);
-    if (!problems.length && !warnings.length) console.log("design system in sync");
-    process.exitCode = problems.length || warnings.length ? 1 : 0;
+    const report = await diagnose(root);
+    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : reportText(report));
+    process.exitCode = report.ok ? 0 : 1;
     break;
   }
   case "tokens": {
@@ -905,7 +855,7 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>]
                                         canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
   init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
-  check                                 verify tokens/components are defined and documented
+  check [--fix] [--json]                diagnose config, pages, builds, flows, previews and tokens
   tokens <sub>                          query/change design/tokens.json, export css or tailwind (run: cdesign tokens)
   mcp                                   MCP server (stdio): tells agents how to use cdesign
   install-mcp [claude|codex|agy|all]    register the MCP server with agents found on this machine
