@@ -214,8 +214,8 @@ body.hl #lside{display:none}
 
 body.review-board{--lw:0px!important}
 body.review-board #lside.review-corner{
-  position:fixed;inset:auto max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) auto;
-  z-index:18;width:min(360px,calc(100vw - 24px));height:min(520px,calc(100dvh - 80px));border:1px solid rgba(255,255,255,.09);
+  position:fixed;inset:auto max(6px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) auto;
+  z-index:18;width:min(360px,calc(100vw - 12px));height:min(520px,calc(100dvh - 70px));border:1px solid rgba(255,255,255,.09);
   border-radius:var(--v-r-xl);background:rgba(17,17,17,.94);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 12px 32px rgba(0,0,0,.55);
 }
 body.review-board #lside.review-corner:has(.has-review){

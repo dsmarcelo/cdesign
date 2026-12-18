@@ -449,9 +449,9 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.cv-modes button[aria-label=\"Design\"]').click()");
     await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
     await ev("document.querySelector('[data-frame=home] .frame-name').focus(); document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
-    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame.sel').length === 1"));
     await ev("document.querySelector('[data-frame=second] .frame-name').focus(); document.querySelector('[data-frame=second] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))");
-    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '2 frames'"));
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame.sel').length === 2"));
     const yBefore = await ev("[...document.querySelectorAll('.cv-canvas .frame')].map((f) => parseInt(f.style.top, 10))");
     await ev("document.querySelector('.cv-viewport').focus()");
     await chord("ArrowDown", "shiftKey: true");
@@ -463,29 +463,13 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     // Duplicate and remove leave source files untouched
     const homeSourceBefore = readFileSync(join(root, "design/pages/Home.tsx"), "utf8");
     await ev("document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
-    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
-    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Duplicate frames\"]').click()");
+    await until(() => ev("document.querySelectorAll('.cv-canvas .frame.sel').length === 1"));
+    await ev("document.querySelector('.cv-viewport').focus()");
+    await chord("d", "ctrlKey: true");
     await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 3 && !!document.querySelector('.frame-badge')"));
-    await ev("document.querySelector('.cv-layout-bar [aria-label=\"Remove selected frames\"]').click()");
+    await ev("document.querySelector('.cv-toolbar [aria-label=\"Remove selected frames\"]').click()");
     await until(() => ev("document.querySelectorAll('.cv-canvas .frame').length === 2"));
     expect(readFileSync(join(root, "design/pages/Home.tsx"), "utf8")).toBe(homeSourceBefore);
-    // Cross-flow move destination save failure leaves both source and destination intact
-    await ev("document.querySelector('[data-frame=home] .frame-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
-    await until(() => ev("document.querySelector('.cv-layout-bar .cv-sel-meta')?.textContent === '1 frame'"));
-    const mainBeforeMove = readFileSync(join(root, "design/flows/main.json"), "utf8");
-    const altBeforeMove = readFileSync(join(root, "design/flows/alt.json"), "utf8");
-    await ev(`(() => {
-      window.__origFetch = window.fetch;
-      window.fetch = (u, o) => String(u).startsWith('/__cd/flows/alt') && o?.method === 'POST' ? Promise.reject(new TypeError('Failed to fetch')) : window.__origFetch(u, o);
-      const s = document.querySelector('.cv-layout-bar select[aria-label="Move selected frames to another flow"]');
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'alt');
-      s.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
-    await until(() => ev("document.querySelector('#toast')?.textContent.includes('Original frames were kept.')"));
-    await ev("window.fetch = window.__origFetch");
-    expect(readFileSync(join(root, "design/flows/main.json"), "utf8")).toBe(mainBeforeMove);
-    expect(readFileSync(join(root, "design/flows/alt.json"), "utf8")).toBe(altBeforeMove);
-    expect(await ev("document.querySelectorAll('.cv-canvas .frame').length")).toBe(2);
 
     // #49: live toast region, keyboard sidebar resize, 320px/landscape mobile sheets, and Escape focus restore
     expect(await ev("document.querySelector('#toast')?.getAttribute('role') + ':' + document.querySelector('#toast')?.getAttribute('aria-live')")).toBe("status:polite");

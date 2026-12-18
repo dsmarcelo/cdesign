@@ -598,7 +598,7 @@ export function Canvas({
     setMore(false);
     setZoomMenu(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.cv-layout-bar,.board-comment");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.board-comment");
     if (onEmpty && e.shiftKey && e.button === 0 && !space.current && !hand && !interact && !touch) {
       const vp = viewportRef.current;
       if (vp) {
@@ -1143,6 +1143,7 @@ export function Canvas({
       "canvas.duplicate": [duplicateSelected, selectedFrameIds.length ? undefined : "Select a frame first"],
       "canvas.open": [openSelected, unselected],
       "canvas.remove": [() => { if (selectedFrameIds.length) removeFrames(selectedFrameIds); }, selectedFrameIds.length ? undefined : "Select a frame first"],
+      ...Object.fromEntries(SIZE_BUTTONS.map(([key, name]) => [`canvas.size${name}`, [() => applySize(FRAME_PRESETS[key]), none]] as const)),
       "canvas.fitAll": [() => fit(), none],
       "canvas.fitFrame": [() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); }, unselected],
       "canvas.zoom100": [() => setZoomAt(1)],
@@ -1241,6 +1242,11 @@ export function Canvas({
         if (target instanceof Element && target.closest("button,a,[role=button]")) return;
         openSelected();
       }
+      else if (id?.startsWith("canvas.size")) {
+        const size = SIZE_BUTTONS.find(([, name]) => id === `canvas.size${name}`);
+        if (!size || !frames.length) return;
+        applySize(FRAME_PRESETS[size[0]]);
+      }
       else if (id === "canvas.fitAll") fit();
       else if (id === "canvas.fitFrame") { const frame = selected ?? picked?.frame; if (frame) focusFrame(frame); }
       else if (id === "canvas.zoom100") setZoomAt(1);
@@ -1287,7 +1293,7 @@ export function Canvas({
       return;
     }
     const target = event.target as Element;
-    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.cv-layout-bar,.board-comment")) return;
+    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.board-comment")) return;
     const card = target.closest<HTMLElement>("[data-frame]");
     if (!card) {
       closeComment();
@@ -1700,61 +1706,6 @@ export function Canvas({
             </div>
           )}
 
-          {!interact && !picked && !invalidatedSelection && selectedFrameIds.length > 0 && (
-            <div className="cv-layout-bar" role="toolbar" aria-label="Frame layout tools" onPointerDown={(e) => e.stopPropagation()}>
-              <span className="cv-sel-meta">{selectedFrameIds.length} frame{selectedFrameIds.length === 1 ? "" : "s"}</span>
-              <form className="cv-dims" onSubmit={(e) => { e.preventDefault(); applyCustomSize(); }}>
-                <input type="number" min={200} max={4000} aria-label="Frame width" value={dimW} onChange={(e) => setDimW(e.target.value)} />
-                <span aria-hidden="true">×</span>
-                <input type="number" min={200} max={4000} aria-label="Frame height" value={dimH} onChange={(e) => setDimH(e.target.value)} />
-                <button type="submit" aria-label="Apply custom dimensions">Set</button>
-              </form>
-              {selectedFrameIds.length >= 2 && (
-                <div className="cv-align-grp" role="group" aria-label="Align frames">
-                  {(["left", "center", "right", "top", "middle", "bottom"] as const).map((m) => (
-                    <button key={m} type="button" aria-label={`Align ${m}`} title={`Align ${m}`} onClick={() => alignSelected(m)}>
-                      {m[0].toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {selectedFrameIds.length >= 3 && (
-                <div className="cv-align-grp" role="group" aria-label="Distribute frames">
-                  <button type="button" aria-label="Distribute horizontally" title="Distribute horizontally" onClick={() => distributeSelected("horizontal")}>Dist H</button>
-                  <button type="button" aria-label="Distribute vertically" title="Distribute vertically" onClick={() => distributeSelected("vertical")}>Dist V</button>
-                </div>
-              )}
-              <button type="button" aria-pressed={selectedFrameIds.every((id) => lockedIds.has(id))} onClick={toggleLockSelected}>
-                {selectedFrameIds.every((id) => lockedIds.has(id)) ? "Unlock" : "Lock"}
-              </button>
-              <button type="button" aria-label="Duplicate frames" title="Duplicate frame(s) — references the same source file (Ctrl+D)" onClick={duplicateSelected}>
-                Duplicate
-              </button>
-              {flowId && otherFlows && otherFlows.length > 0 && onMoveToFlow && (
-                <select
-                  aria-label="Move selected frames to another flow"
-                  defaultValue=""
-                  onChange={(e) => {
-                    const targetId = e.target.value;
-                    e.target.value = "";
-                    if (!targetId) return;
-                    void onMoveToFlow(flowId, targetId, selectedFrameIds).then((ok) => {
-                      if (ok) onPicks([]);
-                    });
-                  }}
-                >
-                  <option value="">Move to…</option>
-                  {otherFlows.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}
-                </select>
-              )}
-              <button type="button" aria-label="Remove selected frames" title="Remove from this tab (source files stay untouched)" onClick={() => removeFrames(selectedFrameIds)}>
-                Remove
-              </button>
-              <button type="button" aria-label="Undo layout" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undoLayout}>Undo</button>
-              <button type="button" aria-label="Redo layout" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redoLayout}>Redo</button>
-            </div>
-          )}
-
           {(blocked || blockedMsg) && <div className="cv-blocked" role="status">{blockedMsg || "Blocked by a nearby frame"}</div>}
           {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={closeSurface} />}
           {openStackId && (() => {
@@ -1813,7 +1764,7 @@ export function Canvas({
               <div className="cv-sizes" role="group" aria-label="Frame size: applies to every frame in this tab">
                 {SIZE_BUTTONS.map(([key, name, d]) => {
                   const [w, h] = FRAME_PRESETS[key];
-                  const label = `${key} · ${w}×${h}`;
+                  const label = `${key} · ${w}×${h} (${SIZE_BUTTONS.findIndex((b) => b[0] === key) + 1})`;
                   return (
                     <button key={key} type="button" data-size={name.toLowerCase()} className={preset === key ? "on" : undefined} aria-pressed={preset === key}
                       title={label} aria-label={`${name}: ${label}`} onClick={() => applySize([w, h])}>
@@ -1822,6 +1773,18 @@ export function Canvas({
                   );
                 })}
               </div>
+              <span className="sep" />
+              <button type="button" aria-label="Undo layout" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undoLayout}>
+                <Icon d="M5 3.5 2.5 6 5 8.5M2.5 6h7a3.5 3.5 0 0 1 0 7H7" />
+              </button>
+              <button type="button" aria-label="Redo layout" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redoLayout}>
+                <Icon d="M11 3.5 13.5 6 11 8.5M13.5 6h-7a3.5 3.5 0 0 0 0 7H9" />
+              </button>
+              <button type="button" aria-label="Remove selected frames" disabled={interact || selectedFrameIds.length === 0}
+                title={selectedFrameIds.length ? "Remove from this tab, source files stay untouched (Delete)" : "Select a frame to remove it from this tab"}
+                onClick={() => removeFrames(selectedFrameIds)}>
+                <Icon d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 9h5.8l.6-9" />
+              </button>
               <span className="sep" />
               <button type="button" aria-label="Fit selected frame" disabled={!selected}
                 title={selected ? "Fit selected frame to screen (Shift+2)" : "Select a frame to fit it to the screen"}
