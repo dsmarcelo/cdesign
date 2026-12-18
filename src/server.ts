@@ -4,6 +4,7 @@ import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
 import { readConfig, configure, type SetupOptions } from "./project";
 import { buildReact, invalidateReact, reactAsset } from "./react";
+import { forgetPreviewDeps, previewDeps } from "./deps";
 import { uiAsset } from "./ui";
 import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, readComments, readProjects, readTunnelConfig, readTunnelRuntime, update, writeProjects, writeTunnelRuntime, type Comment } from "./store";
 
@@ -132,9 +133,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         ft = setTimeout(() => push(p, "flows"), 50);
         return;
       }
-      invalidateReact(root);
+      const deps = previewDeps(root);
+      if (!deps.change(root, f.split(sep).join("/"))) return;
+      invalidateReact(root, deps.current());
       clearTimeout(t);
-      t = setTimeout(() => { p.rev++; push(p, "reload"); }, 80);
+      // `keep` lists the previews this burst cannot have touched; the viewer reloads every other one.
+      t = setTimeout(() => { p.rev++; push(p, "reload:" + JSON.stringify({ rev: p.rev, keep: deps.flush() })); }, 80);
     })));
     projects.set(p.id, p);
     persist();
@@ -146,6 +150,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     await chats.get(p.id)?.close();
     chats.delete(p.id);
     invalidateReact(p.root);
+    forgetPreviewDeps(p.root);
     projects.delete(p.id);
     reviews.delete(p.id);
     persist();
@@ -901,6 +906,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           const bundle = await buildReact(root, rel, undefined, capture.readBundleInput, capture.generatedPreview);
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
+        } else if (!capture && rel.endsWith(".html")) {
+          const reads = new Set<string>();
+          html = await adapter(root).render(root, rel, (file) => {
+            reads.add(file);
+            const path = join(root, file);
+            if (existsSync(path)) return readFileSync(path, "utf8");
+          });
+          previewDeps(root).record(rel, reads);
         } else html = await adapter(root).render(root, rel, capture?.readText);
       } catch (e) {
         if (capture) return captureFailure(e);

@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { compile } from "@tailwindcss/node";
 import { instrument } from "./tsx";
+import { previewDeps } from "./deps";
 import { projectFiles, readConfig } from "./project";
 import { buildTailwind, loadTokens, hasTailwindTokens, tailwindPath } from "./tokens";
 import { componentPreview, isReactComponent } from "./previews";
@@ -63,11 +64,17 @@ export async function tailwindCss(root: string, extraSources: string[] = [], ext
 }
 
 type Bundle = { html: string; assets: Map<string, Blob> };
-const cache = new Map<string, Map<string, Promise<Bundle>>>();
-export function invalidateReact(root: string) { cache.delete(root); }
+const cache = new Map<string, Map<string, { file: string; result: Promise<Bundle> }>>();
+/** Drops cached bundles except the entries in `keep`, whose live documents still fetch their assets. */
+export function invalidateReact(root: string, keep?: string[]) {
+  const pages = cache.get(root);
+  if (!keep?.length || !pages) return void cache.delete(root);
+  const set = new Set(keep);
+  for (const [key, page] of pages) if (!set.has(page.file)) pages.delete(key);
+}
 export async function reactAsset(root: string, path: string): Promise<Blob | undefined> {
   for (const bundle of cache.get(root)?.values() ?? []) {
-    const asset = (await bundle).assets.get(path);
+    const asset = (await bundle.result).assets.get(path);
     if (asset) return asset;
   }
 }
@@ -76,23 +83,27 @@ export function renderReact(root: string, file: string): Promise<Bundle> {
   let pages = cache.get(root);
   if (!pages) cache.set(root, pages = new Map());
   const key = JSON.stringify(readConfig(root)) + ":" + file;
-  let result = pages.get(key);
-  if (!result) {
-    result = buildReact(root, file).catch(error => ({ html: errorDocument(error), assets: new Map() }));
-    if (pages.size >= 30) pages.delete(pages.keys().next().value!);
-    pages.set(key, result);
-  }
+  const cached = pages.get(key);
+  if (cached) return cached.result;
+  const inputs = new Set<string>();
+  const result: Promise<Bundle> = buildReact(root, file, undefined, undefined, false, inputs).then(bundle => {
+    // A change during the build dropped this entry: what it read may already be old.
+    if (cache.get(root)?.get(key)?.result === result) previewDeps(root).record(file, inputs);
+    return bundle;
+  }, error => ({ html: errorDocument(error), assets: new Map() }));
+  if (pages.size >= 30) pages.delete(pages.keys().next().value!);
+  pages.set(key, { file, result });
   return result;
 }
 
 /** `generated` builds a review preview copy: project scripts may not use bundler macros, and its CSS is checked before Tailwind compiles it. */
-export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }, review?: ReviewBundleReader, generated = false): Promise<Bundle> {
+export async function buildReact(root: string, file: string, output?: { prefix: string; transform: (source: string, file: string) => string | Promise<string>; validate: (file: string) => void }, review?: ReviewBundleReader, generated = false, inputs?: Set<string>): Promise<Bundle> {
   const preview = isReactComponent(file) ? componentPreview(root, file) : { file, inline: false };
   if (!preview) return {
     html: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><main id="__cd-empty"><h1>No component preview yet</h1><p>Add a named <code>Preview</code> export to <code>${escape(file)}</code>, or create <code>${escape(previewOf(file))}</code> with a default export.</p><p>cdesign does not render reusable components without example props.</p></main><script>window.__cdReady=true;</script></body></html>`,
     assets: new Map(),
   };
-  const config = readConfig(root), entry = resolve(root, preview.file), sources: string[] = [];
+  const config = readConfig(root), entry = resolve(root, preview.file), sources: string[] = [], base = realpathSync(root);
   const id = createHash("sha256").update(review ? file : root + file + Date.now() + Math.random()).digest("hex").slice(0, 16);
   const prefix = output?.prefix ?? `/__cd/react/${id}/`;
   const styles = existsSync(join(root, "design/styles.css")) ? `import ${JSON.stringify(join(root, "design/styles.css"))};` : "";
@@ -121,6 +132,7 @@ createRoot(document.getElementById('__cd-root')).render(React.createElement(Boun
       builder.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, args => ({ path: Bun.resolveSync(args.path, import.meta.dir) }));
       builder.onLoad({ filter: /\.jsx$/ }, args => { throw new Error(`JSX files are not supported: ${args.path}. Use TSX.`); });
       builder.onLoad({ filter: review ? /.*/ : output ? /\.(?:[cm]?[jt]sx?|css|json|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf)$/ : /.*/ }, async args => {
+        inputs?.add(relative(base, args.path).split(sep).join("/"));
         // A review reader checks private copies itself; ordinary and export builds refuse them here.
         if (!review && privatePreviewFolder(root, relative(root, args.path).split(sep).join("/"))) throw blocked("a private review preview copy.");
         const media = () => /^(?:image|audio|video|font)\//.test(Bun.file(args.path).type);

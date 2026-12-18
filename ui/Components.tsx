@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { elementAt } from "./Canvas";
 import { lsGet, lsSet, postSelection, previewPath, ssGet, ssSet } from "./lib";
+import { reloadStale, RELOAD_EVENT, type Keep } from "./reload";
 
 export type CatalogComponent = {
   name: string;
@@ -121,15 +122,19 @@ export function Components({
     else setPicksState([]);
   }, [visible, fetchCatalog]);
 
-  /** File edits: refresh metadata and reload each preview's document; frames are not remounted, so sizes and scroll stay. */
+  /** File edits: refresh metadata; frames are not remounted, so sizes and scroll stay. */
   const firstSeq = useRef(reloadSeq);
   useEffect(() => {
     if (reloadSeq === firstSeq.current) return;
     void fetchCatalog();
-    for (const f of sheetRef.current?.querySelectorAll<HTMLIFrameElement>("iframe[src]") ?? []) {
-      try { f.contentWindow?.location.reload(); } catch {}
-    }
   }, [reloadSeq, fetchCatalog]);
+
+  /** An event, not a prop: two changes batched into one render must not lose either list. */
+  useEffect(() => {
+    const reload = (e: Event) => reloadStale(sheetRef.current?.querySelectorAll<HTMLIFrameElement>("iframe[src]") ?? [], (e as CustomEvent<Keep>).detail);
+    addEventListener(RELOAD_EVENT, reload);
+    return () => removeEventListener(RELOAD_EVENT, reload);
+  }, []);
 
   const all = catalog?.groups.flatMap((g) => g.components) ?? [];
   /** Every folder that holds components, plus its parents (components/ui also lists components), sorted so children follow parents. */

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
+import { forgetChecks, isCurrent, reloadPreview, reloadStale, RELOAD_EVENT, type Keep } from "./reload";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
@@ -618,16 +619,10 @@ export function App() {
   }, [flowSaver]);
 
   /** A source file changed: reload the canvas previews (flow layout changes arrive as "flows" and keep them). */
-  const refreshMap = useCallback(async () => {
+  const refreshMap = useCallback(async (keep: Keep) => {
     await fetchMap();
     if (!mapRouteRef.current) return;
-    for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live])")) {
-      try {
-        const href = f.contentWindow?.location.href;
-        if (!href || href === "about:blank") f.src = f.src;
-        else f.contentWindow?.location.reload();
-      } catch {}
-    }
+    reloadStale(document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live])"), keep);
   }, [fetchMap]);
 
   const flowRequest = useCallback(
@@ -945,7 +940,7 @@ export function App() {
     let updateTimer: ReturnType<typeof setInterval> | null = null;
     let reopenTimer: ReturnType<typeof setTimeout> | undefined;
     let disposed = false, everConnected = false, dropped = false;
-    const tunnelTimer = setInterval(fetchTunnelStatus, 5000);
+    const tunnelTimer = setInterval(() => { if (!document.hidden) void fetchTunnelStatus(); }, 5000);
 
     (async () => {
       const { current, projects: l, remote: rem, instance } = await (await fetch("/__cd/projects")).json();
@@ -957,11 +952,12 @@ export function App() {
       setCurrentProject(current || null);
       fetchTunnelStatus();
       fetchUpdateStatus();
-      updateTimer = setInterval(fetchUpdateStatus, 5000);
+      updateTimer = setInterval(() => { if (!document.hidden) void fetchUpdateStatus(); }, 5000);
 
       if (!current) return;
 
-      const reloadSources = () => {
+      const reloadSources = (keep: Keep) => {
+          forgetChecks();
           const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
           for (const frame of frames) {
             try {
@@ -970,18 +966,19 @@ export function App() {
               // Reloading the old document would cancel a preview navigation still in flight (the page view
               // kept showing the previous file), so a frame on its way to another file is sent there again.
               if (pending && new URL(pending, location.href).pathname !== preview?.pathname) loadFrame(frame, pending);
-              else if (preview && preview.href !== "about:blank") preview.reload();
+              else if (preview && preview.href !== "about:blank" && !isCurrent(frame!, keep)) void reloadPreview(frame!);
             } catch {}
           }
           fetchFiles();
-          refreshMap();
+          refreshMap(keep);
           setCatalogSeq((n) => n + 1);
+          dispatchEvent(new CustomEvent<Keep>(RELOAD_EVENT, { detail: keep }));
       };
       /** Back on the same daemon: fetch once what may have changed while the stream was down. */
       const resync = async (rev: number) => {
         setConn("resyncing");
         await restoreSelection();
-        if (rev !== revRef.current) reloadSources();
+        if (rev !== revRef.current) reloadSources(null);
         else { void fetchFiles(); void fetchMap(); }
         revRef.current = rev;
         fetchComments();
@@ -1024,9 +1021,12 @@ export function App() {
           revRef.current = rev;
           return setConn("connected");
         }
-        if (e.data === "reload") {
-          if (revRef.current !== undefined) revRef.current++;
-          reloadSources();
+        if (e.data.startsWith("reload:")) {
+          const { rev, keep } = JSON.parse(e.data.slice("reload:".length)) as { rev: number; keep: string[] };
+          // A skipped revision is a change this tab never heard about, so its list cannot be trusted.
+          const next = revRef.current !== undefined && rev === revRef.current + 1;
+          revRef.current = rev;
+          reloadSources(next ? new Set(keep) : null);
         }
         if (e.data === "flows") fetchMap();
         if (e.data === "comments") {
