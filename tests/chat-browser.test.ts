@@ -242,6 +242,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     await A.open();
     const type = async (tab: typeof A, text: string) => {
       await tab.ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await until(() => tab.ev("!document.querySelector('.cc-form .go').disabled"));
       await tab.ev("document.querySelector('.cc-form .go').click()");
     };
     const stopShown = (t: typeof A) => t.ev("!!document.querySelector('.cc-form .stop').offsetParent");
