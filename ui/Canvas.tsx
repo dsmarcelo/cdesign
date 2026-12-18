@@ -19,6 +19,7 @@ import { StackViewer } from "./StackViewer";
 
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const ZOOM_PRESETS = [0.5, 1, 1.5, 2] as const;
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
 /** The toolbar's frame size toggle, smallest to largest; each entry names a FRAME_PRESETS key. */
 const SIZE_BUTTONS = [
@@ -244,16 +245,22 @@ export function Canvas({
   const [hover, setHover] = useState<Box | null>(null);
   const [pickedBoxes, setPickedBoxes] = useState<Box[]>([]);
   const picked = pickedBoxes.at(-1) ?? null;
+  const [zoom, setZoom] = useState(1);
+  const [zoomMenu, setZoomMenu] = useState(false);
+  const [resetCounts, setResetCounts] = useState<Record<string, number>>({});
+  const [invalidatedSelection, setInvalidatedSelection] = useState(false);
+  const [pickNav, setPickNav] = useState<{ canParent: boolean; canChild: boolean }>({ canParent: false, canChild: false });
+  const childTrail = useRef<Element[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<(BoardElement & { box: Box | null }) | null>(null);
   const [adding, setAdding] = useState(false);
   const [openStackId, setOpenStackId] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
-  /** Closes the Add page / menu / more panels and returns focus to the button that opened them. */
-  const closeSurface = useCallback(() => {
-    setAdding(false); setMenu(false); setMore(false);
-    document.querySelector<HTMLElement>(".cv-menu-btn")?.focus();
+  /** Closes the Add page / menu / more / zoom panels and returns focus to the button that opened them. */
+  const closeSurface = useCallback((returnTo: ".cv-menu-btn" | ".cv-zoom-btn" = ".cv-menu-btn") => {
+    setAdding(false); setMenu(false); setMore(false); setZoomMenu(false);
+    document.querySelector<HTMLElement>(returnTo)?.focus();
   }, []);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
@@ -276,6 +283,8 @@ export function Canvas({
   };
 
   const clearPick = useCallback(() => {
+    childTrail.current = [];
+    setInvalidatedSelection(false);
     const frame = pickedFrame.current;
     if (!frame) return;
     frame.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
@@ -290,6 +299,7 @@ export function Canvas({
 
   const applyZoom = (z: number) => {
     zoomRef.current = z;
+    setZoom((old) => Math.round(old * 100) === Math.round(z * 100) ? old : z);
     const canvas = canvasRef.current;
     if (canvas) {
       // A transform, not CSS zoom: WebKit lays out iframes under a zoomed ancestor at the wrong size (bug 301148).
@@ -413,6 +423,7 @@ export function Canvas({
     setAdding(false);
     setMenu(false);
     setMore(false);
+    setZoomMenu(false);
     pointers.current.clear();
     pinch.current = null;
     viewportRef.current?.classList.remove("panning");
@@ -491,8 +502,9 @@ export function Canvas({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setMenu(false);
     setMore(false);
+    setZoomMenu(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.board-comment");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.board-comment");
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -767,6 +779,74 @@ export function Canvas({
     else onOpen(f.page);
   };
 
+  const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
+    `[data-frame="${CSS.escape(id)}"] iframe`
+  );
+
+  /** Remounts the frame's iframe at its saved page + #state, clearing any in-preview navigation, inputs, and scroll. */
+  const resetFrame = (id: string) => {
+    setResetCounts((counts) => ({ ...counts, [id]: (counts[id] ?? 0) + 1 }));
+  };
+  const resetAllFrames = () => {
+    setResetCounts((counts) => {
+      const next = { ...counts };
+      for (const f of framesRef.current) next[f.id] = (next[f.id] ?? 0) + 1;
+      return next;
+    });
+  };
+  const reloadFrame = (id: string) => {
+    const iframe = iframeFor(id);
+    try { iframe?.contentWindow?.location.reload(); } catch {}
+  };
+
+  /** Picks a specific stamped element inside a frame, keeping overlay.js, chat selection, and review picks in sync. */
+  const selectElement = (frameId: string, element: Element, additive = false): boolean => {
+    const iframe = iframeFor(frameId);
+    const preview = iframe?.contentDocument;
+    if (!iframe || !preview) return false;
+    let found = false;
+    element.dispatchEvent(new CustomEvent("cd-board-pick", {
+      bubbles: true,
+      detail: (value: BoardElement) => {
+        if (pickedFrame.current !== iframe) pickedFrame.current?.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
+        pickedFrame.current = iframe;
+        const node = reviewNodes(preview).find((entry) => entry.element === element)?.node;
+        if (node && mode !== "comment") onPicks(changeSelection(picks, {
+          frameId, elementId: node.id, label: node.text || node.tag,
+        }, additive));
+        onElementSelect(value);
+        setInvalidatedSelection(false);
+        if (mode === "comment") setComment({ ...value, page: value.page + preview.location.hash, box: boxOf(frameId, element) });
+        found = true;
+      },
+    }));
+    return found;
+  };
+
+  /** Steps the current element selection up to its nearest stamped parent or down to a stamped child. */
+  const stepSelection = (dir: "parent" | "child") => {
+    const current = [...picks].reverse().find((p) => p.elementId);
+    if (!current) return;
+    const doc = iframeFor(current.frameId)?.contentDocument;
+    if (!doc) return;
+    const el = reviewNodes(doc).find(({ node }) => node.id === current.elementId)?.element;
+    if (!el) return;
+    if (dir === "parent") {
+      const parent = el.parentElement?.closest("[data-cd-id]");
+      if (!parent) return;
+      childTrail.current.push(el);
+      selectElement(current.frameId, parent, false);
+    } else {
+      let next: Element | null = null;
+      while (childTrail.current.length) {
+        const candidate = childTrail.current.pop()!;
+        if (candidate.isConnected && el.contains(candidate) && candidate !== el) { next = candidate; break; }
+      }
+      next ??= el.querySelector("[data-cd-id]");
+      if (next) selectElement(current.frameId, next, false);
+    }
+  };
+
   useActions("canvas", () => {
     if (!visible || !flow) return [];
     const none = frames.length ? undefined : "This tab has no frames";
@@ -777,6 +857,9 @@ export function Canvas({
       "canvas.comment": [() => { onInteract(false); chooseTool("comment"); }],
       "canvas.design": [() => onInteract(false)],
       "canvas.preview": [() => onInteract(true)],
+      "canvas.parent": [() => stepSelection("parent"), pickNav.canParent ? undefined : "Select an element with a parent first"],
+      "canvas.child": [() => stepSelection("child"), pickNav.canChild ? undefined : "Select an element with a child first"],
+      "canvas.resetFrame": [() => { const id = selected ?? picked?.frame; if (id) resetFrame(id); else resetAllFrames(); }, none],
       "canvas.open": [openSelected, unselected],
       "canvas.remove": [() => { if (selected) removeFrame(selected); }, selected ? undefined : "Select a frame first"],
       "canvas.fitAll": [() => fit(), none],
@@ -797,11 +880,6 @@ export function Canvas({
     const raf = requestAnimationFrame(() => { focusFrame(focusRequest.frame); onFocused(); });
     return () => cancelAnimationFrame(raf);
   }, [visible, flowId, focusRequest]);
-
-  const reloadFrame = (id: string) => {
-    const iframe = viewportRef.current?.querySelector<HTMLIFrameElement>(`[data-frame="${CSS.escape(id)}"] iframe`);
-    try { iframe?.contentWindow?.location.reload(); } catch {}
-  };
 
   useEffect(() => { setOpenStackId(null); }, [flowId, visible]);
 
@@ -854,8 +932,9 @@ export function Canvas({
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
       const id = shortcutId(e, "canvas");
       const key = e.key.toLowerCase();
-      if (id === "canvas.escape" && (picks.length || comment || adding || more || menu)) {
-        if (menu || more || adding) { closeSurface(); return; }
+      if (id === "canvas.escape" && (picks.length || comment || adding || more || menu || zoomMenu)) {
+        if (zoomMenu) { closeSurface(".cv-zoom-btn"); return; }
+        else if (menu || more || adding) { closeSurface(); return; }
         else if (comment) closeComment();
         else {
           setSelected(null);
@@ -870,6 +949,9 @@ export function Canvas({
       else if (id === "canvas.comment") { onInteract(false); chooseTool("comment"); }
       else if (id === "canvas.design") onInteract(false);
       else if (id === "canvas.preview") onInteract(true);
+      else if (id === "canvas.parent" && pickNav.canParent) stepSelection("parent");
+      else if (id === "canvas.child" && pickNav.canChild) stepSelection("child");
+      else if (id === "canvas.resetFrame" && framesRef.current.length) { const frame = selected ?? picked?.frame; if (frame) resetFrame(frame); else resetAllFrames(); }
       else if (id === "canvas.remove" && selected) removeFrame(selected);
       else if (id === "canvas.open" && (selected || picked)) openSelected();
       else if (id === "canvas.fitAll") fit();
@@ -912,9 +994,10 @@ export function Canvas({
       return;
     }
     const target = event.target as Element;
-    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.board-comment")) return;
+    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.board-comment")) return;
     const card = target.closest<HTMLElement>("[data-frame]");
     if (!card) {
+      closeComment();
       setSelected(null);
       clearPick();
       onEmptyClick?.();
@@ -938,22 +1021,8 @@ export function Canvas({
       const element = elementAt(card, event.clientX, event.clientY, up)
         ?? (mode === "comment" ? preview.querySelector("[data-cd-id]") : null);
       if (element) {
-        let found = false;
-        element.dispatchEvent(new CustomEvent("cd-board-pick", {
-          bubbles: true,
-          detail: (value: BoardElement) => {
-            if (pickedFrame.current !== frame) pickedFrame.current?.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
-            pickedFrame.current = frame;
-            const node = reviewNodes(preview).find((entry) => entry.element === element)?.node;
-            if (node && mode !== "comment") onPicks(changeSelection(picks, {
-              frameId: card.dataset.frame!, elementId: node.id, label: node.text || node.tag,
-            }, additive));
-            onElementSelect(value);
-            if (mode === "comment") setComment({ ...value, page: value.page + preview.location.hash, box: boxOf(card.dataset.frame!, element) });
-            found = true;
-          },
-        }));
-        if (found) return;
+        childTrail.current = [];
+        if (selectElement(card.dataset.frame!, element, additive)) return;
       }
     }
     if (mode === "comment" && card.dataset.screen) {
@@ -971,28 +1040,42 @@ export function Canvas({
     if (frameEntry) onPicks(changeSelection(picks, { frameId: frameEntry.id, label: frameTitle(frameEntry) }, additive || up));
   };
 
-  const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
-    `[data-frame="${CSS.escape(id)}"] iframe`
-  );
-
   useLayoutEffect(() => {
     const elements = picks.filter((p) => p.elementId);
-    if (!visible || !elements.length) { setPickedBoxes([]); return; }
+    if (!visible || !picks.length) {
+      setPickedBoxes([]);
+      setInvalidatedSelection(false);
+      setPickNav({ canParent: false, canChild: false });
+      return;
+    }
     const update = () => {
       const groups = new Map<string, ReturnType<typeof reviewNodes>>();
+      let stale = picks.some((p) => !framesRef.current.some((f) => f.id === p.frameId));
+      let lastEl: Element | null = null;
       const boxes = elements.flatMap((p) => {
-        const doc = iframeFor(p.frameId)?.contentDocument;
+        const iframe = iframeFor(p.frameId);
+        const doc = iframe?.contentDocument;
+        const win = iframe?.contentWindow as (Window & { __cdReady?: boolean }) | null;
         if (!doc) return [];
         if (!groups.has(p.frameId)) groups.set(p.frameId, reviewNodes(doc));
         const el = groups.get(p.frameId)?.find(({ node }) => node.id === p.elementId)?.element;
-        return el ? [boxOf(p.frameId, el)] : [];
+        if (el) {
+          lastEl = el;
+          return [boxOf(p.frameId, el)];
+        }
+        if (doc.readyState === "complete" && win?.__cdReady !== false) stale = true;
+        return [];
       });
       setPickedBoxes((old) => old.length === boxes.length && old.every((b, i) => sameBox(b, boxes[i])) ? old : boxes);
+      setInvalidatedSelection(stale);
+      const canParent = !!lastEl?.parentElement?.closest("[data-cd-id]");
+      const canChild = !!lastEl && (childTrail.current.some((c) => c.isConnected && lastEl!.contains(c) && c !== lastEl) || !!lastEl.querySelector("[data-cd-id]"));
+      setPickNav((old) => old.canParent === canParent && old.canChild === canChild ? old : { canParent, canChild });
     };
     update();
     const timer = setInterval(update, 160);
     return () => clearInterval(timer);
-  }, [visible, picks]);
+  }, [visible, picks, frames]);
 
   useEffect(() => {
     if (!visible || !reviewFocus) {
@@ -1173,7 +1256,7 @@ export function Canvas({
                           <button type="button" title={stacked ? "Open stack viewer" : f.originalPage ? "Compare with original" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked || f.originalPage ? setOpenStackId(f.id) : onOpen(f.page)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
-                          <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
+                          <button type="button" title="Reset to saved state" aria-label="Reset frame to saved state" onClick={() => resetFrame(f.id)}>
                             <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
                           </button>
                           {isTake(f) ? (
@@ -1192,10 +1275,11 @@ export function Canvas({
                         onPointerDown={!interact && mode !== "comment" ? startMove(f.id, true) : undefined}
                       >
                         <iframe
-                          key={f.page}
+                          key={`${f.page}:${resetCounts[f.id] ?? 0}`}
                           ref={registerFrame}
                           title={frameTitle(f)}
                           tabIndex={interact ? 0 : -1}
+                          src={resetCounts[f.id] ? previewPath(f.page) : undefined}
                           data-src={previewPath(f.page)}
                           data-file={splitState(f.page)[0]}
                           onLoad={(e) => frameLoaded(e.currentTarget)}
@@ -1254,13 +1338,21 @@ export function Canvas({
 
           <div className="cv-head">
             <div className="cv-modes" role="group" aria-label="Canvas mode">
-              <button type="button" aria-pressed={!interact} aria-label="Design" title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
+              <button type="button" aria-pressed={!interact} aria-label="Design" title="Design: select, comment and arrange frames without triggering links (D)" onClick={() => onInteract(false)}>
                 <Icon d="M2.5 13.5 4 9l7-7 3 3-7 7zM9.5 3.5l3 3" />
+                <span>Design</span>
               </button>
-              <button type="button" aria-pressed={interact} aria-label="Preview" title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
+              <button type="button" aria-pressed={interact} aria-label="Preview" title="Preview: scroll, type and click links like the real app (P)" onClick={() => onInteract(true)}>
                 <Icon d="M5 3.5v9l7.5-4.5z" />
+                <span>Preview</span>
               </button>
             </div>
+            {interact && frames.length > 0 && (
+              <button type="button" className="cv-reset-btn" aria-label="Reset preview state" title="Reset frames to their saved page and #state (R)" onClick={resetAllFrames}>
+                <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
+                <span>Reset</span>
+              </button>
+            )}
             {selectedFrameIds.length >= 2 && (
               <button type="button" className="cv-stack-btn" title="Join selected frames into one stack" onClick={stackSelected}>
                 <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -1272,6 +1364,24 @@ export function Canvas({
               </button>
             )}
           </div>
+
+          {!interact && (picked || invalidatedSelection) && (
+            <div className={`cv-sel-bar${invalidatedSelection ? " stale" : ""}`} role={invalidatedSelection ? "status" : "group"} aria-label="Element selection">
+              {invalidatedSelection ? (
+                <>
+                  <span>Selection no longer in frame</span>
+                  <button type="button" aria-label="Clear invalidated selection" onClick={() => { setSelected(null); clearPick(); }}>Clear</button>
+                </>
+              ) : picked && (
+                <>
+                  <span className="cv-sel-meta">&lt;{picked.tag}&gt; · {Math.round(picked.w)} × {Math.round(picked.h)}</span>
+                  <button type="button" aria-label="Select parent element" title="Select parent element ([)" disabled={!pickNav.canParent} onClick={() => stepSelection("parent")}>Parent</button>
+                  <button type="button" aria-label="Select child element" title="Select child element (])" disabled={!pickNav.canChild} onClick={() => stepSelection("child")}>Child</button>
+                  <button type="button" aria-label="Clear selection" title="Clear selection (Esc)" onClick={() => { setSelected(null); clearPick(); }}>Clear</button>
+                </>
+              )}
+            </div>
+          )}
 
           {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
           {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={closeSurface} />}
@@ -1351,8 +1461,37 @@ export function Canvas({
 
           {flow && frames.length > 0 && (
             <div className="cv-menu-wrap">
+              <div className="cv-zoom-wrap">
+                <button type="button" className="cv-zoom-btn" aria-label={`Zoom ${Math.round(zoom * 100)}%`} aria-haspopup="menu" aria-expanded={zoomMenu} title="Zoom options"
+                  onClick={() => { setAdding(false); setMore(false); setMenu(false); setZoomMenu((z) => !z); }}>
+                  <span>{Math.round(zoom * 100)}%</span>
+                </button>
+                {zoomMenu && (
+                  <div className="cv-menu cv-zoom-menu" role="menu" aria-label="Zoom options" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(".cv-zoom-btn"); } }}>
+                    <button type="button" role="menuitem" autoFocus onClick={() => { stepZoom(1); setZoomMenu(false); }}>
+                      <span>Zoom in</span><kbd>+</kbd>
+                    </button>
+                    <button type="button" role="menuitem" onClick={() => { stepZoom(-1); setZoomMenu(false); }}>
+                      <span>Zoom out</span><kbd>-</kbd>
+                    </button>
+                    <span className="cv-menu-sep" role="separator" />
+                    {ZOOM_PRESETS.map((z) => (
+                      <button key={z} type="button" role="menuitem" data-zoom={Math.round(z * 100)} onClick={() => { setZoomAt(z); setZoomMenu(false); }}>
+                        <span>{Math.round(z * 100)}%</span>{z === 1 && <kbd>0</kbd>}
+                      </button>
+                    ))}
+                    <span className="cv-menu-sep" role="separator" />
+                    <button type="button" role="menuitem" onClick={() => { fit(); setZoomMenu(false); }}>
+                      <span>Fit all</span><kbd>Shift+1</kbd>
+                    </button>
+                    <button type="button" role="menuitem" disabled={!(selected || picked)} onClick={() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); setZoomMenu(false); }}>
+                      <span>Fit selection</span><kbd>Shift+2</kbd>
+                    </button>
+                  </div>
+                )}
+              </div>
               <button type="button" className="cv-menu-btn" aria-label="Canvas menu" aria-haspopup="menu" aria-expanded={menu} title="Canvas menu"
-                onClick={() => { setAdding(false); setMore(false); setMenu((m) => !m); }}>
+                onClick={() => { setAdding(false); setMore(false); setZoomMenu(false); setMenu((m) => !m); }}>
                 <Icon d="M2.5 4h11M2.5 8h11M2.5 12h11" />
               </button>
               {menu && (

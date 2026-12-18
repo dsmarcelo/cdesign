@@ -28,10 +28,19 @@
 /* Floating over the canvas (no bar behind it): frames pass underneath. */
 .cv-head{position:absolute;top:12px;left:0;right:0;z-index:4;display:flex;justify-content:center;pointer-events:none}
 .cv-modes{pointer-events:auto;display:inline-flex;gap:2px;padding:3px;border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:0 4px 16px rgba(0,0,0,.4)}
-.cv-modes button{display:inline-flex;align-items:center;justify-content:center;width:30px;height:28px;padding:0;border:0;border-radius:999px;background:none;color:#8a8a8a;font-size:12px;font-weight:500;transition:background .12s,color .12s}
+.cv-modes button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:30px;height:28px;padding:0 10px;border:0;border-radius:999px;background:none;color:#8a8a8a;font-size:12px;font-weight:500;transition:background .12s,color .12s}
 .cv-modes button svg{width:14px;height:14px}
 .cv-modes button[aria-pressed=true]{color:var(--v-text);background:var(--v-selected);box-shadow:0 1px 2px rgba(0,0,0,.35)}
 @media (hover:hover){.cv-modes button:hover{color:var(--v-text)}}
+.cv-reset-btn{pointer-events:auto;display:inline-flex;align-items:center;gap:5px;height:34px;padding:0 11px;border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--v-text-2);font-size:12px;font-weight:500;box-shadow:0 4px 16px rgba(0,0,0,.4);transition:background .12s,color .12s}
+.cv-reset-btn svg{width:14px;height:14px}
+@media (hover:hover){.cv-reset-btn:hover{background:var(--v-surface-hover);color:var(--v-text)}}
+.cv-sel-bar{position:absolute;bottom:12px;left:50%;translate:-50% 0;z-index:4;display:inline-flex;align-items:center;gap:6px;max-width:calc(100% - 24px);padding:4px 8px 4px 10px;border:1px solid rgba(13,153,255,.45);border-radius:999px;background:rgba(17,17,17,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--v-text);font-size:12px;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+.cv-sel-bar.stale{border-color:#fb923c;background:#431407;color:#fed7aa}
+.cv-sel-meta{font-variant-numeric:tabular-nums;color:var(--v-text-2);white-space:nowrap}
+.cv-sel-bar button{height:24px;padding:0 8px;border:0;border-radius:999px;background:rgba(255,255,255,.08);color:var(--v-text);font-size:11.5px;font-weight:500}
+.cv-sel-bar button:disabled{opacity:.4;cursor:not-allowed}
+@media (hover:hover){.cv-sel-bar button:not(:disabled):hover{background:rgba(255,255,255,.18)}}
 .cv-viewport{position:relative;flex:1;min-height:0;overflow:clip;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;outline:0}
 .cv-position{position:absolute;inset:0 auto auto 0}
 .cv-canvas{position:absolute;top:0;left:0;transform-origin:0 0}
@@ -72,7 +81,8 @@ body.drag .frame-body iframe{pointer-events:none!important}
 .cv-hover{outline:calc(1.5px / var(--z,1)) solid #0d99ff}
 .cv-pick{outline:calc(2px / var(--z,1)) solid #0d99ff;background:#0d99ff0f}
 .cv-pick-tag{position:absolute;left:calc(-2px / var(--z,1));top:100%;margin-top:calc(4px / var(--z,1));padding:calc(1px / var(--z,1)) calc(5px / var(--z,1));border-radius:calc(3px / var(--z,1));background:#0d99ff;color:#fff;font:500 calc(11px / var(--z,1))/1.4 system-ui,sans-serif;white-space:nowrap}
-.frame.pick .frame-label{color:#e5e5e5}
+.frame.pick .frame-label{color:#60a5fa}
+.frame.pick:not(.sel) .frame-body{outline:calc(1.5px / var(--z,1)) dashed #0d99ff99}
 body.drag .cv-hover{display:none}
 
 .cv-empty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;color:var(--mut);text-align:center;pointer-events:none}
@@ -88,7 +98,15 @@ body.drag .cv-hover{display:none}
 .cv-toolbar button:disabled{color:#525252;cursor:not-allowed;background:none}
 .cv-toolbar .sep{flex:none;width:20px;height:1px;margin:4px 0;background:rgba(255,255,255,.08)}
 .cv-sizes{display:flex;flex-direction:column;gap:2px}
-.cv-menu-wrap{position:absolute;top:12px;right:12px;z-index:5}
+.cv-menu-wrap{position:absolute;top:12px;right:12px;z-index:5;display:flex;align-items:center;gap:6px}
+.cv-zoom-wrap{position:relative}
+.cv-zoom-btn{display:inline-flex;align-items:center;justify-content:center;min-width:54px;height:34px;padding:0 10px;border:1px solid rgba(255,255,255,.09);border-radius:var(--v-r-l);background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--v-text-2);font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;box-shadow:0 4px 16px rgba(0,0,0,.4);transition:background .12s,color .12s}
+.cv-zoom-btn[aria-expanded=true]{color:var(--v-text)}
+@media (hover:hover){.cv-zoom-btn:hover{background:var(--v-surface-hover);color:var(--v-text)}}
+.cv-zoom-menu{width:196px}
+.cv-zoom-menu button{justify-content:space-between}
+.cv-zoom-menu button:disabled{opacity:.45;cursor:not-allowed}
+.cv-zoom-menu kbd{border:1px solid var(--line);border-radius:var(--v-r-s);padding:0 5px;color:var(--mut);font:11px/18px ui-monospace,monospace}
 .cv-menu-btn{display:inline-grid;place-items:center;width:34px;height:34px;padding:0;border:1px solid rgba(255,255,255,.09);border-radius:var(--v-r-l);background:rgba(17,17,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--v-text-2);box-shadow:0 4px 16px rgba(0,0,0,.4);transition:background .12s,color .12s}
 .cv-menu-btn svg{width:16px;height:16px}
 .cv-menu-btn[aria-expanded=true]{color:var(--v-text)}
@@ -143,8 +161,11 @@ main>#stage{flex:1 1 0;height:auto;min-height:0}
   .cv-toolbar button{width:36px;height:36px}
   .cv-toolbar .sep{margin:2px 0}
   .cv-head{top:10px}
-  .cv-modes button{width:38px;height:36px}
+  .cv-modes button{width:38px;height:36px;padding:0}
+  .cv-modes button span,.cv-reset-btn span{display:none}
+  .cv-reset-btn{width:36px;height:36px;padding:0;justify-content:center}
   .cv-menu-wrap{top:10px;right:10px}
+  .cv-zoom-btn{height:46px;min-width:48px;padding:0 8px}
   .cv-menu-btn{width:46px;height:46px}
   .cv-menu{top:54px;width:min(260px,calc(100vw - 20px))}
   .cv-menu button,.cv-more button{min-height:44px;font-size:15px}

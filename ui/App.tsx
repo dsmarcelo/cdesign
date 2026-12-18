@@ -1147,7 +1147,7 @@ export function App() {
 
   /** Phones never show the canvas: a flow route opens its first screen full-screen instead. */
   useEffect(() => {
-    if (!mob || !inMap || !flowsData.flows.length) return;
+    if (!mob || !matchMedia("(max-width:700px)").matches || !inMap || !flowsData.flows.length) return;
     const first = activeFlow?.frames[0]?.page;
     if (!first) return;
     lastMapRef.current = "flow:" + activeFlow.id;

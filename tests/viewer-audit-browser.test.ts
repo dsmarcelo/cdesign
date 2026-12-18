@@ -344,6 +344,67 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await cmd("Page.reload");
     await until(async () => (await tabNames()) === "Main Flow,Alt Flow");
 
+    // #38: zoom % control, pointer-anchored zoom, parent/child & invalidated selection, and Preview reset to #state
+    await until(() => ev("!!document.querySelector('.cv-zoom-btn')"));
+    await ev("document.querySelector('.cv-zoom-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-zoom-menu [data-zoom=\"100\"]')"));
+    await ev("document.querySelector('.cv-zoom-menu [data-zoom=\"100\"]').click()");
+    await until(() => ev("document.querySelector('.cv-zoom-btn')?.textContent === '100%'"));
+    await ev("document.querySelector('.cv-zoom-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-zoom-menu')"));
+    await press("Escape", "Escape", 27);
+    await until(() => ev("!document.querySelector('.cv-zoom-menu') && document.activeElement?.classList.contains('cv-zoom-btn')"));
+    // Pointer-anchored zoom keeps the canvas point under the pointer stationary
+    const anchored = await ev(`(() => {
+      const vp = document.querySelector('.cv-viewport'), cv = document.querySelector('.cv-canvas');
+      const vr = vp.getBoundingClientRect();
+      const px = vr.left + 320, py = vr.top + 260;
+      const before = cv.getBoundingClientRect();
+      const z0 = Number(cv.style.transform.match(/scale\\(([^)]+)\\)/)[1]);
+      const u0 = (px - before.left) / z0, v0 = (py - before.top) / z0;
+      vp.dispatchEvent(new WheelEvent('wheel', { clientX: px, clientY: py, deltaY: -30, ctrlKey: true, bubbles: true, cancelable: true }));
+      const after = cv.getBoundingClientRect();
+      const z1 = Number(cv.style.transform.match(/scale\\(([^)]+)\\)/)[1]);
+      return { zoomed: z1 > z0, dx: Math.abs((after.left + u0 * z1) - px), dy: Math.abs((after.top + v0 * z1) - py) };
+    })()`);
+    expect(anchored.zoomed).toBe(true);
+    expect(anchored.dx).toBeLessThan(1.5);
+    expect(anchored.dy).toBeLessThan(1.5);
+    // Fit all from the zoom menu so the frames are centered and in view before picking elements
+    await ev("document.querySelector('.cv-zoom-btn').click()");
+    await until(() => ev("!!document.querySelector('.cv-zoom-menu')"));
+    await ev("[...document.querySelectorAll('.cv-zoom-menu button')].find((b) => b.textContent.includes('Fit all')).click()");
+    await until(() => ev("!!document.querySelector('[data-frame=home] iframe')?.contentDocument?.querySelector('#cta')"));
+    const ctaPoint = await ev(`(() => {
+      const f = document.querySelector('[data-frame=home] iframe');
+      const fr = f.getBoundingClientRect(), r = f.contentDocument.querySelector('#cta').getBoundingClientRect();
+      const s = fr.width / f.clientWidth;
+      return { x: fr.left + (r.left + r.width / 2) * s, y: fr.top + (r.top + r.height / 2) * s };
+    })()`);
+    await cmd("Input.dispatchMouseEvent", { type: "mousePressed", x: ctaPoint.x, y: ctaPoint.y, button: "left", buttons: 1, clickCount: 1 });
+    await cmd("Input.dispatchMouseEvent", { type: "mouseReleased", x: ctaPoint.x, y: ctaPoint.y, button: "left", clickCount: 1 });
+    await until(() => ev("document.querySelector('.cv-sel-bar .cv-sel-meta')?.textContent.startsWith('<button>')"));
+    await ev("document.querySelector('.cv-sel-bar [aria-label=\"Select parent element\"]').click()");
+    await until(() => ev("document.querySelector('.cv-sel-bar .cv-sel-meta')?.textContent.startsWith('<main>')"));
+    await ev("document.querySelector('.cv-sel-bar [aria-label=\"Select child element\"]').click()");
+    await until(() => ev("document.querySelector('.cv-sel-bar .cv-sel-meta')?.textContent.startsWith('<button>')"));
+    // Removing the picked element marks the selection as invalidated; empty click clears it
+    await ev("document.querySelector('[data-frame=home] iframe').contentDocument.querySelector('#cta').remove()");
+    await until(() => ev("!!document.querySelector('.cv-sel-bar.stale')"));
+    const emptyPt = await ev("(() => { const r = document.querySelector('.cv-viewport').getBoundingClientRect(); return { x: r.left + 8, y: r.top + 8 }; })()");
+    await cmd("Input.dispatchMouseEvent", { type: "mousePressed", ...emptyPt, button: "left", buttons: 1, clickCount: 1 });
+    await cmd("Input.dispatchMouseEvent", { type: "mouseReleased", ...emptyPt, button: "left", clickCount: 1 });
+    await until(() => ev("!document.querySelector('.cv-sel-bar')"));
+    // Preview mode + Reset restores saved #state
+    await ev("location.hash = '#flow:alt'");
+    await until(() => ev("document.querySelector('[data-frame=sheet] iframe')?.contentDocument?.querySelector('#cta')?.textContent.includes('#sheet')"));
+    await ev("document.querySelector('.cv-modes button[aria-label=\"Preview\"]').click()");
+    await until(() => ev("!!document.querySelector('.cv-reset-btn')"));
+    await ev("document.querySelector('[data-frame=sheet] iframe').contentWindow.location.hash = '#changed'");
+    await until(() => ev("document.querySelector('[data-frame=sheet] iframe')?.contentDocument?.querySelector('#cta')?.textContent.includes('#changed')"));
+    await ev("document.querySelector('.cv-reset-btn').click()");
+    await until(() => ev("document.querySelector('[data-frame=sheet] iframe')?.contentDocument?.querySelector('#cta')?.textContent.includes('#sheet')"));
+
     // Full page heartbeat uses keepalive
     const fullHtml = await (await fetch(`${base}/p/design/pages/Home.tsx?full=1`)).text();
     expect(fullHtml).toContain("keepalive: true");
