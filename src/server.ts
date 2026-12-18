@@ -43,7 +43,9 @@ type Project = {
   root: string;
   clients: Set<ReadableStreamDefaultController>;
   tabOf: Map<ReadableStreamDefaultController, string>;
-  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[] }>; // viewer tabs: the most recently active one is "the page the user has open"
+  /** Source changes so far: a viewer back from an outage compares it to know whether it missed a reload. */
+  rev: number;
+  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[]; selSeq?: number }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
   undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
   watchers: FSWatcher[];
@@ -92,7 +94,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     p.clients.delete(c);
     const id = p.tabOf.get(c);
     p.tabOf.delete(c);
-    if (id) p.tabs.delete(id); // closed tab: the previous one becomes current again
+    // a reconnect may register the same tab before its dead stream is noticed
+    if (id && ![...p.tabOf.values()].includes(id)) p.tabs.delete(id); // closed tab: the previous one becomes current again
   };
   const presence = (p: Project) => {
     const now = listening(p.root);
@@ -102,7 +105,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), tabs: new Map(), on: false, watchers: [], undo: [] };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], undo: [] };
     ensureDataDir(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
     const quiet = (w: FSWatcher) => (w.on("error", () => {}), w);
@@ -122,7 +125,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       }
       invalidateReact(root);
       clearTimeout(t);
-      t = setTimeout(() => push(p, "reload"), 80);
+      t = setTimeout(() => { p.rev++; push(p, "reload"); }, 80);
     })));
     projects.set(p.id, p);
     persist();
@@ -682,7 +685,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (!m[1]) return json({ flow: createFlow(root, typeof b.title === "string" ? b.title : "Untitled") });
         if (m[2]) { deleteFlow(root, m[1]); return json({ ok: true }); }
         return json({ flow: updateFlow(root, m[1], b) });
-      } catch (e) { return json({ error: (e as Error).message }, 400); }
+      } catch (e) { return json({ error: (e as Error).message, ...((e as { conflict?: boolean }).conflict ? { conflict: true } : {}) }, (e as { conflict?: boolean }).conflict ? 409 : 400); }
     }
     if (p === "/__cd/style-options") {
       const safe = <T,>(f: () => T[]) => { try { return f(); } catch { return []; } };
@@ -743,7 +746,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           ctrl = c;
           pr.clients.add(c);
           if (tabId) pr.tabOf.set(c, tabId);
-          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\n`));
+          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\ndata: rev:${pr.rev}\n\n`));
         },
         cancel() {
           drop(pr, ctrl);
@@ -768,9 +771,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/selection" && req.method === "POST") {
-      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown };
+      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown; seq?: unknown };
       if (!b.tabId) return json({ error: "tabId required" }, 400);
       const t = tab(b.tabId);
+      /** writes race on separate connections: one older than the last applied is obsolete and must not undo a newer pick or a clear */
+      if (typeof b.seq === "number") {
+        if (t.selSeq !== undefined && b.seq < t.selSeq) return json({ ok: true, stale: true, selections: tabPicks(t) });
+        t.selSeq = b.seq;
+      }
       t.at = Date.now();
       /** The Components space sends every pick at once; each is validated against this project before it is kept. */
       if (b.selections !== undefined) {

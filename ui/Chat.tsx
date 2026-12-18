@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
 import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
-import { lsGet, lsSet, type CommentItem, type SidebarTab } from "./lib";
+import { lsGet, lsSet, retrySelection, selectionSettled, SELECTION_WRITE_EVENT, ssGet, ssSet, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
@@ -53,6 +53,16 @@ const PROV_STATE: Record<string, string> = {
   error: "error",
 };
 const WHY: Record<string, string> = { missing: "file no longer exists", stale: "element no longer exists" };
+type AutoCtx = { page: ContextItem | null; selection: ContextItem | null; selections?: PickItem[] };
+/** What the composer shows and Send delivers, from one context snapshot: the open page, and either the sheet picks or the single selection unless its chip was dismissed. */
+const deriveCtx = (c: AutoCtx, dismissed: Set<string>) => {
+  const pageCtx = c.page?.state === "ok" ? c.page : null;
+  const selKey = c.selection ? "el:" + c.selection.file + ":" + c.selection.cdId : "";
+  /** Several picks, or any component, come from the Components space: one chip each, removable one by one. */
+  const sheetPicks = (c.selections ?? []).length > 1 || c.selections?.some((p) => p.kind === "component") ? c.selections! : [];
+  const selection = !sheetPicks.length && c.selection && !dismissed.has(selKey) ? c.selection : null;
+  return { pageCtx, selKey, sheetPicks, selection };
+};
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -83,6 +93,7 @@ export function ChatPane({
   onExpand,
   onMinimize,
   closeBeside = false,
+  offline = false,
 }: {
   tabId: string;
   activeTab: SidebarTab;
@@ -101,6 +112,8 @@ export function ChatPane({
   onMinimize?: () => void;
   /** Phones: the close button sits beside the composer instead of a minimize button in the header. */
   closeBeside?: boolean;
+  /** The viewer already shows that the daemon is unreachable. */
+  offline?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -117,7 +130,10 @@ export function ChatPane({
   const [convs, setConvs] = useState<ConvSummary[]>([]);
   const [activeIds, setActiveIds] = useState<string[]>([]);
   const [posting, setPosting] = useState(false);
-  const draftsRef = useRef<Map<string, string>>(new Map());
+  /** Session-storage key of the draft now in the composer: project plus conversation, or plus scope before one exists. */
+  const draftKeyRef = useRef<string | null>(null);
+  const [projectKey] = useState(() => new URLSearchParams(location.search).get("project") ?? location.hostname);
+  const [reattach, setReattach] = useState("");
   const scopeConvRef = useRef<Map<string, string>>(new Map());
   const prevScopeRef = useRef<string | null>(null);
   const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
@@ -141,8 +157,27 @@ export function ChatPane({
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [autoCtx, setAutoCtx] = useState<{ page: ContextItem | null; selection: ContextItem | null; selections?: PickItem[] }>({ page: null, selection: null });
-  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  const [autoCtx, setAutoCtx] = useState<AutoCtx>({ page: null, selection: null });
+  /** Kept across the reload after a daemon restart, so a removed chip does not come back with the restored pick. */
+  const [dismissed, setDismissed] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(ssGet("cd-dismissed") || "[]")); } catch { return new Set(); }
+  });
+  useEffect(() => { ssSet("cd-dismissed", JSON.stringify([...dismissed])); }, [dismissed]);
+  const dismissedRef = useRef(dismissed);
+  dismissedRef.current = dismissed;
+  useEffect(() => {
+    /** Picking a dismissed element again brings back that one; a clear (null, or nothing in the list) restores none. */
+    const onWrite = (e: Event) => {
+      const { selection, selections } = (e as CustomEvent<{ selection?: { file: string; cdId: string } | null; selections?: { file: string; cdId?: string }[] }>).detail;
+      const keys = [selection, ...(selections ?? [])].flatMap((p) => (p?.cdId ? ["el:" + p.file + ":" + p.cdId] : []));
+      setDismissed((prev) => (keys.some((k) => prev.has(k)) ? new Set([...prev].filter((k) => !keys.includes(k))) : prev));
+    };
+    addEventListener(SELECTION_WRITE_EVENT, onWrite);
+    return () => removeEventListener(SELECTION_WRITE_EVENT, onWrite);
+  }, []);
+  /** Set when Send could not confirm the selection: the draft stays and the note offers Retry or Send without it. */
+  const [ctxFailed, setCtxFailed] = useState(false);
+  const skipCtxRef = useRef(false);
 
   const [slashAt, setSlashAt] = useState(0);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -213,15 +248,11 @@ export function ChatPane({
     model ? c.models.find((m) => m.id === model)?.efforts ?? c.efforts : c.efforts;
 
   /** The open page still travels with each message, without a chip; the composer shows only the selection and the draft comments. */
-  const pageCtx = autoCtx.page?.state === "ok" ? autoCtx.page : null;
-  const selKey = autoCtx.selection ? "el:" + autoCtx.selection.file + ":" + autoCtx.selection.cdId : "";
-  /** Several picks, or any component, come from the Components space: one chip each, removable one by one. */
-  const sheetPicks = (autoCtx.selections ?? []).length > 1 || autoCtx.selections?.some((p) => p.kind === "component") ? autoCtx.selections! : [];
+  const { pageCtx, selKey, sheetPicks, selection } = deriveCtx(autoCtx, dismissed);
   const pickLabel = (p: PickItem) => p.kind === "component" ? p.name : `${p.tag || "element"}${p.text ? " · " + p.text : ""}`;
   const setSheetPicks = (next: PickItem[]) => dispatchEvent(new CustomEvent("cd-sheet-picks", {
     detail: next.map(({ state: _, ...p }) => p),
   }));
-  const selection = !sheetPicks.length && autoCtx.selection && !dismissed.has(selKey) ? autoCtx.selection : null;
   const selectionLabel = selection
     ? `${selection.tag || "element"}${selection.text ? " · " + selection.text : selection.selector ? " · " + selection.selector : ""}`
     : "";
@@ -339,7 +370,10 @@ export function ChatPane({
     refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
   };
 
+  /** Counts the user's own chat switches, which a send in flight must notice before React has the new conversation. */
+  const switchRef = useRef(0);
   const openChat = (id: string, explicit = true) => {
+    if (explicit) switchRef.current++;
     setOpenFailure(null);
     const pending = load(id, explicit);
     const seq = loadSeqRef.current;
@@ -355,6 +389,7 @@ export function ChatPane({
   const newChat = () => {
     ++loadSeqRef.current;
     openingRef.current = null;
+    switchRef.current++;
     setOpenFailure(null);
     stateRef.current.draft = true;
     setConv(null);
@@ -369,8 +404,6 @@ export function ChatPane({
     const prevKey = prevScopeRef.current;
     prevScopeRef.current = nextKey;
     if (prevKey === nextKey) return;
-    if (prevKey) draftsRef.current.set(prevKey, getText());
-    setText(nextKey ? draftsRef.current.get(nextKey) ?? "" : "");
     setMenu(null);
     setSlashOpen(false);
     if (!stateRef.current.loaded || !nextKey || openingRef.current) return;
@@ -397,18 +430,33 @@ export function ChatPane({
     } catch {}
   };
 
-  const refreshContext = async () => {
-    if (document.hidden || activeTab !== "chat") return;
+  /** Only the newest request for the current tab may set the chips; a late answer for an older one or another tab is dropped. */
+  const ctxReqRef = useRef({ n: 0, tabId });
+  ctxReqRef.current.tabId = tabId;
+  /** A poll must not supersede the read a Send is waiting on, however slow. */
+  const forcingRef = useRef(false);
+  /** Returns the snapshot it applied, or null when it could not be confirmed (or was superseded); `force` reads even while hidden, for Send. */
+  const refreshContext = async (force = false): Promise<AutoCtx | null> => {
+    if (!force && (forcingRef.current || document.hidden || activeTab !== "chat")) return null;
+    if (force) forcingRef.current = true;
+    const n = ++ctxReqRef.current.n, forTab = tabId;
     try {
-      const r = await fetch("/__cd/chat/context?tab=" + encodeURIComponent(tabId));
-      if (!r.ok) return;
-      const next = await r.json();
+      const r = await fetch("/__cd/chat/context?tab=" + encodeURIComponent(forTab), { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return null;
+      const next = (await r.json()) as AutoCtx;
+      if (!next || typeof next !== "object" || !("page" in next)) return null;
+      if (n !== ctxReqRef.current.n || forTab !== ctxReqRef.current.tabId) return null;
       setAutoCtx((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-    } catch {}
+      return next;
+    } catch {
+      return null;
+    } finally {
+      if (force) forcingRef.current = false;
+    }
   };
 
   useEffect(() => {
-    const id = setInterval(refreshContext, 1000);
+    const id = setInterval(() => void refreshContext(), 1000);
     return () => clearInterval(id);
   }, [tabId, activeTab]);
 
@@ -595,6 +643,7 @@ export function ChatPane({
       }
     };
 
+    const reconnected = () => resync();
     const resync = () => {
       if (document.hidden || !st.loaded) return;
       void load().then(() => {
@@ -611,8 +660,10 @@ export function ChatPane({
     window.addEventListener("cd-open-chat", openRequested);
     document.addEventListener("visibilitychange", resync);
     window.addEventListener("online", resync);
+    window.addEventListener("cd-reconnected", reconnected);
 
     return () => {
+      window.removeEventListener("cd-reconnected", reconnected);
       disposed = true;
       clearTimeout(heartbeat);
       window.removeEventListener("cd-open-chat", openRequested);
@@ -689,20 +740,40 @@ export function ChatPane({
     setPosting(true);
     stateRef.current.posting = true;
     let sent = false;
+    const draftKey = draftKeyRef.current;
+    const skipCtx = skipCtxRef.current;
+    skipCtxRef.current = false;
     try {
-      await refreshContext();
+      /** Build the turn from one confirmed snapshot taken after every pending pick landed, never from the last render. */
+      const chatAt = () => JSON.stringify([stateRef.current.scopeKey, stateRef.current.conv?.id, switchRef.current]);
+      const startedIn = chatAt();
+      let snap: AutoCtx | null = { page: autoCtx.page, selection: null };
+      if (!skipCtx) snap = (await selectionSettled()) ? await refreshContext(true) : null;
+      /** the user switched chats meanwhile: this send belonged to the other one, so the draft goes back to the composer */
+      const moved = chatAt() !== startedIn;
+      if (!snap || moved) {
+        if (!moved) setCtxFailed(true);
+        showNote(moved ? "The chat changed, so nothing was sent. Your text stays with the chat you wrote it in." : "Could not confirm the selection, so nothing was sent.", true);
+        setPosting(false);
+        stateRef.current.posting = false;
+        return false;
+      }
+      setCtxFailed(false);
+      const cur = deriveCtx(snap, dismissedRef.current);
       const ctx: Record<string, unknown> = {};
       if (chatScope?.page) ctx.page = { file: chatScope.page };
-      else if (pageCtx) ctx.page = { file: pageCtx.file };
-      if (selection?.state === "ok") ctx.selection = { file: selection.file, cdId: selection.cdId, selector: selection.selector, tag: selection.tag };
-      const okPicks = sheetPicks.filter((p) => p.state === "ok");
+      else if (cur.pageCtx) ctx.page = { file: cur.pageCtx.file };
+      const sel = cur.selection;
+      if (sel?.state === "ok") ctx.selection = { file: sel.file, cdId: sel.cdId, selector: sel.selector, tag: sel.tag };
+      const okPicks = cur.sheetPicks.filter((p) => p.state === "ok");
       if (okPicks.length) ctx.selections = okPicks.map((p) => p.kind === "component" ? { kind: "component", file: p.file } : { kind: "element", file: p.file, cdId: p.cdId, selector: p.selector, tag: p.tag });
       const cs = commentIds();
       if (cs.length) ctx.comments = cs;
       const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
       if (r.ok) {
         sent = true;
-        if (chatScope?.key) draftsRef.current.delete(chatScope.key);
+        // Only a confirmed send forgets the draft; text typed meanwhile stays.
+        if (draftKey && ssGet(draftKey)?.trim() === raw.trim()) ssSet(draftKey, "");
         await afterPost(r);
       } else {
         const j = await r.json().catch(() => ({}));
@@ -720,7 +791,17 @@ export function ChatPane({
   const onNew = async (m: AppendMessage) => {
     const text = m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
     const ids = (m.attachments ?? []).flatMap((a) => imageIdOf(a.content) ?? []);
-    if (!(await sendTurn(text, ids))) throw new MessageNotSentError();
+    const key = draftKeyRef.current;
+    if (!(await sendTurn(text, ids))) {
+      // The composer takes the refused text back. If another chat is open by now, that chat keeps its own draft;
+      // the refused one stays stored under the chat it was written in.
+      const here = draftKeyRef.current;
+      if (here && here !== key) {
+        const own = ssGet(here) ?? "";
+        setTimeout(() => { ssSet(here, own); setText(own); });
+      }
+      throw new MessageNotSentError();
+    }
   };
 
   /** Enter or Send. Draft comments alone are worth a turn, which the composer (empty) would not send. */
@@ -828,6 +909,8 @@ export function ChatPane({
     const sync = () => {
       const st = composer.getState();
       setDraftText(st.text);
+      // Emptying is only recorded from the user's own edits (and a confirmed send): Send clears the box before the server has the text.
+      if (st.text && draftKeyRef.current) ssSet(draftKeyRef.current, st.text);
       setImageCount(st.attachments.length);
       setUploading(st.attachments.some((a) => a.status.type === "running"));
       setFailedImages(st.attachments.some((a) => a.status.type === "incomplete"));
@@ -837,6 +920,28 @@ export function ChatPane({
   }, [runtime]);
   const getText = () => runtime.thread.composer.getState().text;
   const setText = (text: string) => runtime.thread.composer.setText(text);
+
+  const draftKey = stateRef.current.loaded ? `cd-draft:${projectKey}:${conv ? conv.id : "new:" + (chatScope?.key ?? "")}` : null;
+  useEffect(() => {
+    const prev = draftKeyRef.current;
+    if (!draftKey || prev === draftKey) return;
+    draftKeyRef.current = draftKey;
+    const cur = getText();
+    // Typed before the chat loaded, or while the first send was creating this conversation: it belongs here.
+    const carry = cur && (!prev || (prev.includes(":new:") && conv && stateRef.current.posting && !openingRef.current));
+    if (carry) ssSet(draftKey, cur);
+    else setText(ssGet(draftKey) ?? "");
+  }, [draftKey]);
+
+  /** Images cannot survive a reload; name them so they can be attached again. */
+  useEffect(() => {
+    const key = "cd-att:" + projectKey;
+    setReattach(ssGet(key) ?? "");
+    ssSet(key, "");
+    const keep = () => ssSet(key, runtime.thread.composer.getState().attachments.map((a) => a.name).join(", "));
+    addEventListener("pagehide", keep);
+    return () => removeEventListener("pagehide", keep);
+  }, [runtime]);
 
   const showRunRetry = !mine && !conv?.stopUnconfirmed && retryItem && (conv?.last === "failed" || conv?.last === "interrupted");
   const retryRun = async () => {
@@ -899,6 +1004,7 @@ export function ChatPane({
       stateRef.current.draft = false;
       setConv(null);
       lsSet("cd-conv", "");
+      ssSet(`cd-draft:${projectKey}:${c.id}`, "");
       if (chatScope?.key) {
         scopeConvRef.current.delete(chatScope.key);
         lsSet("cd-conv:" + chatScope.key, "");
@@ -1072,7 +1178,11 @@ export function ChatPane({
           </div>
         </div>
 
-        {disconnected && <div className="cc-note err" role="status">
+        {reattach && <div className="cc-note" role="status">
+          Attach again: {reattach}{" "}
+          <button type="button" onClick={() => setReattach("")}>Dismiss</button>
+        </div>}
+        {disconnected && !offline && <div className="cc-note err" role="status">
           Connection to cdesign lost. The agent's status is unknown.
         </div>}
         {mine && quietRun && !disconnected && <div className="cc-note" role="status">
@@ -1091,6 +1201,10 @@ export function ChatPane({
         >
           {showRunRetry && conv?.last === "failed" && "The run failed. "}
           {note.text || (showRunRetry && conv?.last === "interrupted" ? "The run was interrupted." : "")}
+          {ctxFailed && note.err && <>{" "}<button type="button" disabled={posting}
+            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); retrySelection(); submit(); }}>Retry</button>
+            {" "}<button type="button" disabled={posting}
+            onClick={(e) => { e.stopPropagation(); setCtxFailed(false); showNote(""); skipCtxRef.current = isReady && !scopeBusy && !uploading && !failedImages; submit(); }}>Send without selection</button></>}
           {showRunRetry && <>{" "}<button type="button" disabled={posting || disconnected}
             title="Retry with the original message. Existing edits outside generated take folders are kept."
             onClick={(e) => { e.stopPropagation(); void retryRun(); }}>Retry run</button></>}
@@ -1201,6 +1315,7 @@ export function ChatPane({
             }}
             onChange={(e) => {
               const v = e.currentTarget.value;
+              if (!v && draftKeyRef.current) ssSet(draftKeyRef.current, "");
               setSlashAt(0);
               if (/^\/[^\s]*$/.test(v)) {
                 setSlashOpen(true);

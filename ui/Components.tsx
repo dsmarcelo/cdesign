@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { elementAt } from "./Canvas";
-import { lsGet, lsSet, previewPath, ssGet, ssSet } from "./lib";
+import { lsGet, lsSet, postSelection, previewPath, ssGet, ssSet } from "./lib";
 
 export type CatalogComponent = {
   name: string;
@@ -165,11 +165,7 @@ export function Components({
       const list = next.slice(-MAX_PICKS);
       if (next.length > MAX_PICKS) onToast(`At most ${MAX_PICKS} picks; the oldest were dropped.`);
       setPicksState(list);
-      const r = await fetch("/__cd/selection", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ tabId, selections: list }),
-      }).catch(() => null);
+      const r = await postSelection({ tabId, selections: list });
       if (r && !r.ok) {
         onToast(((await r.json().catch(() => ({}))) as { error?: string }).error || "Could not select that");
         // the server kept its list: show that one, so outlines and composer chips agree
@@ -186,8 +182,10 @@ export function Components({
       const next = (e as CustomEvent<SheetPick[]>).detail ?? [];
       if (JSON.stringify(next.map(keyOf)) !== JSON.stringify(picksRef.current.map(keyOf))) void setPicks(next);
     };
+    const restore = (e: Event) => void setPicks((e as CustomEvent<SheetPick[]>).detail ?? []);
     addEventListener(SHEET_PICKS_EVENT, on);
-    return () => removeEventListener(SHEET_PICKS_EVENT, on);
+    addEventListener("cd-sheet-restore", restore);
+    return () => { removeEventListener(SHEET_PICKS_EVENT, on); removeEventListener("cd-sheet-restore", restore); };
   }, [setPicks]);
 
   const toggle = (pick: SheetPick, additive: boolean) => {

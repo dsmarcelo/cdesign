@@ -88,7 +88,12 @@
     return u;
   };
   const clearHl = () => hover?.classList.remove("__cd-hl");
-  const post = (selection) => fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tabId: tab, selection }) }).catch(() => {});
+  /** Through the viewer when it is reachable, so its writes stay ordered and Send can wait for them. */
+  const post = (selection) => {
+    let w = null;
+    try { w = window.top !== window && window.top.__cdSelWrite; } catch {}
+    return w ? w({ tabId: tab, selection }) : fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tabId: tab, selection }) }).catch(() => {});
+  };
   const unpick = () => { closeInsp(); picked?.classList.remove("__cd-sel"); picked = null; };
   const highlight = (el) => {
     unpick();

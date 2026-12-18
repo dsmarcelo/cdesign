@@ -157,6 +157,27 @@ test("the Components space keeps up to 20 mixed component and element picks per 
   expect(await b.chips("s")).toMatchObject({ selection: null, selections: [] });
 });
 
+test("selection writes carry a sequence: a late older write never replaces a newer pick or resurrects a cleared one", async () => {
+  const b = await boot();
+  await b.tab("q", PAGE);
+  const pick = (cdId: string, tag: string, seq: number) => b.post("selection", { tabId: "q", seq, selection: { file: PAGE, cdId, uses: [], selector: tag, tag, text: "" } });
+  await pick("3:1", "p", 20); // B landed first
+  expect(await (await pick("2:1", "h1", 10)).json()).toMatchObject({ ok: true, stale: true }); // A answered late
+  expect((await b.chips("q")).selection).toMatchObject({ cdId: "3:1", tag: "p" });
+  await b.post("selection", { tabId: "q", seq: 30, selection: null }); // cleared
+  await pick("3:1", "p", 25);
+  expect((await b.chips("q")).selection).toBeNull();
+  // the Components list follows the same order; mixed picks keep theirs
+  const mixed = [{ kind: "component", file: CARD }, { kind: "element", file: PAGE, cdId: "2:1", tag: "h1" }, { kind: "element", file: CARD, cdId: "3:5", tag: "h2" }];
+  await b.post("selection", { tabId: "q", seq: 40, selections: mixed });
+  await b.post("selection", { tabId: "q", seq: 35, selections: [] });
+  expect((await b.chips("q")).selections.map((x: any) => x.cdId ?? x.file)).toEqual([CARD, "2:1", "3:5"]);
+  // writes without a sequence (older clients, the CLI) still apply; another tab is unaffected
+  await b.post("selection", { tabId: "q", selection: null });
+  expect((await b.chips("q")).selections).toEqual([]);
+  expect((await b.chips("other")).selection).toBeNull();
+});
+
 test("send attaches mixed picks: components by file, elements with their snippet; refuses more than 20 or stale ones", async () => {
   const b = await boot();
   const r = await b.send({ text: "tighten these", context: { selections: [{ kind: "component", file: CARD }, { kind: "element", file: PAGE, cdId: "2:1", tag: "h1" }] } });

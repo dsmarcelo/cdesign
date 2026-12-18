@@ -170,6 +170,44 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     await ev("document.querySelector('.board-comment .cancel').click()");
     await ev("document.querySelector('.cv-toolbar button[aria-label=Select]').click()");
 
+    // Issue #32: offline layout saves stay visibly pending; Retry lands them once; external edits surface as a conflict
+    const flowFile = join(root, "design/flows/main.json");
+    const diskX = () => JSON.parse(readFileSync(flowFile, "utf8")).frames.map((f: any) => f.x);
+    await ev(`(() => { const f = window.fetch; window.__offline = false; window.fetch = (u, o) => window.__offline && String(u).startsWith('/__cd/flows') && (window.__offline !== 'post' || o?.method === 'POST') ? Promise.reject(new TypeError('Failed to fetch')) : f(u, o); })()`);
+    const dragSecond = async (dx: number) => {
+      const p = await ev(`(() => { const r = document.querySelector('.frame[data-frame=second] .frame-label').getBoundingClientRect(); return { x: r.left + 8, y: r.top + r.height / 2 }; })()`);
+      await cmd("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 5; i++) await cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x + (dx * i) / 5, y: p.y, button: "left", buttons: 1 });
+      await cmd("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x + dx, y: p.y, button: "left", clickCount: 1 });
+    };
+    const before = diskX();
+    await ev("window.__offline = true");
+    await dragSecond(60);
+    await until(() => ev("document.querySelector('.flow-save.unsaved')?.textContent.includes('Unsaved')"));
+    expect(diskX()).toEqual(before);
+    const viewX = await ev("parseFloat(document.querySelector('.frame[data-frame=second]').style.left)");
+    expect(viewX).toBeGreaterThan(before[1]);
+    await ev("window.__offline = false");
+    await ev("document.querySelector('.flow-save button').click()");
+    await until(() => ev("!document.querySelector('.flow-save')"));
+    expect(diskX()).toEqual([before[0], viewX]);
+    expect(JSON.parse(readFileSync(flowFile, "utf8")).frames).toHaveLength(2);
+
+    await ev("window.__offline = 'post'"); // saves fail while the SSE refetch still gets through
+    await dragSecond(40);
+    await until(() => ev("!!document.querySelector('.flow-save.unsaved')"));
+    const external = JSON.parse(readFileSync(flowFile, "utf8"));
+    external.frames[0].y = 33;
+    writeFileSync(flowFile, JSON.stringify(external));
+    // The SSE echo of the other write already marks the conflict, on the tab too; nothing can retry past it
+    await until(() => ev("!!document.querySelector('.flow-save.conflict') && !!document.querySelector('.flow-mark')"));
+    await ev("window.__offline = false");
+    expect(JSON.parse(readFileSync(flowFile, "utf8")).frames[0].y).toBe(33);
+    await cmd("Page.captureScreenshot", { format: "png" }).then((r) => process.env.CDESIGN_EVIDENCE && writeFileSync(join(process.env.CDESIGN_EVIDENCE, "flow-save-conflict.png"), Buffer.from(r.data, "base64")));
+    await ev("[...document.querySelectorAll('.flow-save button')].find(b => b.textContent === 'Reload').click()");
+    await until(() => ev("!document.querySelector('.flow-save') && parseFloat(document.querySelector('.frame[data-frame=second]').style.left) === " + viewX));
+    expect(await ev("parseFloat(document.querySelector('.frame[data-frame=home]').style.top)")).toBe(33);
+
     // Open the Home frame as a full page
     await ev("document.querySelector('.frame[data-frame=home] .frame-acts button[aria-label^=Open]').click()");
     await until(() => ev("!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')"));
@@ -329,7 +367,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
 
     // Tabs: keyboard menu, pin and order kept in this browser, never in the flow files
     const tabNames = () => ev("[...document.querySelectorAll('.tabs [role=tab] > span')].map((e) => e.textContent).join()");
-    const flowFile = readFileSync(join(root, "design/flows/main.json"), "utf8");
+    const mainFlowBefore = readFileSync(join(root, "design/flows/main.json"), "utf8");
     expect(await tabNames()).toBe("Alt Flow,Main Flow");
     await ev("document.querySelector('[data-tab=main]').focus()");
     await chord("F10", "shiftKey: true");
@@ -340,7 +378,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
     expect(await ev("document.activeElement?.getAttribute('data-tab')")).toBe("main");
     await chord("ArrowRight", "shiftKey: false");
     expect(await ev("document.activeElement?.getAttribute('data-tab')")).toBe("alt");
-    expect(readFileSync(join(root, "design/flows/main.json"), "utf8")).toBe(flowFile);
+    expect(readFileSync(join(root, "design/flows/main.json"), "utf8")).toBe(mainFlowBefore);
     await cmd("Page.reload");
     await until(async () => (await tabNames()) === "Main Flow,Alt Flow");
 

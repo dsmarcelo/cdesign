@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
-import { placementVersion } from "../src/board-layout";
+import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
@@ -19,6 +19,9 @@ import {
   splitState,
   ssGet,
   ssSet,
+  postSelection,
+  SELECTION_KEY,
+  selectionPage,
   type BoardElement,
   type CommentItem,
   type FlowFrame,
@@ -216,6 +219,10 @@ export function App() {
   const tabIdRef = useRef(Math.random().toString(36).slice(2, 10));
   const openedWithoutHashRef = useRef(!location.hash.slice(1));
   const viewerInstanceRef = useRef<string | undefined>(undefined);
+  /** One lifecycle for the daemon connection; `held` is a restart waiting on unsaved layouts. */
+  const [conn, setConn] = useState<"connecting" | "connected" | "reconnecting" | "resyncing" | "held">("connecting");
+  const restartingRef = useRef(false);
+  const revRef = useRef<number | undefined>(undefined);
   const installPromptRef = useRef<{ prompt: () => Promise<void>; userChoice: Promise<unknown> } | null>(null);
   const lastMapRef = useRef<string | null>(null);
   const mapKeyRef = useRef("");
@@ -255,7 +262,12 @@ export function App() {
     const h = pageHash();
     return isMapHash(h) ? h : null;
   });
-  const [flowsData, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const [serverFlows, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const flowSaver = useMemo(() => new FlowSaver(httpFlowTransport()), []);
+  const [saveTick, setSaveTick] = useState(0);
+  useEffect(() => flowSaver.subscribe(() => setSaveTick((n) => n + 1)), [flowSaver]);
+  /** Confirmed server flows with unsaved layouts overlaid (see ui/flow-save.ts). */
+  const flowsData = useMemo(() => flowSaver.view(serverFlows), [flowSaver, serverFlows, saveTick]);
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
   const [palette, setPalette] = useState<PaletteView>(null);
@@ -526,11 +538,13 @@ export function App() {
   }, []);
 
   const report = useCallback(() => {
-    fetch("/__cd/page", {
+    const file = sheetRef.current ? null : boardPageRef.current ?? curRef.current;
+    selectionPage(file);
+    return fetch("/__cd/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
       /** The Components space has no open page; reporting one would drop its picks (a selection belongs to one page). */
-      body: JSON.stringify({ tabId: tabIdRef.current, file: sheetRef.current ? null : boardPageRef.current ?? curRef.current }),
+      body: JSON.stringify({ tabId: tabIdRef.current, file }),
       keepalive: true,
     }).catch(() => {});
   }, []);
@@ -598,11 +612,7 @@ export function App() {
 
   const selectBoardElement = useCallback((selection: BoardElement | null) => {
     boardPageRef.current = selection?.page ?? null;
-    fetch("/__cd/selection", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tabId: tabIdRef.current, selection }),
-    }).catch(() => {});
+    void postSelection({ tabId: tabIdRef.current, selection });
   }, []);
 
   const clearPicks = useCallback(() => {
@@ -641,15 +651,21 @@ export function App() {
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
+  const mapSeqRef = useRef({ sent: 0, applied: 0 });
   const fetchMap = useCallback(async (force = false) => {
+    const seq = ++mapSeqRef.current.sent, since = flowSaver.stamp();
     const d: FlowsData | null = await fetch("/__cd/flows").then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!d) return { changed: false, hasFlows: false };
+    // Responses can arrive out of order: never apply one older than what is already shown.
+    if (seq < mapSeqRef.current.applied) return { changed: false, hasFlows: d.flows.length > 0 };
+    mapSeqRef.current.applied = seq;
     const key = JSON.stringify(d);
     const changed = key !== mapKeyRef.current;
     mapKeyRef.current = key;
+    flowSaver.receive(d, since);
     if (changed || force) setFlowsData(d);
     return { changed, hasFlows: d.flows.length > 0 };
-  }, []);
+  }, [flowSaver]);
 
   /** A source file changed: reload the canvas previews (flow layout changes arrive as "flows" and keep them). */
   const refreshMap = useCallback(async () => {
@@ -683,11 +699,8 @@ export function App() {
   );
 
   const saveFrames = useCallback(
-    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => {
-      setFlowsData((d) => ({ flows: d.flows.map((f) => (f.id === id ? { ...f, frames } : f)) }));
-      flowRequest("/" + id, { frames, placementVersion: placementVersion(previous) });
-    },
-    [flowRequest]
+    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => flowSaver.save(id, frames, previous),
+    [flowSaver]
   );
 
   const newTab = useCallback(async () => {
@@ -714,11 +727,12 @@ export function App() {
       const f = flowsData.flows.find((x) => x.id === id);
       if (!f || !confirm(`Delete the tab “${f.title}”? Its pages stay; only design/flows/${id}.json is removed.`)) return;
       if (!(await flowRequest(`/${id}/delete`, {}))) return;
+      flowSaver.forget(id);
       const rest = flowsData.flows.filter((x) => x.id !== id);
       await fetchMap();
       if (flowOfHash(mapRouteRef.current) === id || !mapRouteRef.current) location.hash = rest[0] ? "flow:" + rest[0].id : "map:flows";
     },
-    [flowRequest, fetchMap, flowsData]
+    [flowRequest, fetchMap, flowsData, flowSaver]
   );
 
   useEffect(() => {
@@ -726,6 +740,12 @@ export function App() {
     fetch("/__cd/components").then((r) => r.ok ? r.json() : null)
       .then((d: { groups?: { components: { file: string; name: string; folder: string }[] }[] } | null) => setComponents(d?.groups?.flatMap((g) => g.components) ?? [])).catch(() => {});
   }, [palette, isReact]);
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (flowSaver.pendingCount()) e.preventDefault(); };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [flowSaver]);
 
   // Sync body classes and CSS variables
   useEffect(() => {
@@ -874,13 +894,43 @@ export function App() {
     } catch {}
   }, []);
 
+  const restoreSelection = useCallback(async () => {
+    let s: { hash?: string; selection?: BoardElement; selections?: unknown[] } | null = null;
+    try { s = JSON.parse(ssGet(SELECTION_KEY) || "null"); } catch {}
+    if (!s || s.hash !== location.hash) return;
+    if (s.selections) return void dispatchEvent(new CustomEvent("cd-sheet-restore", { detail: s.selections }));
+    if (s.selection?.page) boardPageRef.current = s.selection.page;
+    await report(); // a page report for another file would clear the pick, so it goes first
+    void postSelection({ tabId: tabIdRef.current, selection: s.selection }, true);
+  }, [report]);
+
+  /** A new daemon needs a fresh viewer, but not before unsaved layouts are written or resolved. */
+  const restart = useCallback(async () => {
+    if (restartingRef.current) return void flowSaver.recover();
+    restartingRef.current = true;
+    setConn("resyncing");
+    await fetchMap();
+    await flowSaver.recover();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      if (flowSaver.pendingCount()) return setConn("held");
+      done = true;
+      ssSet("cd-restore", "1");
+      dispatchEvent(new Event("cd-save-view"));
+      location.reload();
+    };
+    flowSaver.subscribe(finish);
+    finish();
+  }, [flowSaver, fetchMap]);
+
   const fetchUpdateStatus = useCallback(async () => {
     if (remoteRef.current) return;
     try {
       const r = await fetch("/__cd/update", { cache: "no-store" });
       if (!r.ok) return;
       const { available, instance } = await r.json();
-      if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
+      if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return void restart();
       viewerInstanceRef.current = instance;
       setUpdateAvailable(Boolean(available) && !window.cdesignDesktop);
     } catch {}
@@ -901,7 +951,7 @@ export function App() {
         const st = await fetch("/__cd/update", { cache: "no-store", signal: AbortSignal.timeout(1000) })
           .then((res) => (res.ok ? res.json() : null))
           .catch(() => null);
-        if (st?.instance && st.instance !== result.instance) return location.reload();
+        if (st?.instance && st.instance !== result.instance) return void restart();
       }
       throw new Error("The update finished, but cdesign did not reconnect. Open cdesign again to restart the viewer.");
     } catch (error: unknown) {
@@ -949,6 +999,8 @@ export function App() {
   useEffect(() => {
     let es: EventSource | null = null;
     let updateTimer: ReturnType<typeof setInterval> | null = null;
+    let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false, everConnected = false, dropped = false;
     const tunnelTimer = setInterval(fetchTunnelStatus, 5000);
 
     (async () => {
@@ -965,16 +1017,7 @@ export function App() {
 
       if (!current) return;
 
-      es = new EventSource("/__cd/events?tab=" + tabIdRef.current);
-      es.onopen = report;
-      es.onmessage = (e) => {
-        if (e.data.startsWith("instance:")) {
-          const next = e.data.slice("instance:".length);
-          if (viewerInstanceRef.current && next && viewerInstanceRef.current !== next) return location.reload();
-          if (next) viewerInstanceRef.current = next;
-          return;
-        }
-        if (e.data === "reload") {
+      const reloadSources = () => {
           const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
           for (const frame of frames) {
             try {
@@ -989,6 +1032,57 @@ export function App() {
           fetchFiles();
           refreshMap();
           setCatalogSeq((n) => n + 1);
+      };
+      /** Back on the same daemon: fetch once what may have changed while the stream was down. */
+      const resync = async (rev: number) => {
+        setConn("resyncing");
+        await restoreSelection();
+        if (rev !== revRef.current) reloadSources();
+        else { void fetchFiles(); void fetchMap(); }
+        revRef.current = rev;
+        fetchComments();
+        sendToFrames({ cd: "pins" });
+        fetchAgent();
+        dispatchEvent(new Event("cd-reconnected"));
+        await flowSaver.recover();
+        if (!dropped && !restartingRef.current) setConn("connected");
+      };
+      const openEvents = () => {
+        clearTimeout(reopenTimer);
+        es?.close();
+        es = new EventSource("/__cd/events?tab=" + tabIdRef.current);
+        es.onopen = () => { if (!dropped) void report(); };
+        es.onerror = () => {
+          if (everConnected) dropped = true;
+          if (!restartingRef.current) setConn("reconnecting");
+          // EventSource retries by itself unless the response was refused outright.
+          if (es?.readyState === EventSource.CLOSED && !disposed) {
+            clearTimeout(reopenTimer);
+            reopenTimer = setTimeout(openEvents, 2000);
+          }
+        };
+        es.onmessage = onMessage;
+      };
+      const onMessage = (e: MessageEvent) => {
+        if (e.data.startsWith("instance:")) {
+          const next = e.data.slice("instance:".length);
+          if (viewerInstanceRef.current && next && viewerInstanceRef.current !== next) return void restart();
+          if (next) viewerInstanceRef.current = next;
+          return;
+        }
+        if (e.data.startsWith("rev:")) {
+          if (restartingRef.current) return;
+          const rev = Number(e.data.slice(4));
+          const back = dropped;
+          everConnected = true;
+          dropped = false;
+          if (back) return void resync(rev);
+          revRef.current = rev;
+          return setConn("connected");
+        }
+        if (e.data === "reload") {
+          if (revRef.current !== undefined) revRef.current++;
+          reloadSources();
         }
         if (e.data === "flows") fetchMap();
         if (e.data === "comments") {
@@ -998,6 +1092,7 @@ export function App() {
         }
         if (e.data === "agent") fetchAgent();
       };
+      openEvents();
 
       const react = await fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false);
       isReactRef.current = react;
@@ -1020,9 +1115,15 @@ export function App() {
       } else if (openedWithoutHashRef.current && (!h || h === initialFile)) {
         location.replace("#" + (ssGet("cd-last-map") || "map:flows"));
       }
+      if (ssGet("cd-restore")) {
+        ssSet("cd-restore", "");
+        setTimeout(() => void restoreSelection(), 500); // after the restored route has rendered
+      }
     })();
 
     return () => {
+      disposed = true;
+      clearTimeout(reopenTimer);
       es?.close();
       clearInterval(tunnelTimer);
       if (updateTimer) clearInterval(updateTimer);
@@ -1032,6 +1133,7 @@ export function App() {
   // Global events: hashchange, keydown, focus, visibilitychange, message
   useEffect(() => {
     const onHash = () => {
+      ssSet(SELECTION_KEY, ""); // picks belong to the view being left
       const h = pageHash();
       if (isComponentsHash(h) && !isReactRef.current && currentProjectRef.current !== undefined) return location.replace("#map:flows");
       const toSheet = isComponentsHash(h);
@@ -1391,6 +1493,11 @@ export function App() {
     <>
       <UpdateDialog dialogRef={updateDialogRef} message={updateMessage} />
 
+      {conn !== "connected" && conn !== "connecting" && (
+        <div className={`conn-status ${conn}`} role="status" aria-live="polite">
+          {conn === "reconnecting" ? "Reconnecting to cdesign…" : conn === "resyncing" ? "Restoring your workspace…" : "cdesign restarted. Save or resolve the layout changes to reload."}
+        </div>
+      )}
       <header className="viewer-bar">
         <button
           id="project-tools-toggle"
@@ -1478,6 +1585,7 @@ export function App() {
                   <span>{f.title}</span>
                 )}
                 {tabPrefs.pinned.includes(f.id) && <i className="pin" role="img" aria-label="Pinned" />}
+                <FlowSaveMark state={flowSaver.state(f.id)} />
                 <button
                   type="button"
                   className="x"
@@ -1492,6 +1600,7 @@ export function App() {
           })}
         </ScrollTabs>
         </div>
+        {inMap && activeFlow && <FlowSaveStatus saver={flowSaver} id={activeFlow.id} tick={saveTick} />}
         <div className="bar-right">
           <button type="button" className="install-app" hidden={!installVisible} onClick={triggerInstall}>
             Install app
@@ -1619,7 +1728,7 @@ export function App() {
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
           onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
           corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
-          chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner}
+          chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner} offline={conn !== "connected"}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : mob ? () => setMobHideLeft(true) : undefined} />
 
@@ -2004,5 +2113,31 @@ export function App() {
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
       <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
     </>
+  );
+}
+
+/** Marks a tab whose layout did not save, so a failure on an inactive tab is not missed. */
+function FlowSaveMark({ state }: { state: ReturnType<FlowSaver["state"]> }) {
+  if (!state || state.status === "saving") return null;
+  const label = state.status === "conflict" ? "Layout conflict" : state.status === "unsaved" ? "Unsaved layout" : "Layout not saved";
+  return <span className="flow-mark" role="img" aria-label={label} title={label}>!</span>;
+}
+
+/** Save state of the active flow's layout: saving, unsaved (retry) or conflict/invalid (reload or reapply). */
+function FlowSaveStatus({ saver, id }: { saver: FlowSaver; id: string; tick: number }) {
+  const st = saver.state(id);
+  if (!st) return null;
+  const label = st.status === "saving" ? "Saving…" : st.status === "unsaved" ? "Unsaved" : st.status === "conflict" ? "Layout conflict" : "Not saved";
+  return (
+    <div className={`flow-save ${st.status}`} role="status" aria-live="polite" title={st.error}>
+      <span>{label}</span>
+      {st.status === "unsaved" && <button type="button" onClick={() => void saver.retry(id)}>Retry</button>}
+      {(st.status === "conflict" || st.status === "invalid") && (
+        <>
+          <button type="button" title="Discard your layout and show the saved one" onClick={() => void saver.reload(id)}>Reload</button>
+          {st.status === "conflict" && <button type="button" title="Write your layout over the newer saved one" onClick={() => void saver.reapply(id)}>Keep mine</button>}
+        </>
+      )}
+    </div>
   );
 }

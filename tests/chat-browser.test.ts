@@ -285,7 +285,8 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     await until(async () => (await stopShown(C)) && !!(await C.ev("document.querySelector('.cc-msg.message')?.textContent")));
     await Bun.sleep(400);
     daemon!.kill("SIGKILL"); await daemon!.exited;
-    await until(() => C.ev("document.querySelector('#chat')?.textContent.includes('Connection to cdesign lost')"));
+    await until(() => C.ev("document.querySelector('.conn-status')?.textContent.includes('Reconnecting')"));
+    expect(await C.ev("document.querySelector('#chat').textContent.includes('Connection to cdesign lost')")).toBe(false); // one indicator
     port = await start();
     const D = await tab();
     await D.open();
