@@ -146,6 +146,11 @@ export class FlowSaver {
     return [...this.flows.values()].filter((e) => e.pending).length;
   }
 
+  /** After an outage: retry every write whose outcome is unknown. Conflicts stay for the user. */
+  async recover() {
+    await Promise.all([...this.flows.keys()].map((id) => this.retry(id)));
+  }
+
   /**
    * Queue a layout. Intermediate layouts are dropped if a write is already in flight.
    * `previous` is the layout the edit started from: if that is no longer what is shown

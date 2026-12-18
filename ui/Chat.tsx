@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider, ComposerPrimitive, MessageNotSentError, type AppendMessage } from "@assistant-ui/react";
 import { ChatThread, ComposerImages, createImageAdapter, imageIdOf, useChatRuntime, type ChatItem } from "./ChatThread";
-import { lsGet, lsSet, selectionSettled, type CommentItem, type SidebarTab } from "./lib";
+import { lsGet, lsSet, selectionSettled, ssGet, ssSet, type CommentItem, type SidebarTab } from "./lib";
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
@@ -93,6 +93,7 @@ export function ChatPane({
   onExpand,
   onMinimize,
   closeBeside = false,
+  offline = false,
 }: {
   tabId: string;
   activeTab: SidebarTab;
@@ -111,6 +112,8 @@ export function ChatPane({
   onMinimize?: () => void;
   /** Phones: the close button sits beside the composer instead of a minimize button in the header. */
   closeBeside?: boolean;
+  /** The viewer already shows that the daemon is unreachable. */
+  offline?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -127,7 +130,10 @@ export function ChatPane({
   const [convs, setConvs] = useState<ConvSummary[]>([]);
   const [activeIds, setActiveIds] = useState<string[]>([]);
   const [posting, setPosting] = useState(false);
-  const draftsRef = useRef<Map<string, string>>(new Map());
+  /** Session-storage key of the draft now in the composer: project plus conversation, or plus scope before one exists. */
+  const draftKeyRef = useRef<string | null>(null);
+  const [projectKey] = useState(() => new URLSearchParams(location.search).get("project") ?? location.hostname);
+  const [reattach, setReattach] = useState("");
   const scopeConvRef = useRef<Map<string, string>>(new Map());
   const prevScopeRef = useRef<string | null>(null);
   const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
@@ -380,8 +386,6 @@ export function ChatPane({
     const prevKey = prevScopeRef.current;
     prevScopeRef.current = nextKey;
     if (prevKey === nextKey) return;
-    if (prevKey) draftsRef.current.set(prevKey, getText());
-    setText(nextKey ? draftsRef.current.get(nextKey) ?? "" : "");
     setMenu(null);
     setSlashOpen(false);
     if (!stateRef.current.loaded || !nextKey || openingRef.current) return;
@@ -616,6 +620,7 @@ export function ChatPane({
       }
     };
 
+    const reconnected = () => resync();
     const resync = () => {
       if (document.hidden || !st.loaded) return;
       void load().then(() => {
@@ -632,8 +637,10 @@ export function ChatPane({
     window.addEventListener("cd-open-chat", openRequested);
     document.addEventListener("visibilitychange", resync);
     window.addEventListener("online", resync);
+    window.addEventListener("cd-reconnected", reconnected);
 
     return () => {
+      window.removeEventListener("cd-reconnected", reconnected);
       disposed = true;
       clearTimeout(heartbeat);
       window.removeEventListener("cd-open-chat", openRequested);
@@ -710,6 +717,7 @@ export function ChatPane({
     setPosting(true);
     stateRef.current.posting = true;
     let sent = false;
+    const draftKey = draftKeyRef.current;
     const skipCtx = skipCtxRef.current;
     skipCtxRef.current = false;
     try {
@@ -747,7 +755,8 @@ export function ChatPane({
       const r = await postTurn(text, Object.keys(ctx).length ? ctx : undefined, imageIds.length ? imageIds : undefined);
       if (r.ok) {
         sent = true;
-        if (chatScope?.key) draftsRef.current.delete(chatScope.key);
+        // Only a confirmed send forgets the draft; text typed meanwhile stays.
+        if (draftKey && ssGet(draftKey)?.trim() === raw.trim()) ssSet(draftKey, "");
         await afterPost(r);
       } else {
         const j = await r.json().catch(() => ({}));
@@ -765,7 +774,12 @@ export function ChatPane({
   const onNew = async (m: AppendMessage) => {
     const text = m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
     const ids = (m.attachments ?? []).flatMap((a) => imageIdOf(a.content) ?? []);
-    if (!(await sendTurn(text, ids))) throw new MessageNotSentError();
+    const key = draftKeyRef.current;
+    if (!(await sendTurn(text, ids))) {
+      // The composer takes the refused text back; if another chat is open by now it must not show there.
+      if (draftKeyRef.current !== key) setTimeout(() => setText((draftKeyRef.current && ssGet(draftKeyRef.current)) || ""));
+      throw new MessageNotSentError();
+    }
   };
 
   /** Enter or Send. Draft comments alone are worth a turn, which the composer (empty) would not send. */
@@ -873,6 +887,8 @@ export function ChatPane({
     const sync = () => {
       const st = composer.getState();
       setDraftText(st.text);
+      // Emptying is only recorded from the user's own edits (and a confirmed send): Send clears the box before the server has the text.
+      if (st.text && draftKeyRef.current) ssSet(draftKeyRef.current, st.text);
       setImageCount(st.attachments.length);
       setUploading(st.attachments.some((a) => a.status.type === "running"));
       setFailedImages(st.attachments.some((a) => a.status.type === "incomplete"));
@@ -882,6 +898,28 @@ export function ChatPane({
   }, [runtime]);
   const getText = () => runtime.thread.composer.getState().text;
   const setText = (text: string) => runtime.thread.composer.setText(text);
+
+  const draftKey = stateRef.current.loaded ? `cd-draft:${projectKey}:${conv ? conv.id : "new:" + (chatScope?.key ?? "")}` : null;
+  useEffect(() => {
+    const prev = draftKeyRef.current;
+    if (!draftKey || prev === draftKey) return;
+    draftKeyRef.current = draftKey;
+    const cur = getText();
+    // Typed before the chat loaded, or while the first send was creating this conversation: it belongs here.
+    const carry = cur && (!prev || (prev.includes(":new:") && conv && stateRef.current.posting && !openingRef.current));
+    if (carry) ssSet(draftKey, cur);
+    else setText(ssGet(draftKey) ?? "");
+  }, [draftKey]);
+
+  /** Images cannot survive a reload; name them so they can be attached again. */
+  useEffect(() => {
+    const key = "cd-att:" + projectKey;
+    setReattach(ssGet(key) ?? "");
+    ssSet(key, "");
+    const keep = () => ssSet(key, runtime.thread.composer.getState().attachments.map((a) => a.name).join(", "));
+    addEventListener("pagehide", keep);
+    return () => removeEventListener("pagehide", keep);
+  }, [runtime]);
 
   const showRunRetry = !mine && !conv?.stopUnconfirmed && retryItem && (conv?.last === "failed" || conv?.last === "interrupted");
   const retryRun = async () => {
@@ -944,6 +982,7 @@ export function ChatPane({
       stateRef.current.draft = false;
       setConv(null);
       lsSet("cd-conv", "");
+      ssSet(`cd-draft:${projectKey}:${c.id}`, "");
       if (chatScope?.key) {
         scopeConvRef.current.delete(chatScope.key);
         lsSet("cd-conv:" + chatScope.key, "");
@@ -1117,7 +1156,11 @@ export function ChatPane({
           </div>
         </div>
 
-        {disconnected && <div className="cc-note err" role="status">
+        {reattach && <div className="cc-note" role="status">
+          Attach again: {reattach}{" "}
+          <button type="button" onClick={() => setReattach("")}>Dismiss</button>
+        </div>}
+        {disconnected && !offline && <div className="cc-note err" role="status">
           Connection to cdesign lost. The agent's status is unknown.
         </div>}
         {mine && quietRun && !disconnected && <div className="cc-note" role="status">
@@ -1250,6 +1293,7 @@ export function ChatPane({
             }}
             onChange={(e) => {
               const v = e.currentTarget.value;
+              if (!v && draftKeyRef.current) ssSet(draftKeyRef.current, "");
               setSlashAt(0);
               if (/^\/[^\s]*$/.test(v)) {
                 setSlashOpen(true);

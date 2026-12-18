@@ -169,8 +169,10 @@ export function Components({
       const next = (e as CustomEvent<SheetPick[]>).detail ?? [];
       if (JSON.stringify(next.map(keyOf)) !== JSON.stringify(picksRef.current.map(keyOf))) void setPicks(next);
     };
+    const restore = (e: Event) => void setPicks((e as CustomEvent<SheetPick[]>).detail ?? []);
     addEventListener(SHEET_PICKS_EVENT, on);
-    return () => removeEventListener(SHEET_PICKS_EVENT, on);
+    addEventListener("cd-sheet-restore", restore);
+    return () => { removeEventListener(SHEET_PICKS_EVENT, on); removeEventListener("cd-sheet-restore", restore); };
   }, [setPicks]);
 
   const toggle = (pick: SheetPick, additive: boolean) => {

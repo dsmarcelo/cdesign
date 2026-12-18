@@ -118,8 +118,16 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
  * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context. */
 const selWrites = new Set<Promise<unknown>>();
 let lastSeq = 0;
+/** The server forgets a tab's picks when its stream drops or it restarts; this is what to send it again. */
+export const SELECTION_KEY = "cd-selection";
+const rememberSelection = ({ selection, selections }: { selection?: unknown; selections?: unknown }) => {
+  const has = selection || (Array.isArray(selections) && selections.length);
+  ssSet(SELECTION_KEY, has ? JSON.stringify({ hash: location.hash, selection, selections }) : "");
+};
+
 export const postSelection = (body: { tabId: string; selection?: unknown; selections?: unknown }): Promise<Response | null> => {
   lastSeq = Math.max(Date.now(), lastSeq + 1);
+  rememberSelection(body);
   const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq: lastSeq }) }).catch(() => null);
   selWrites.add(p);
   void p.finally(() => selWrites.delete(p));
