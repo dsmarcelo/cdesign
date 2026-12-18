@@ -20,29 +20,54 @@ async function until<T>(fn: () => T | Promise<T>, what: string, timeout = 20000)
 
 /** A TCP relay in front of the daemon: cutting it drops every stream while the daemon (same instance) lives on. */
 function relay() {
-  type S = { peer?: any; queue: Uint8Array[]; events: boolean };
+  type S = { peer?: any; queue: Uint8Array[]; out: Uint8Array[]; upOut?: Uint8Array[]; endAfterDrain: boolean; upEnd: boolean; events: boolean };
   const clients = new Set<any>();
   const state = { target: 0, down: false };
+  const sendBuf = (sock: any, out: Uint8Array[], data: Uint8Array) => {
+    if (!data.length) return;
+    if (out.length) { out.push(new Uint8Array(data)); return; }
+    const n = sock.write(data);
+    if (n < data.length) out.push(new Uint8Array(data.subarray(n)));
+  };
+  const drainBuf = (sock: any, out: Uint8Array[], endAfterDrain: boolean) => {
+    while (out.length) {
+      const n = sock.write(out[0]);
+      if (n < out[0].length) { out[0] = out[0].subarray(n); return; }
+      out.shift();
+    }
+    if (endAfterDrain) sock.end();
+  };
   const server = Bun.listen<S>({
     hostname: "127.0.0.1", port: 0,
     socket: {
       open(client) {
-        client.data = { queue: [], events: false };
+        client.data = { queue: [], out: [], endAfterDrain: false, upEnd: false, events: false };
         if (state.down) return void client.end();
         clients.add(client);
+        const upOut: Uint8Array[] = [];
         Bun.connect({ hostname: "127.0.0.1", port: state.target, socket: {
-          open(up) { client.data.peer = up; for (const b of client.data.queue.splice(0)) up.write(b); },
-          data(_, b) { client.write(b); },
-          close() { client.end(); },
+          open(up) {
+            client.data.peer = up;
+            client.data.upOut = upOut;
+            for (const b of client.data.queue.splice(0)) sendBuf(up, upOut, b);
+          },
+          data(_, b) { sendBuf(client, client.data.out, b); },
+          drain(up) { drainBuf(up, upOut, client.data.upEnd); },
+          close() { if (client.data.out.length) client.data.endAfterDrain = true; else client.end(); },
           error() { client.end(); },
         } }).catch(() => client.end());
       },
       data(client, b) {
         const head = new TextDecoder().decode(b.subarray(0, 40));
         if (/^(GET|POST) /.test(head)) client.data.events = head.startsWith("GET /__cd/events?");
-        if (client.data.peer) client.data.peer.write(b); else client.data.queue.push(new Uint8Array(b));
+        if (client.data.peer && client.data.upOut) sendBuf(client.data.peer, client.data.upOut, b); else client.data.queue.push(new Uint8Array(b));
       },
-      close(client) { clients.delete(client); client.data.peer?.end(); },
+      drain(client) { drainBuf(client, client.data.out, client.data.endAfterDrain); },
+      close(client) {
+        clients.delete(client);
+        if (client.data.upOut?.length) client.data.upEnd = true;
+        else client.data.peer?.end();
+      },
     },
   });
   return {
@@ -81,7 +106,7 @@ test.skipIf(!chrome)("browser: an outage and a daemon restart keep drafts, picks
     await start();
     browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--window-size=1400,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
     const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
       (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
     });
     socket = new WebSocket(ws);
