@@ -10,10 +10,11 @@ import { createWindowsProviderJob } from "./windows-provider";
 import { join } from "node:path";
 import { skillsDir } from "./store";
 import { listWorkspaceSkills } from "./chat-skills";
+import type { TurnSummary } from "./chat-summary";
 
 /** `notice` is a one-line system note in the log (a compaction, a cleared context), never agent speech. */
-export type ItemKind = "user" | "message" | "thinking" | "command" | "file" | "tool" | "notice";
-export type Item = { id: string; kind: ItemKind; title?: string; text?: string; output?: string; status?: string; /** design context sent with a user message (see chat-context.ts) */ context?: unknown[]; /** ids of images attached to a user message (see chat-images.ts) */ images?: string[] };
+export type ItemKind = "user" | "message" | "thinking" | "command" | "file" | "tool" | "notice" | "summary";
+export type Item = { id: string; kind: ItemKind; title?: string; text?: string; output?: string; status?: string; /** project-relative or provider-reported paths for file items */ files?: string[]; /** derived turn-level result summary (see chat-summary.ts) */ summary?: TurnSummary; /** design context sent with a user message (see chat-context.ts) */ context?: unknown[]; /** ids of images attached to a user message (see chat-images.ts) */ images?: string[] };
 export type TurnStatus = "completed" | "interrupted" | "failed";
 /** A pending permission request. `id` is the provider's own request id, unique within one session. */
 export type Approval = { id: string; tool: string; detail: string; reason?: string };
@@ -188,7 +189,10 @@ function mapItem(raw: unknown): Item | null {
   switch (it.type) {
     case "agentMessage": return { id, kind: "message", text: str(it.text) ?? "" };
     case "commandExecution": return { id, kind: "command", title: String(it.command ?? "command"), output: str(it.aggregatedOutput) ?? "", status };
-    case "fileChange": return { id, kind: "file", title: (Array.isArray(it.changes) ? it.changes.map((c) => str(rec(c)?.path)).filter(Boolean).join(", ") : "") || "file changes", status };
+    case "fileChange": {
+      const files = Array.isArray(it.changes) ? it.changes.map((c) => str(rec(c)?.path)).filter((p): p is string => !!p) : [];
+      return { id, kind: "file", title: files.join(", ") || "file changes", ...(files.length ? { files } : {}), status };
+    }
     case "mcpToolCall": return { id, kind: "tool", title: `${str(it.server) ?? "mcp"}.${str(it.tool) ?? "tool"}`, status };
     case "dynamicToolCall": return { id, kind: "tool", title: str(it.tool) ?? "tool", status };
     case "webSearch": return { id, kind: "tool", title: `web search: ${str(it.query) ?? ""}`, status };

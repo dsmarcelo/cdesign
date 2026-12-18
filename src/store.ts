@@ -15,6 +15,14 @@ export type Comment = {
   createdAt: string;
   /** Frame page (with its `#state`) the note was made on. A hint: the captured evidence decides what it refers to. */
   page?: string;
+  /** Optional identifying metadata for detecting moved/mismatched source targets without silently retargeting. */
+  tag?: string;
+  targetText?: string;
+  /** True when the stored source position no longer matches the original element. */
+  detached?: boolean;
+  detachedReason?: string;
+  /** Handling chat turn that received this comment, when known. */
+  turn?: { conversationId: string; itemId: string };
   /** Why a review marked the note done. */
   resolution?: "implemented" | "rejected";
 };
@@ -93,7 +101,7 @@ export const projectId = (root: string) =>
   `${(basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "project").slice(0, 40)}-${createHash("sha1").update(root).digest("hex").slice(0, 6)}`;
 
 export function readProjects(): string[] {
-  try { return (JSON.parse(readFileSync(projectsPath(), "utf8")) as string[]).filter((r) => existsSync(r)); } catch { return []; }
+  try { return JSON.parse(readFileSync(projectsPath(), "utf8")) as string[]; } catch { return []; }
 }
 export function writeProjects(roots: string[]) {
   mkdirSync(homeDir(), { recursive: true });
@@ -104,7 +112,8 @@ export function writeProjects(roots: string[]) {
 /** No access control: anyone who knows the domain can open it */
 export type TunnelConfig =
   | { provider: "ngrok"; domain: string; port: number }
-  | { provider: "cloudflare"; domain: string; token: string; port: number };
+  | { provider: "cloudflare"; domain: string; token: string; port: number }
+  | { provider: "tailscale"; domain?: string; port: number; httpsPort?: number };
 const tunnelPath = () => join(homeDir(), "tunnel.json");
 export function readTunnelConfig(): TunnelConfig | null {
   try { return JSON.parse(readFileSync(tunnelPath(), "utf8")) as TunnelConfig; } catch { return null; }

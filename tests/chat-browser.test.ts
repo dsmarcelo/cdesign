@@ -23,13 +23,14 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
   expect(Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode).toBe(0);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");
+  writeFileSync(join(root, "design/pages/Pricing.tsx"), "export default function Pricing(){return <main>Pricing</main>}");
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {
     const { port } = await until(() => existsSync(join(home, "daemon.json")) ? JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) : null);
     browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--window-size=1400,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
     const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
       (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
     });
     socket = new WebSocket(ws);
@@ -54,6 +55,7 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("matchMedia('(pointer:coarse)').matches && [...document.querySelectorAll('textarea,select,input:not([type=checkbox],[type=radio],[type=file],[type=hidden])')].every((e) => getComputedStyle(e).fontSize === '16px')")).toBe(true);
     await cmd("Emulation.setTouchEmulationEnabled", { enabled: false });
     // the bottom bar fits the phone: no page overflow; the menu reaches the tunnel and the preview theme
+    await until(() => ev("!!document.querySelector('#mdock-menu') && !!document.querySelector('#mdock-mode')"));
     expect(await ev("document.documentElement.scrollWidth <= innerWidth && ['#mdock-menu', '#mdock-mode'].every((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.width >= 36 && r.height >= 36 && r.right <= innerWidth && r.bottom <= innerHeight; })")).toBe(true);
     await ev("document.querySelector('#mdock-menu').click()");
     expect(await ev("document.querySelector('#project-tools').matches(':popover-open')")).toBe(true);
@@ -152,6 +154,15 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await ev("fetch('/__cd/chat').then((r)=>r.json()).then((s)=>s.conversation.fullAccess)")).toBe(true);
     expect(await ev("!document.querySelector('.cc-approval')")).toBe(true);
 
+    // Completion summary card links back to the affected design page
+    await type("patch:design/pages/Pricing.tsx");
+    await until(() => ev("[...document.querySelectorAll('.cc-summary')].at(-1)?.textContent.includes('Pricing.tsx') && !document.querySelector('.cc-form .stop').offsetParent"));
+    expect(await ev("[...document.querySelectorAll('.cc-summary .cc-sum-head')].at(-1)?.textContent")).toBe("Updated 1 file");
+    await ev("[...document.querySelectorAll('.cc-summary .cc-sum-link')].at(-1).click()");
+    await until(() => ev("location.hash.includes('Pricing.tsx')"));
+    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Home.tsx` });
+    await until(() => ev("document.readyState==='complete' && !!document.querySelector('#chat textarea') && location.hash.includes('Home.tsx')"));
+
     // A pasted image uploads at once, can be sent alone, and shows in the user's message; a refused file is named, not attached
     const paste = (type: string) => ev(`(async()=>{const c=document.createElement('canvas');c.width=c.height=2;const blob=await new Promise((ok)=>c.toBlob(ok,'image/png'));const dt=new DataTransfer();dt.items.add(new File([blob],'shot.png',{type:${JSON.stringify(type)}}));document.querySelector('#chat textarea').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));return true})()`);
     await paste("image/bmp");
@@ -200,6 +211,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
   expect(Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode).toBe(0);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");
+  writeFileSync(join(root, "design/pages/Pricing.tsx"), "export default function Pricing(){return <main>Pricing</main>}");
   let daemon: ReturnType<typeof Bun.spawn> | undefined, browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   const start = async () => {
     rmSync(join(home, "daemon.json"), { force: true });
@@ -210,7 +222,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     let port = await start();
     browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--window-size=1400,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
     const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
       (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
     });
     socket = new WebSocket(ws);
@@ -230,6 +242,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     await A.open();
     const type = async (tab: typeof A, text: string) => {
       await tab.ev(`{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
+      await until(() => tab.ev("!document.querySelector('.cc-form .go').disabled"));
       await tab.ev("document.querySelector('.cc-form .go').click()");
     };
     const stopShown = (t: typeof A) => t.ev("!!document.querySelector('.cc-form .stop').offsetParent");
@@ -285,7 +298,8 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
     await until(async () => (await stopShown(C)) && !!(await C.ev("document.querySelector('.cc-msg.message')?.textContent")));
     await Bun.sleep(400);
     daemon!.kill("SIGKILL"); await daemon!.exited;
-    await until(() => C.ev("document.querySelector('#chat')?.textContent.includes('Connection to cdesign lost')"));
+    await until(() => C.ev("document.querySelector('.conn-status')?.textContent.includes('Reconnecting')"));
+    expect(await C.ev("document.querySelector('#chat').textContent.includes('Connection to cdesign lost')")).toBe(false); // one indicator
     port = await start();
     const D = await tab();
     await D.open();

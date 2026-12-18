@@ -1,23 +1,40 @@
-import { legalPlacement } from "../src/board-layout";
+import {
+  FlowHistory,
+  alignFrames,
+  distributeFrames,
+  legalPlacement,
+  marqueeSelect,
+  moveGroup,
+  resizeGroup,
+  snapMove,
+  type AlignMode,
+  type DistributeAxis,
+  type SnapGuide,
+} from "../src/board-layout";
 import { changeSelection, reviewNodes, type ReviewPick } from "../src/review-dom";
 import { matchReviewElements, reportMissingElement, reviewAPI, reviewTargetIds, showProposals, type ReviewFocus, ReviewVariant, showsVariant } from "./Review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  commentDraftKey,
   FRAME_PRESETS,
   previewPath,
   splitState,
   lsGet,
   lsSet,
+  ssGet,
+  ssSet,
   type BoardElement,
   type Flow,
   type FlowFrame,
   type StackItem,
   type ViewerMode,
 } from "./lib";
+import { SHORTCUTS, shortcutId, useActions } from "./actions";
 import { StackViewer } from "./StackViewer";
 
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const ZOOM_PRESETS = [0.5, 1, 1.5, 2] as const;
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
 /** The toolbar's frame size toggle, smallest to largest; each entry names a FRAME_PRESETS key. */
 const SIZE_BUTTONS = [
@@ -73,6 +90,8 @@ export const applyComment = (id: string, text: string, page?: string) =>
 
 /** Mirrors overlay.js .__cd-pop: anchored under the picked element, `file:id · selector`, a one-to-three-line input, Cancel / Add (queue) / Apply (send to chat now). */
 function BoardComment({ element, style, onClose }: { element: BoardElement; style: React.CSSProperties; onClose: () => void }) {
+  const draftKey = commentDraftKey(element.file, element.cdId);
+  const [text, setText] = useState(() => ssGet(draftKey) ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -81,9 +100,9 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
   }, []);
 
   const save = async (apply: boolean) => {
-    const text = input.current?.value.trim();
+    const trimmed = (input.current?.value ?? text).trim();
     if (pending) return;
-    if (!text) {
+    if (!trimmed) {
       setError("Enter a comment.");
       input.current?.focus();
       return;
@@ -91,16 +110,17 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
     setPending(true);
     setError("");
     try {
-      const { file, cdId, uses, selector, page } = element;
+      const { file, cdId, uses, selector, page, tag, text: targetText } = element;
       const response = await fetch("/__cd/comments", {
         method: "POST",
         headers: { "content-type": "application/json" },
         // The page and state the note was written on, so a review of it captures only that frame.
-        body: JSON.stringify({ file, cdId, uses, selector, text, ...(page ? { page } : {}) }),
+        body: JSON.stringify({ file, cdId, uses, selector, text: trimmed, ...(page ? { page } : {}), ...(tag ? { tag } : {}), ...(targetText ? { targetText: targetText.slice(0, 120) } : {}) }),
       });
       if (!response.ok) throw new Error();
+      ssSet(draftKey, "");
       const saved = await response.json().catch(() => null);
-      if (apply && saved?.id) applyComment(saved.id, saved.text ?? text, element.page);
+      if (apply && saved?.id) applyComment(saved.id, saved.text ?? trimmed, element.page);
       if (input.current?.isConnected) onClose();
     } catch {
       setError("Could not save the comment. Try again.");
@@ -118,11 +138,13 @@ function BoardComment({ element, style, onClose }: { element: BoardElement; styl
           onClose();
         } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          e.currentTarget.requestSubmit();
+          if (e.shiftKey) void save(true);
+          else e.currentTarget.requestSubmit();
         }
       }}>
       <small title={element.file}>{element.file}:{element.cdId}{element.selector ? ` · ${element.selector}` : ""}</small>
-      <textarea ref={input} rows={1} name="comment" aria-label="Comment" placeholder="Comment…" required />
+      <textarea ref={input} rows={1} name="comment" aria-label="Comment" placeholder="Comment…" required
+        value={text} onChange={(e) => { const v = e.currentTarget.value; setText(v); ssSet(draftKey, v); if (error) setError(""); }} />
       {error && <p role="alert">{error}</p>}
       <div className="grp">
         <button type="button" className="cancel" onClick={onClose}>Cancel</button>
@@ -162,6 +184,27 @@ function AddPage({ files, onAdd, onClose }: { files: string[]; onAdd: (file: str
   );
 }
 
+function FirstPage() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const create = async () => {
+    setBusy(true);
+    setError("");
+    const r = await fetch("/__cd/starter", { method: "POST" }).catch(() => null);
+    const b = await r?.json().catch(() => null);
+    setBusy(false);
+    if (r?.ok) location.hash = "flow:" + b.flow;
+    else setError(b?.error ?? "Could not create the page.");
+  };
+  return (
+    <div className="cv-empty">
+      <p>This project has no pages yet. Ask your agent to design one, or start from a blank page.</p>
+      <button type="button" disabled={busy} onClick={create}>{busy ? "Creating…" : "Create a first page"}</button>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+
 const Icon = ({ d, fill }: { d: string; fill?: boolean }) => (
   <svg aria-hidden="true" viewBox="0 0 16 16" fill={fill ? "currentColor" : "none"} stroke={fill ? "none" : "currentColor"} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path d={d} />
@@ -185,6 +228,8 @@ export function Canvas({
   onElementSelect,
   onOpen,
   onSave,
+  otherFlows,
+  onMoveToFlow,
   onToast,
   onFrameLoad,
   onNewTab,
@@ -194,6 +239,8 @@ export function Canvas({
   reviewActive,
   runningPages,
   onEmptyClick,
+  focusRequest,
+  onFocused,
 }: {
   generationSettings: { agent: { id: string }; theme: string };
   visible: boolean;
@@ -206,6 +253,8 @@ export function Canvas({
   onElementSelect: (element: BoardElement | null) => void;
   onOpen: (page: string) => void;
   onSave: (flow: string, frames: FlowFrame[], previous: FlowFrame[]) => void;
+  otherFlows?: { id: string; title: string }[];
+  onMoveToFlow?: (sourceId: string, targetId: string, frameIds: string[]) => Promise<boolean>;
   onToast?: (msg: string) => void;
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onNewTab: () => void;
@@ -215,6 +264,8 @@ export function Canvas({
   reviewActive: boolean;
   runningPages?: Set<string>;
   onEmptyClick?: () => void;
+  focusRequest: { flow: string; frame: string } | null;
+  onFocused: () => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -234,38 +285,89 @@ export function Canvas({
   const selected = picks.find((p) => !p.elementId)?.frameId ?? null;
   const setSelected = (id: string | null) => onPicks(id ? [{ frameId: id, label: frameTitle(framesRef.current.find((f) => f.id === id)!) }] : []);
   const [blocked, setBlocked] = useState<string | null>(null);
+  const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const marqueeStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const historyRef = useRef(new FlowHistory<FlowFrame>());
+  const [, setHistTick] = useState(0);
+  const [lockedIds, setLockedIds] = useState<Set<string>>(() => new Set());
+  const [dimW, setDimW] = useState("");
+  const [dimH, setDimH] = useState("");
   const [reviewBoxes, setReviewBoxes] = useState<Box[]>([]);
   const reviewCamera = useRef<number | null>(null);
   const [hover, setHover] = useState<Box | null>(null);
   const [pickedBoxes, setPickedBoxes] = useState<Box[]>([]);
   const picked = pickedBoxes.at(-1) ?? null;
+  const [zoom, setZoom] = useState(1);
+  const [zoomMenu, setZoomMenu] = useState(false);
+  const [resetCounts, setResetCounts] = useState<Record<string, number>>({});
+  const [invalidatedSelection, setInvalidatedSelection] = useState(false);
+  const [pickNav, setPickNav] = useState<{ canParent: boolean; canChild: boolean }>({ canParent: false, canChild: false });
+  const childTrail = useRef<Element[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [comment, setComment] = useState<(BoardElement & { box: Box | null }) | null>(null);
   const [adding, setAdding] = useState(false);
   const [openStackId, setOpenStackId] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [more, setMore] = useState(false);
+  /** Closes the Add page / menu / more / zoom panels and returns focus to the button that opened them. */
+  const closeSurface = useCallback((returnTo: ".cv-menu-btn" | ".cv-zoom-btn" = ".cv-menu-btn") => {
+    setAdding(false); setMenu(false); setMore(false); setZoomMenu(false);
+    document.querySelector<HTMLElement>(returnTo)?.focus();
+  }, []);
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
   const cameraKey = `cd-cv-camera:${flowId}`;
+  const lockKey = `cd-cv-locked:${flowId}`;
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(lsGet(lockKey) || "[]");
+      setLockedIds(new Set(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : []));
+    } catch { setLockedIds(new Set()); }
+  }, [lockKey]);
+
+  const toggleLockSelected = () => {
+    if (!selectedFrameIds.length) return;
+    const allLocked = selectedFrameIds.every((id) => lockedIds.has(id));
+    const next = new Set(lockedIds);
+    for (const id of selectedFrameIds) {
+      if (allLocked) next.delete(id);
+      else next.add(id);
+    }
+    setLockedIds(next);
+    if (flowId) lsSet(lockKey, JSON.stringify([...next]));
+  };
 
   /** The server copy wins unless the user is mid-drag; our own saves come back identical. */
   useEffect(() => {
     if (busy.current) return;
-    framesRef.current = flow?.frames ?? [];
-    setFramesState(framesRef.current);
+    const incoming = flow?.frames ?? [];
+    if (flow?.id) {
+      if (historyRef.current.syncExternal(flow.id, incoming)) setHistTick((t) => t + 1);
+    }
+    framesRef.current = incoming;
+    setFramesState(incoming);
   }, [flow]);
 
   const setFrames = (next: FlowFrame[]) => {
     framesRef.current = next;
     setFramesState(next);
   };
-  const save = (next: FlowFrame[], previous: FlowFrame[]) => {
-    if (flowId) onSave(flowId, next, previous);
+  const save = (next: FlowFrame[], previous: FlowFrame[], recordHistory = true) => {
+    if (!flowId) return;
+    if (recordHistory) {
+      historyRef.current.record(flowId, previous, next);
+      setHistTick((t) => t + 1);
+    }
+    onSave(flowId, next, previous);
   };
 
   const clearPick = useCallback(() => {
+    childTrail.current = [];
+    setInvalidatedSelection(false);
     const frame = pickedFrame.current;
     if (!frame) return;
     frame.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
@@ -280,6 +382,7 @@ export function Canvas({
 
   const applyZoom = (z: number) => {
     zoomRef.current = z;
+    setZoom((old) => Math.round(old * 100) === Math.round(z * 100) ? old : z);
     const canvas = canvasRef.current;
     if (canvas) {
       // A transform, not CSS zoom: WebKit lays out iframes under a zoomed ancestor at the wrong size (bug 301148).
@@ -293,6 +396,13 @@ export function Canvas({
     if (persist && flowId) lsSet(cameraKey, JSON.stringify({ x, y, zoom: zoomRef.current }));
     if (canvasRef.current?.parentElement) canvasRef.current.parentElement.style.translate = `${x}px ${y}px`;
   };
+
+  /** A camera that was only fitted is not stored; a reload after a daemon restart must still come back to it. */
+  useEffect(() => {
+    const keep = () => { if (visible) panTo(position.current.x, position.current.y); };
+    addEventListener("cd-save-view", keep);
+    return () => removeEventListener("cd-save-view", keep);
+  }, [visible, cameraKey]);
 
   const setZoomAt = (z: number, x?: number, y?: number, dx = 0, dy = 0) => {
     const viewport = viewportRef.current;
@@ -399,10 +509,15 @@ export function Canvas({
 
   useEffect(() => {
     setBlocked(null);
+    setBlockedMsg(null);
+    setGuides([]);
+    setMarquee(null);
+    marqueeStart.current = null;
     setRenaming(null);
     setAdding(false);
     setMenu(false);
     setMore(false);
+    setZoomMenu(false);
     pointers.current.clear();
     pinch.current = null;
     viewportRef.current?.classList.remove("panning");
@@ -481,8 +596,23 @@ export function Canvas({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setMenu(false);
     setMore(false);
+    setZoomMenu(false);
     const touch = e.pointerType === "touch";
-    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.board-comment");
+    const onEmpty = !(e.target as Element).closest(".frame,.cv-toolbar,.cv-add,.cv-menu-wrap,.cv-head,.cv-more,.cv-sel-bar,.cv-layout-bar,.board-comment");
+    if (onEmpty && e.shiftKey && e.button === 0 && !space.current && !hand && !interact && !touch) {
+      const vp = viewportRef.current;
+      if (vp) {
+        e.preventDefault();
+        const r = vp.getBoundingClientRect();
+        const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+        const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+        marqueeStart.current = { x: cx, y: cy, pointerId: e.pointerId };
+        dragged.current = false;
+        setMarquee({ x: cx, y: cy, w: 0, h: 0 });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     const pan = e.button === 1 || (e.button === 0 && (space.current || hand || touch || (onEmpty && !e.shiftKey)));
     if (!pointers.current.size) dragged.current = false;
     if (!pan) return;
@@ -509,6 +639,17 @@ export function Canvas({
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (marqueeStart.current && marqueeStart.current.pointerId === e.pointerId) {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const r = vp.getBoundingClientRect();
+      const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+      const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+      const w = cx - marqueeStart.current.x, h = cy - marqueeStart.current.y;
+      if (Math.hypot(w * zoomRef.current, h * zoomRef.current) >= 4) dragged.current = true;
+      setMarquee({ x: marqueeStart.current.x, y: marqueeStart.current.y, w, h });
+      return;
+    }
     trackHover(e);
     const points = pointers.current;
     const previous = points.get(e.pointerId);
@@ -544,6 +685,24 @@ export function Canvas({
 
   const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.type === "lostpointercapture" && e.target !== e.currentTarget) return;
+    if (marqueeStart.current && marqueeStart.current.pointerId === e.pointerId) {
+      const start = marqueeStart.current;
+      marqueeStart.current = null;
+      const vp = viewportRef.current;
+      if (vp && dragged.current) {
+        const r = vp.getBoundingClientRect();
+        const cx = (e.clientX - r.left - position.current.x) / zoomRef.current;
+        const cy = (e.clientY - r.top - position.current.y) / zoomRef.current;
+        const hitIds = marqueeSelect(framesRef.current, { x: start.x, y: start.y, w: cx - start.x, h: cy - start.y });
+        clearPick();
+        onPicks(hitIds.map((id) => {
+          const f = framesRef.current.find((x) => x.id === id)!;
+          return { frameId: f.id, label: frameTitle(f) };
+        }));
+      }
+      setMarquee(null);
+      return;
+    }
     if (pointers.current.delete(e.pointerId)) pinch.current = null;
     if (!pointers.current.size) e.currentTarget.classList.remove("panning");
   };
@@ -563,6 +722,7 @@ export function Canvas({
     const keptGroup = ids.has(id);
     if (!keptGroup) ids.clear();
     ids.add(id);
+    const movable = [...ids].filter((fid) => !lockedIds.has(fid));
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     let moved = false;
     dragged.current = false;
@@ -571,17 +731,24 @@ export function Canvas({
     const move = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
       if (!moved && Math.hypot(m.clientX - x0, m.clientY - y0) < 4) return;
+      if (!movable.length) {
+        setBlocked(id);
+        setBlockedMsg("Locked frame cannot move");
+        return;
+      }
       if (!moved) {
         moved = true;
         dragged.current = true;
         if (!keptGroup) setSelected(id);
       }
       const z = zoomRef.current;
-      const x = Math.round((m.clientX - x0) / z), y = Math.round((m.clientY - y0) / z);
-      const next = initial.map((f) => ids.has(f.id) ? { ...f, x: f.x + x, y: f.y + y } : f);
-      const legal = legalPlacement(framesRef.current, next);
-      setBlocked(legal ? null : id);
-      if (legal) setFrames(next);
+      const rawX = (m.clientX - x0) / z, rawY = (m.clientY - y0) / z;
+      const snapped = snapMove(initial, movable, rawX, rawY, 8 / Math.max(z, 0.25), m.altKey);
+      const res = moveGroup(initial, movable, snapped.dx, snapped.dy);
+      setGuides(res.ok ? snapped.guides : []);
+      setBlocked(res.ok ? null : id);
+      setBlockedMsg(res.ok ? null : "reason" in res ? res.reason : "Blocked by a nearby frame.");
+      if (res.ok) setFrames(res.frames);
     };
     const up = (end: PointerEvent) => {
       if (end.pointerId !== e.pointerId) return;
@@ -591,6 +758,8 @@ export function Canvas({
       document.body.classList.remove("drag");
       busy.current = false;
       setBlocked(null);
+      setBlockedMsg(null);
+      setGuides([]);
       if (moved) save(framesRef.current, initial);
       else if (!body) { clearPick(); onPicks(changeSelection(picks, { frameId: id, label: frameTitle(f0) }, additive)); }
     };
@@ -610,19 +779,24 @@ export function Canvas({
     el.setPointerCapture(e.pointerId);
     const x0 = e.clientX, y0 = e.clientY;
     const initial = framesRef.current;
+    const targets = selectedFrameIds.includes(id) && selectedFrameIds.length > 1
+      ? selectedFrameIds.filter((fid) => !lockedIds.has(fid))
+      : lockedIds.has(id) ? [] : [id];
+    if (!targets.length) {
+      onToast?.("Locked frame cannot resize.");
+      return;
+    }
     busy.current = true;
     document.body.classList.add("drag");
     const move = (m: PointerEvent) => {
       if (m.pointerId !== e.pointerId) return;
       const z = zoomRef.current;
-      const next = framesRef.current.map((f) => f.id !== id ? f : {
-        ...f,
-        w: dx ? Math.round(Math.max(200, Math.min(4000, f0.w + (m.clientX - x0) / z))) : f.w,
-        h: dy ? Math.round(Math.max(200, Math.min(4000, f0.h + (m.clientY - y0) / z))) : f.h,
-      });
-      const legal = legalPlacement(framesRef.current, next);
-      setBlocked(legal ? null : id);
-      if (legal) setFrames(next);
+      const dw = dx ? Math.round((m.clientX - x0) / z) : undefined;
+      const dh = dy ? Math.round((m.clientY - y0) / z) : undefined;
+      const res = resizeGroup(initial, targets, { dw, dh });
+      setBlocked(res.ok ? null : id);
+      setBlockedMsg(res.ok ? null : "reason" in res ? res.reason : "Resize blocked by a nearby frame.");
+      if (res.ok) setFrames(res.frames);
     };
     const up = (end: PointerEvent) => {
       if (end.pointerId !== e.pointerId) return;
@@ -632,6 +806,7 @@ export function Canvas({
       document.body.classList.remove("drag");
       busy.current = false;
       setBlocked(null);
+      setBlockedMsg(null);
       save(framesRef.current, initial);
     };
     addEventListener("pointermove", move);
@@ -674,6 +849,131 @@ export function Canvas({
   };
 
   const selectedFrameIds = useMemo(() => [...new Set(picks.filter((p) => !p.elementId).map((p) => p.frameId))], [picks]);
+
+  useEffect(() => {
+    const first = frames.find((f) => f.id === selectedFrameIds[0]);
+    setDimW(first ? String(first.w) : "");
+    setDimH(first ? String(first.h) : "");
+  }, [selectedFrameIds, frames]);
+
+  const sharedFiles = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of frames) {
+      const file = splitState(f.page)[0];
+      counts.set(file, (counts.get(file) ?? 0) + 1);
+    }
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([file]) => file));
+  }, [frames]);
+
+  const canUndo = !!flowId && historyRef.current.canUndo(flowId);
+  const canRedo = !!flowId && historyRef.current.canRedo(flowId);
+
+  const undoLayout = () => {
+    if (!flowId) return;
+    const current = framesRef.current;
+    const prev = historyRef.current.undo(flowId, current);
+    if (!prev) return;
+    setHistTick((t) => t + 1);
+    setFrames(prev);
+    save(prev, current, false);
+  };
+
+  const redoLayout = () => {
+    if (!flowId) return;
+    const current = framesRef.current;
+    const next = historyRef.current.redo(flowId, current);
+    if (!next) return;
+    setHistTick((t) => t + 1);
+    setFrames(next);
+    save(next, current, false);
+  };
+
+  const nudgeSelected = (dx: number, dy: number) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
+    const initial = framesRef.current;
+    const res = moveGroup(initial, movable, dx, dy);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Blocked by a nearby frame."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const alignSelected = (alignMode: AlignMode) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (movable.length < 2) { onToast?.("Select at least two unlocked frames to align."); return; }
+    const initial = framesRef.current;
+    const res = alignFrames(initial, movable, alignMode);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Alignment blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const distributeSelected = (axis: DistributeAxis) => {
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (movable.length < 3) { onToast?.("Select at least three unlocked frames to distribute."); return; }
+    const initial = framesRef.current;
+    const res = distributeFrames(initial, movable, axis);
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Distribution blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  const applyCustomSize = () => {
+    const w = Number(dimW), h = Number(dimH);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 200 || h < 200 || w > 4000 || h > 4000) {
+      onToast?.("Dimensions must be between 200 and 4000 px.");
+      return;
+    }
+    const movable = selectedFrameIds.filter((id) => !lockedIds.has(id));
+    if (!movable.length) { onToast?.("Selected frame is locked."); return; }
+    const initial = framesRef.current;
+    const res = resizeGroup(initial, movable, { w, h });
+    if (!res.ok) { onToast?.("reason" in res ? res.reason : "Resize blocked."); return; }
+    setFrames(res.frames);
+    save(res.frames, initial);
+  };
+
+  /** Duplicates selected frames into new flow entries referencing the same source page; never touches source files. */
+  const duplicateSelected = () => {
+    const list = framesRef.current;
+    const chosen = list.filter((f) => selectedFrameIds.includes(f.id));
+    if (!chosen.length) return;
+    const created: FlowFrame[] = [];
+    let all = [...list];
+    const minX = Math.min(...chosen.map((f) => f.x));
+    const minY = Math.min(...chosen.map((f) => f.y));
+    const slot = nextSlot(list);
+    for (const f of chosen) {
+      const copy: FlowFrame = {
+        ...f,
+        id: uniqueId(all, f.title || f.id),
+        x: slot.x + (f.x - minX),
+        y: slot.y + (f.y - minY),
+        ...(f.stack ? { stack: f.stack.map((s) => ({ ...s })) } : {}),
+      };
+      created.push(copy);
+      all = [...all, copy];
+    }
+    setFrames(all);
+    save(all, list);
+    onPicks(created.map((f) => ({ frameId: f.id, label: frameTitle(f) })));
+    onToast?.(`Duplicated ${created.length} frame${created.length === 1 ? "" : "s"} — references the same source file.`);
+  };
+
+  const removeFrames = (ids: string[]) => {
+    if (ids.length === 1) { removeFrame(ids[0]); return; }
+    const idSet = new Set(ids);
+    const list = framesRef.current;
+    const takes = list.filter((f) => idSet.has(f.id) && isTake(f));
+    const normalIds = new Set(ids.filter((id) => !takes.some((t) => t.id === id)));
+    if (normalIds.size) {
+      const next = list.filter((f) => !normalIds.has(f.id));
+      setFrames(next);
+      save(next, list);
+    }
+    for (const take of takes) removeFrame(take.id);
+    onPicks(picks.filter((p) => !idSet.has(p.frameId)));
+  };
 
   const stackSelected = () => {
     const list = framesRef.current;
@@ -750,10 +1050,117 @@ export function Canvas({
     save(next, list);
   };
 
+  const openSelected = () => {
+    const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
+    if (!f) return;
+    if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
+    else onOpen(f.page);
+  };
+
+  const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
+    `[data-frame="${CSS.escape(id)}"] iframe`
+  );
+
+  /** Remounts the frame's iframe at its saved page + #state, clearing any in-preview navigation, inputs, and scroll. */
+  const resetFrame = (id: string) => {
+    setResetCounts((counts) => ({ ...counts, [id]: (counts[id] ?? 0) + 1 }));
+  };
+  const resetAllFrames = () => {
+    setResetCounts((counts) => {
+      const next = { ...counts };
+      for (const f of framesRef.current) next[f.id] = (next[f.id] ?? 0) + 1;
+      return next;
+    });
+  };
   const reloadFrame = (id: string) => {
-    const iframe = viewportRef.current?.querySelector<HTMLIFrameElement>(`[data-frame="${CSS.escape(id)}"] iframe`);
+    const iframe = iframeFor(id);
     try { iframe?.contentWindow?.location.reload(); } catch {}
   };
+
+  /** Picks a specific stamped element inside a frame, keeping overlay.js, chat selection, and review picks in sync. */
+  const selectElement = (frameId: string, element: Element, additive = false): boolean => {
+    const iframe = iframeFor(frameId);
+    const preview = iframe?.contentDocument;
+    if (!iframe || !preview) return false;
+    let found = false;
+    element.dispatchEvent(new CustomEvent("cd-board-pick", {
+      bubbles: true,
+      detail: (value: BoardElement) => {
+        if (pickedFrame.current !== iframe) pickedFrame.current?.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
+        pickedFrame.current = iframe;
+        const node = reviewNodes(preview).find((entry) => entry.element === element)?.node;
+        if (node && mode !== "comment") onPicks(changeSelection(picks, {
+          frameId, elementId: node.id, label: node.text || node.tag,
+        }, additive));
+        onElementSelect(value);
+        setInvalidatedSelection(false);
+        if (mode === "comment") setComment({ ...value, page: value.page + preview.location.hash, box: boxOf(frameId, element) });
+        found = true;
+      },
+    }));
+    return found;
+  };
+
+  /** Steps the current element selection up to its nearest stamped parent or down to a stamped child. */
+  const stepSelection = (dir: "parent" | "child") => {
+    const current = [...picks].reverse().find((p) => p.elementId);
+    if (!current) return;
+    const doc = iframeFor(current.frameId)?.contentDocument;
+    if (!doc) return;
+    const el = reviewNodes(doc).find(({ node }) => node.id === current.elementId)?.element;
+    if (!el) return;
+    if (dir === "parent") {
+      const parent = el.parentElement?.closest("[data-cd-id]");
+      if (!parent) return;
+      childTrail.current.push(el);
+      selectElement(current.frameId, parent, false);
+    } else {
+      let next: Element | null = null;
+      while (childTrail.current.length) {
+        const candidate = childTrail.current.pop()!;
+        if (candidate.isConnected && el.contains(candidate) && candidate !== el) { next = candidate; break; }
+      }
+      next ??= el.querySelector("[data-cd-id]");
+      if (next) selectElement(current.frameId, next, false);
+    }
+  };
+
+  useActions("canvas", () => {
+    if (!visible || !flow) return [];
+    const none = frames.length ? undefined : "This tab has no frames";
+    const unselected = selected || picked ? undefined : "Select a frame first";
+    const run: Record<string, [() => void, string?]> = {
+      "canvas.select": [() => chooseTool("select")],
+      "canvas.hand": [() => setHand(true)],
+      "canvas.comment": [() => { onInteract(false); chooseTool("comment"); }],
+      "canvas.design": [() => onInteract(false)],
+      "canvas.preview": [() => onInteract(true)],
+      "canvas.parent": [() => stepSelection("parent"), pickNav.canParent ? undefined : "Select an element with a parent first"],
+      "canvas.child": [() => stepSelection("child"), pickNav.canChild ? undefined : "Select an element with a child first"],
+      "canvas.resetFrame": [() => { const id = selected ?? picked?.frame; if (id) resetFrame(id); else resetAllFrames(); }, none],
+      "canvas.undo": [undoLayout, canUndo ? undefined : "Nothing to undo"],
+      "canvas.redo": [redoLayout, canRedo ? undefined : "Nothing to redo"],
+      "canvas.duplicate": [duplicateSelected, selectedFrameIds.length ? undefined : "Select a frame first"],
+      "canvas.open": [openSelected, unselected],
+      "canvas.remove": [() => { if (selectedFrameIds.length) removeFrames(selectedFrameIds); }, selectedFrameIds.length ? undefined : "Select a frame first"],
+      "canvas.fitAll": [() => fit(), none],
+      "canvas.fitFrame": [() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); }, unselected],
+      "canvas.zoom100": [() => setZoomAt(1)],
+      "canvas.zoomIn": [() => stepZoom(1)],
+      "canvas.zoomOut": [() => stepZoom(-1)],
+    };
+    return [
+      ...SHORTCUTS.filter((s) => run[s.id]).map((s) => ({ id: s.id, label: s.label, group: "Canvas", run: run[s.id][0], disabled: run[s.id][1] })),
+      { id: "canvas.add", label: "Add page to this tab", group: "Canvas", run: () => setAdding(true) },
+    ];
+  });
+
+  /** A search result asked for this frame: show it once its tab is on screen. */
+  useEffect(() => {
+    if (!visible || !focusRequest || focusRequest.flow !== flowId) return;
+    const raf = requestAnimationFrame(() => { focusFrame(focusRequest.frame); onFocused(); });
+    return () => cancelAnimationFrame(raf);
+  }, [visible, flowId, focusRequest]);
 
   useEffect(() => { setOpenStackId(null); }, [flowId, visible]);
 
@@ -802,44 +1209,53 @@ export function Canvas({
     const keyDown = (e: KeyboardEvent) => {
       reHover(e);
       const target = e.target;
-      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
-        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
-      const modified = e.ctrlKey || e.metaKey;
+      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "r", "s", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open], [popover]:popover-open, .tab-menu") ||
+        (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more,.viewer-bar,[role=tab],[role=menu]")))) return;
+      const id = shortcutId(e, "canvas");
       const key = e.key.toLowerCase();
-      if (!modified && key === "escape" && (picks.length || comment || adding || more || menu)) {
-        if (menu) setMenu(false);
-        else if (more) setMore(false);
-        else if (adding) setAdding(false);
+      if (id === "canvas.escape" && (picks.length || comment || adding || more || menu || zoomMenu)) {
+        if (zoomMenu) { closeSurface(".cv-zoom-btn"); return; }
+        else if (menu || more || adding) { closeSurface(); return; }
         else if (comment) closeComment();
         else {
           setSelected(null);
           clearPick();
         }
-      } else if (!modified && e.code === "Space") {
+      } else if (id === "canvas.spacePan") {
         if (target instanceof Element && target.closest("button,a,[role=button]")) return;
         space.current = true;
         setSpaceHeld(true);
-      } else if (!modified && key === "h") setHand(true);
-      else if (!modified && (key === "v" || key === "s")) chooseTool("select");
-      else if (!modified && key === "c") { onInteract(false); chooseTool("comment"); }
-      else if (!modified && key === "d") onInteract(false);
-      else if (!modified && key === "p") onInteract(true);
-      else if (!modified && (key === "delete" || key === "backspace") && selected) removeFrame(selected);
-      else if (!modified && key === "enter" && (selected || picked)) {
-        const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
-        if (f) {
-          if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
-          else onOpen(f.page);
+      } else if (id === "canvas.hand") setHand(true);
+      else if (id === "canvas.select") chooseTool("select");
+      else if (id === "canvas.comment") { onInteract(false); chooseTool("comment"); }
+      else if (id === "canvas.design") onInteract(false);
+      else if (id === "canvas.preview") onInteract(true);
+      else if (id === "canvas.parent" && pickNav.canParent) stepSelection("parent");
+      else if (id === "canvas.child" && pickNav.canChild) stepSelection("child");
+      else if (id === "canvas.resetFrame" && framesRef.current.length) { const frame = selected ?? picked?.frame; if (frame) resetFrame(frame); else resetAllFrames(); }
+      else if (id === "canvas.undo" && canUndo) undoLayout();
+      else if (id === "canvas.redo" && canRedo) redoLayout();
+      else if (id === "canvas.duplicate" && selectedFrameIds.length) duplicateSelected();
+      else if (id === "canvas.remove" && selectedFrameIds.length) removeFrames(selectedFrameIds);
+      else if (id === "canvas.open" && (selected || picked)) {
+        if (target instanceof Element && target.closest("button,a,[role=button]")) return;
+        openSelected();
+      }
+      else if (id === "canvas.fitAll") fit();
+      else if (id === "canvas.fitFrame") { const frame = selected ?? picked?.frame; if (frame) focusFrame(frame); }
+      else if (id === "canvas.zoom100") setZoomAt(1);
+      else if (id === "canvas.zoomIn") stepZoom(1);
+      else if (id === "canvas.zoomOut") stepZoom(-1);
+      else if (id === "canvas.pan") {
+        if (!interact && selectedFrameIds.length > 0) {
+          const step = e.shiftKey ? 10 : 1;
+          nudgeSelected(key === "arrowleft" ? -step : key === "arrowright" ? step : 0,
+            key === "arrowup" ? -step : key === "arrowdown" ? step : 0);
+        } else {
+          const step = e.shiftKey ? 100 : 20;
+          panTo(position.current.x + (key === "arrowleft" ? step : key === "arrowright" ? -step : 0),
+            position.current.y + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0));
         }
-      } else if (!modified && e.shiftKey && (e.code === "Digit1" || key === "!")) fit();
-      else if (!modified && e.shiftKey && (e.code === "Digit2" || key === "@")) { const id = selected ?? picked?.frame; if (id) focusFrame(id); }
-      else if ((modified && key === "0") || (!modified && !e.shiftKey && key === "0")) setZoomAt(1);
-      else if (key === "+" || key === "=") stepZoom(1);
-      else if (key === "-" || key === "_") stepZoom(-1);
-      else if (!modified && ["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key)) {
-        const step = e.shiftKey ? 100 : 20;
-        panTo(position.current.x + (key === "arrowleft" ? step : key === "arrowright" ? -step : 0),
-          position.current.y + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0));
       } else return;
       e.preventDefault();
     };
@@ -871,9 +1287,10 @@ export function Canvas({
       return;
     }
     const target = event.target as Element;
-    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.board-comment")) return;
+    if (target.closest(".cv-toolbar,.cv-add,.cv-more,.cv-menu-wrap,.cv-head,.cv-sel-bar,.cv-layout-bar,.board-comment")) return;
     const card = target.closest<HTMLElement>("[data-frame]");
     if (!card) {
+      closeComment();
       setSelected(null);
       clearPick();
       onEmptyClick?.();
@@ -897,22 +1314,8 @@ export function Canvas({
       const element = elementAt(card, event.clientX, event.clientY, up)
         ?? (mode === "comment" ? preview.querySelector("[data-cd-id]") : null);
       if (element) {
-        let found = false;
-        element.dispatchEvent(new CustomEvent("cd-board-pick", {
-          bubbles: true,
-          detail: (value: BoardElement) => {
-            if (pickedFrame.current !== frame) pickedFrame.current?.contentDocument?.dispatchEvent(new Event("cd-board-clear"));
-            pickedFrame.current = frame;
-            const node = reviewNodes(preview).find((entry) => entry.element === element)?.node;
-            if (node && mode !== "comment") onPicks(changeSelection(picks, {
-              frameId: card.dataset.frame!, elementId: node.id, label: node.text || node.tag,
-            }, additive));
-            onElementSelect(value);
-            if (mode === "comment") setComment({ ...value, page: value.page + preview.location.hash, box: boxOf(card.dataset.frame!, element) });
-            found = true;
-          },
-        }));
-        if (found) return;
+        childTrail.current = [];
+        if (selectElement(card.dataset.frame!, element, additive)) return;
       }
     }
     if (mode === "comment" && card.dataset.screen) {
@@ -930,28 +1333,42 @@ export function Canvas({
     if (frameEntry) onPicks(changeSelection(picks, { frameId: frameEntry.id, label: frameTitle(frameEntry) }, additive || up));
   };
 
-  const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
-    `[data-frame="${CSS.escape(id)}"] iframe`
-  );
-
   useLayoutEffect(() => {
     const elements = picks.filter((p) => p.elementId);
-    if (!visible || !elements.length) { setPickedBoxes([]); return; }
+    if (!visible || !picks.length) {
+      setPickedBoxes([]);
+      setInvalidatedSelection(false);
+      setPickNav({ canParent: false, canChild: false });
+      return;
+    }
     const update = () => {
       const groups = new Map<string, ReturnType<typeof reviewNodes>>();
+      let stale = picks.some((p) => !framesRef.current.some((f) => f.id === p.frameId));
+      let lastEl: Element | null = null;
       const boxes = elements.flatMap((p) => {
-        const doc = iframeFor(p.frameId)?.contentDocument;
+        const iframe = iframeFor(p.frameId);
+        const doc = iframe?.contentDocument;
+        const win = iframe?.contentWindow as (Window & { __cdReady?: boolean }) | null;
         if (!doc) return [];
         if (!groups.has(p.frameId)) groups.set(p.frameId, reviewNodes(doc));
         const el = groups.get(p.frameId)?.find(({ node }) => node.id === p.elementId)?.element;
-        return el ? [boxOf(p.frameId, el)] : [];
+        if (el) {
+          lastEl = el;
+          return [boxOf(p.frameId, el)];
+        }
+        if (doc.readyState === "complete" && win?.__cdReady !== false) stale = true;
+        return [];
       });
       setPickedBoxes((old) => old.length === boxes.length && old.every((b, i) => sameBox(b, boxes[i])) ? old : boxes);
+      setInvalidatedSelection(stale);
+      const canParent = !!lastEl?.parentElement?.closest("[data-cd-id]");
+      const canChild = !!lastEl && (childTrail.current.some((c) => c.isConnected && lastEl!.contains(c) && c !== lastEl) || !!lastEl.querySelector("[data-cd-id]"));
+      setPickNav((old) => old.canParent === canParent && old.canChild === canChild ? old : { canParent, canChild });
     };
     update();
     const timer = setInterval(update, 160);
     return () => clearInterval(timer);
-  }, [visible, picks]);
+  }, [visible, picks, frames]);
 
   useEffect(() => {
     if (!visible || !reviewFocus) {
@@ -1123,16 +1540,18 @@ export function Canvas({
                                 <span>{f.stack!.length}</span>
                               </span>
                             )}
-                            <span className="frame-name" title={f.page} role="button" tabIndex={0} aria-pressed={sel}
+                            <span className="frame-name" title={sharedFiles.has(splitState(f.page)[0]) ? `${f.page} (shared source: edits affect all frames using this file)` : f.page} role="button" tabIndex={0} aria-pressed={sel}
                               onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onPicks(changeSelection(picks, { frameId: f.id, label: frameTitle(f) }, e.shiftKey)); } }}
                             >{frameTitle(f)}</span>
+                            {lockedIds.has(f.id) && <span className="frame-badge" title="Frame is locked">Locked</span>}
+                            {sharedFiles.has(splitState(f.page)[0]) && <span className="frame-badge" title="Shares the same source file with another frame">Shared</span>}
                           </>
                         )}
                         <span className="frame-acts">
                           <button type="button" title={stacked ? "Open stack viewer" : f.originalPage ? "Compare with original" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked || f.originalPage ? setOpenStackId(f.id) : onOpen(f.page)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
-                          <button type="button" title="Reload" aria-label="Reload frame" onClick={() => reloadFrame(f.id)}>
+                          <button type="button" title="Reset to saved state" aria-label="Reset frame to saved state" onClick={() => resetFrame(f.id)}>
                             <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
                           </button>
                           {isTake(f) ? (
@@ -1151,10 +1570,11 @@ export function Canvas({
                         onPointerDown={!interact && mode !== "comment" ? startMove(f.id, true) : undefined}
                       >
                         <iframe
-                          key={f.page}
+                          key={`${f.page}:${resetCounts[f.id] ?? 0}`}
                           ref={registerFrame}
                           title={frameTitle(f)}
                           tabIndex={interact ? 0 : -1}
+                          src={resetCounts[f.id] ? previewPath(f.page) : undefined}
                           data-src={previewPath(f.page)}
                           data-file={splitState(f.page)[0]}
                           onLoad={(e) => frameLoaded(e.currentTarget)}
@@ -1194,10 +1614,32 @@ export function Canvas({
                     </div>
                   );
                 })}
+                {guides.map((g, i) => (
+                  <i
+                    key={i}
+                    className={`cv-guide ${g.axis}`}
+                    style={g.axis === "x"
+                      ? { left: g.pos, top: g.from, height: Math.max(1, g.to - g.from) }
+                      : { top: g.pos, left: g.from, width: Math.max(1, g.to - g.from) }}
+                  />
+                ))}
+                {marquee && (
+                  <div
+                    className="cv-marquee"
+                    style={{
+                      left: Math.min(marquee.x, marquee.x + marquee.w),
+                      top: Math.min(marquee.y, marquee.y + marquee.h),
+                      width: Math.abs(marquee.w),
+                      height: Math.abs(marquee.h),
+                    }}
+                  />
+                )}
               </div>
             </div>
 
-            {!flow ? (
+            {!files.length ? (
+              <FirstPage />
+            ) : !flow ? (
               <div className="cv-empty">
                 <p>No tabs yet. Each tab is a flow: a set of pages you arrange on the canvas.</p>
                 <button type="button" onClick={onNewTab}>New tab</button>
@@ -1213,13 +1655,21 @@ export function Canvas({
 
           <div className="cv-head">
             <div className="cv-modes" role="group" aria-label="Canvas mode">
-              <button type="button" aria-pressed={!interact} aria-label="Design" title="Design: select, comment and arrange frames (D)" onClick={() => onInteract(false)}>
+              <button type="button" aria-pressed={!interact} aria-label="Design" title="Design: select, comment and arrange frames without triggering links (D)" onClick={() => onInteract(false)}>
                 <Icon d="M2.5 13.5 4 9l7-7 3 3-7 7zM9.5 3.5l3 3" />
+                <span>Design</span>
               </button>
-              <button type="button" aria-pressed={interact} aria-label="Preview" title="Preview: use the pages like the real app (P)" onClick={() => onInteract(true)}>
+              <button type="button" aria-pressed={interact} aria-label="Preview" title="Preview: scroll, type and click links like the real app (P)" onClick={() => onInteract(true)}>
                 <Icon d="M5 3.5v9l7.5-4.5z" />
+                <span>Preview</span>
               </button>
             </div>
+            {interact && frames.length > 0 && (
+              <button type="button" className="cv-reset-btn" aria-label="Reset preview state" title="Reset frames to their saved page and #state (R)" onClick={resetAllFrames}>
+                <Icon d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
+                <span>Reset</span>
+              </button>
+            )}
             {selectedFrameIds.length >= 2 && (
               <button type="button" className="cv-stack-btn" title="Join selected frames into one stack" onClick={stackSelected}>
                 <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -1232,8 +1682,81 @@ export function Canvas({
             )}
           </div>
 
-          {blocked && <div className="cv-blocked" role="status">Blocked by a nearby frame</div>}
-          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={() => setAdding(false)} />}
+          {!interact && (picked || invalidatedSelection) && (
+            <div className={`cv-sel-bar${invalidatedSelection ? " stale" : ""}`} role={invalidatedSelection ? "status" : "group"} aria-label="Element selection">
+              {invalidatedSelection ? (
+                <>
+                  <span>Selection no longer in frame</span>
+                  <button type="button" aria-label="Clear invalidated selection" onClick={() => { setSelected(null); clearPick(); }}>Clear</button>
+                </>
+              ) : picked && (
+                <>
+                  <span className="cv-sel-meta">&lt;{picked.tag}&gt; · {Math.round(picked.w)} × {Math.round(picked.h)}</span>
+                  <button type="button" aria-label="Select parent element" title="Select parent element ([)" disabled={!pickNav.canParent} onClick={() => stepSelection("parent")}>Parent</button>
+                  <button type="button" aria-label="Select child element" title="Select child element (])" disabled={!pickNav.canChild} onClick={() => stepSelection("child")}>Child</button>
+                  <button type="button" aria-label="Clear selection" title="Clear selection (Esc)" onClick={() => { setSelected(null); clearPick(); }}>Clear</button>
+                </>
+              )}
+            </div>
+          )}
+
+          {!interact && !picked && !invalidatedSelection && selectedFrameIds.length > 0 && (
+            <div className="cv-layout-bar" role="toolbar" aria-label="Frame layout tools" onPointerDown={(e) => e.stopPropagation()}>
+              <span className="cv-sel-meta">{selectedFrameIds.length} frame{selectedFrameIds.length === 1 ? "" : "s"}</span>
+              <form className="cv-dims" onSubmit={(e) => { e.preventDefault(); applyCustomSize(); }}>
+                <input type="number" min={200} max={4000} aria-label="Frame width" value={dimW} onChange={(e) => setDimW(e.target.value)} />
+                <span aria-hidden="true">×</span>
+                <input type="number" min={200} max={4000} aria-label="Frame height" value={dimH} onChange={(e) => setDimH(e.target.value)} />
+                <button type="submit" aria-label="Apply custom dimensions">Set</button>
+              </form>
+              {selectedFrameIds.length >= 2 && (
+                <div className="cv-align-grp" role="group" aria-label="Align frames">
+                  {(["left", "center", "right", "top", "middle", "bottom"] as const).map((m) => (
+                    <button key={m} type="button" aria-label={`Align ${m}`} title={`Align ${m}`} onClick={() => alignSelected(m)}>
+                      {m[0].toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedFrameIds.length >= 3 && (
+                <div className="cv-align-grp" role="group" aria-label="Distribute frames">
+                  <button type="button" aria-label="Distribute horizontally" title="Distribute horizontally" onClick={() => distributeSelected("horizontal")}>Dist H</button>
+                  <button type="button" aria-label="Distribute vertically" title="Distribute vertically" onClick={() => distributeSelected("vertical")}>Dist V</button>
+                </div>
+              )}
+              <button type="button" aria-pressed={selectedFrameIds.every((id) => lockedIds.has(id))} onClick={toggleLockSelected}>
+                {selectedFrameIds.every((id) => lockedIds.has(id)) ? "Unlock" : "Lock"}
+              </button>
+              <button type="button" aria-label="Duplicate frames" title="Duplicate frame(s) — references the same source file (Ctrl+D)" onClick={duplicateSelected}>
+                Duplicate
+              </button>
+              {flowId && otherFlows && otherFlows.length > 0 && onMoveToFlow && (
+                <select
+                  aria-label="Move selected frames to another flow"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const targetId = e.target.value;
+                    e.target.value = "";
+                    if (!targetId) return;
+                    void onMoveToFlow(flowId, targetId, selectedFrameIds).then((ok) => {
+                      if (ok) onPicks([]);
+                    });
+                  }}
+                >
+                  <option value="">Move to…</option>
+                  {otherFlows.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}
+                </select>
+              )}
+              <button type="button" aria-label="Remove selected frames" title="Remove from this tab (source files stay untouched)" onClick={() => removeFrames(selectedFrameIds)}>
+                Remove
+              </button>
+              <button type="button" aria-label="Undo layout" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undoLayout}>Undo</button>
+              <button type="button" aria-label="Redo layout" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redoLayout}>Redo</button>
+            </div>
+          )}
+
+          {(blocked || blockedMsg) && <div className="cv-blocked" role="status">{blockedMsg || "Blocked by a nearby frame"}</div>}
+          {adding && flow && <AddPage files={files} onAdd={(page) => { const f = addFrame(page); requestAnimationFrame(() => focusFrame(f.id)); }} onClose={closeSurface} />}
           {openStackId && (() => {
             const sf = frames.find((f) => f.id === openStackId);
             return sf ? (
@@ -1310,12 +1833,41 @@ export function Canvas({
 
           {flow && frames.length > 0 && (
             <div className="cv-menu-wrap">
+              <div className="cv-zoom-wrap">
+                <button type="button" className="cv-zoom-btn" aria-label={`Zoom ${Math.round(zoom * 100)}%`} aria-haspopup="menu" aria-expanded={zoomMenu} title="Zoom options"
+                  onClick={() => { setAdding(false); setMore(false); setMenu(false); setZoomMenu((z) => !z); }}>
+                  <span>{Math.round(zoom * 100)}%</span>
+                </button>
+                {zoomMenu && (
+                  <div className="cv-menu cv-zoom-menu" role="menu" aria-label="Zoom options" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(".cv-zoom-btn"); } }}>
+                    <button type="button" role="menuitem" autoFocus onClick={() => { stepZoom(1); setZoomMenu(false); }}>
+                      <span>Zoom in</span><kbd>+</kbd>
+                    </button>
+                    <button type="button" role="menuitem" onClick={() => { stepZoom(-1); setZoomMenu(false); }}>
+                      <span>Zoom out</span><kbd>-</kbd>
+                    </button>
+                    <span className="cv-menu-sep" role="separator" />
+                    {ZOOM_PRESETS.map((z) => (
+                      <button key={z} type="button" role="menuitem" data-zoom={Math.round(z * 100)} onClick={() => { setZoomAt(z); setZoomMenu(false); }}>
+                        <span>{Math.round(z * 100)}%</span>{z === 1 && <kbd>0</kbd>}
+                      </button>
+                    ))}
+                    <span className="cv-menu-sep" role="separator" />
+                    <button type="button" role="menuitem" onClick={() => { fit(); setZoomMenu(false); }}>
+                      <span>Fit all</span><kbd>Shift+1</kbd>
+                    </button>
+                    <button type="button" role="menuitem" disabled={!(selected || picked)} onClick={() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); setZoomMenu(false); }}>
+                      <span>Fit selection</span><kbd>Shift+2</kbd>
+                    </button>
+                  </div>
+                )}
+              </div>
               <button type="button" className="cv-menu-btn" aria-label="Canvas menu" aria-haspopup="menu" aria-expanded={menu} title="Canvas menu"
-                onClick={() => { setAdding(false); setMore(false); setMenu((m) => !m); }}>
+                onClick={() => { setAdding(false); setMore(false); setZoomMenu(false); setMenu((m) => !m); }}>
                 <Icon d="M2.5 4h11M2.5 8h11M2.5 12h11" />
               </button>
               {menu && (
-                <div className="cv-menu" role="menu" aria-label="Canvas menu" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); } }}>
+                <div className="cv-menu" role="menu" aria-label="Canvas menu" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(); } }}>
                   <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); setAdding(true); }}>
                     <Icon d="M8 3v10M3 8h10" />Add page
                   </button>
@@ -1329,7 +1881,7 @@ export function Canvas({
           )}
 
           {more && flow && (
-            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setMore(false); } }}>
+            <div className="cv-more" id="cv-more" role="group" aria-label="More canvas actions" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); closeSurface(); } }}>
               <small>Go to frame</small>
               {frames.map((f) => (
                 <button type="button" key={f.id} data-goto={f.id} title={f.page} onClick={() => { setMore(false); focusFrame(f.id); }}>

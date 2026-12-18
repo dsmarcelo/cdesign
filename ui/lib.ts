@@ -49,7 +49,7 @@ export type BoardElement = {
   text: string;
   size: string;
 };
-export type SidebarTab = "chat" | "files";
+export type SidebarTab = "chat" | "files" | "feedback";
 
 export type CommentItem = {
   id: string;
@@ -59,11 +59,25 @@ export type CommentItem = {
   status: string;
   createdAt?: string;
   uses?: string[];
+  selector?: string;
+  snippet?: string;
   /** Page (and URL state) the comment was left on. */
   page?: string;
+  /** Identifying metadata for target verification. */
+  tag?: string;
+  targetText?: string;
+  /** True when the stored source position no longer matches the original element. */
+  detached?: boolean;
+  detachedReason?: string;
+  /** Handling chat conversation and user turn item id, when known. */
+  turn?: { conversationId: string; itemId: string };
+  resolution?: "implemented" | "rejected";
   /** Scope of the open review that holds this comment. */
   claim?: string;
 };
+
+/** Key for transient comment drafts in sessionStorage so closing the popover preserves unsent text. */
+export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft:${file}:${cdId}`;
 
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 
@@ -113,3 +127,64 @@ export function describeUpdate(s: UpdateState | null): UpdateView {
   if (s.phase === "error") return { text: s.message ?? "", action: { kind: "check", label: "Check again", disabled: false }, alert: true };
   return { text: s.phase === "not-available" ? (s.message ?? "") : "", action: { kind: "check", label: "Check for updates", disabled: false }, alert: false };
 }
+
+/**
+ * `showModal` that gives focus back on close. A trigger inside a popover (the project menu) is hidden by the
+ * time the dialog closes, which would drop focus on <body>; return it to the popover's own button instead.
+ */
+export function openDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog || dialog.open) return;
+  const active = document.activeElement as HTMLElement | null;
+  const popover = active?.closest<HTMLElement>("[popover]");
+  const origin = popover
+    ? [...document.querySelectorAll<HTMLElement>(`[popovertarget="${popover.id}"]`)].find((n) => n.checkVisibility())
+    : active;
+  dialog.addEventListener("close", () => origin?.focus(), { once: true });
+  popover?.hidePopover();
+  dialog.showModal();
+}
+/** Selection writes in flight from App, Components and overlay.js (same-origin frames reach this through `top.__cdSelWrite`).
+ * Each carries a monotonic `seq`, so the server drops one that arrives after a newer pick; Send awaits them all before it reads the context.
+ * If the newest one failed the server still holds an older target, so Send refuses until it is repeated or replaced. */
+type SelectionWrite = { tabId: string; selection?: unknown; selections?: unknown };
+const selWrites = new Set<Promise<unknown>>();
+let lastSeq = 0;
+/** The server forgets a tab's picks when its stream drops or it restarts; this is what to send it again. */
+export const SELECTION_KEY = "cd-selection";
+const rememberSelection = ({ selection, selections }: { selection?: unknown; selections?: unknown }) => {
+  const has = selection || (Array.isArray(selections) && selections.length);
+  ssSet(SELECTION_KEY, has ? JSON.stringify({ hash: location.hash, selection, selections }) : "");
+};
+
+let failedWrite: SelectionWrite | null = null;
+let reportedFile: string | null | undefined;
+/** Only a write is user intent (polls and reads never pass here), so it announces itself: a picked element stops being dismissed. */
+export const SELECTION_WRITE_EVENT = "cd-selection-write";
+export const postSelection = (body: SelectionWrite, restore = false): Promise<Response | null> => {
+  rememberSelection(body);
+  // Sending a pick again after an outage is not the user picking it.
+  if (!restore && typeof window !== "undefined") dispatchEvent(new CustomEvent(SELECTION_WRITE_EVENT, { detail: body }));
+  const seq = (lastSeq = Math.max(Date.now(), lastSeq + 1));
+  failedWrite = null;
+  const p = fetch("/__cd/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, seq }), signal: AbortSignal.timeout(10000) })
+    .catch(() => null)
+    .then((r) => {
+      if (seq === lastSeq && !r?.ok) failedWrite = body;
+      return r;
+    });
+  selWrites.add(p);
+  void p.finally(() => selWrites.delete(p));
+  return p;
+};
+/** Waits for every pending write; false when the newest one did not land. */
+export const selectionSettled = async () => {
+  while (selWrites.size) await Promise.allSettled([...selWrites]);
+  return !failedWrite;
+};
+export const retrySelection = () => { if (failedWrite) void postSelection(failedWrite); };
+/** A selection belongs to one page: after moving on, a failed write for the old page must not be repeated. */
+export const selectionPage = (file: string | null) => {
+  if (reportedFile !== undefined && file !== reportedFile) failedWrite = null;
+  reportedFile = file;
+};
+if (typeof window !== "undefined") (window as unknown as { __cdSelWrite?: typeof postSelection }).__cdSelWrite = postSelection;

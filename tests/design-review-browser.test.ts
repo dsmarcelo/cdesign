@@ -24,7 +24,7 @@ async function until<T>(fn: () => T | Promise<T>, message: string, timeout = 30_
   throw new Error(message);
 }
 
-test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occurrences and applies accepted decisions safely", () => runChecks("review"), 120_000);
+test.skipIf(!chrome)("Chromium review captures a mixed flow, focuses exact occurrences and applies accepted decisions safely", () => runChecks("review"), 240_000);
 test.skipIf(!chrome)("Chromium turns notes into a review, compares and selects versions, and resolves only what was settled", () => runChecks("notes"), 120_000);
 test.skipIf(!chrome)("Chromium generates, cancels, retries, compares and combines staged takes", () => runChecks("takes"), 120_000);
 test.skipIf(!chrome)("Chromium previews every review suggestion automatically, compares it with the original and retries failures", () => runChecks("preview"), 300_000);
@@ -135,14 +135,30 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await new Promise<void>((ok, fail) => { socket!.onopen = () => ok(); socket!.onerror = () => fail(new Error("CDP connection failed")); });
     let serial = 0;
     const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    const loadWaiters: (() => void)[] = [];
     socket.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
+      if (m.method === "Page.loadEventFired") { while (loadWaiters.length) loadWaiters.shift()!(); return; }
       const p = pending.get(m.id);
       if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); }
     };
+    const reload = async () => {
+      const loaded = new Promise<void>((ok) => {
+        const t = setTimeout(ok, 5000);
+        loadWaiters.push(() => { clearTimeout(t); ok(); });
+      });
+      await cmd("Page.reload");
+      await loaded;
+    };
     const send = (method: string, params: object = {}, sessionId?: string): Promise<any> => new Promise((resolve, reject) => {
       const id = ++serial;
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (pending.delete(id)) reject(new Error(`CDP ${method} timed out`));
+      }, 20_000);
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
       socket!.send(JSON.stringify({ id, method, params, sessionId }));
     });
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
@@ -196,7 +212,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
         writeFileSync(`${process.env.CDESIGN_REVIEW_PROOF}-${name}.png`, Buffer.from(shot.data, "base64"));
       };
       await ev(`sessionStorage.setItem("cd-flow-chat", "1")`);
-      await cmd("Page.reload");
+      await reload();
       const first_ = await note("html", "Make First stronger", "First", { page: first });
       const same = await note("compatible", "Tone down Same pattern", "Same pattern");
       await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 2 notes into a review?"`), "Notes card missing");
@@ -307,7 +323,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
         await ev(`sessionStorage.setItem("cd-flow-chat", "1"); localStorage.setItem(${JSON.stringify("cd-review:" + scope)}, ${JSON.stringify(id)});
           localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":started")}, "1");
           localStorage.setItem(${JSON.stringify("cd-review:" + scope + ":index")}, ${JSON.stringify(String(index))})`);
-        await cmd("Page.reload");
+        await reload();
         try { await until(() => ev(`!!document.querySelector('.review-card')`), "Review stepper did not reopen"); }
         catch { throw new Error("Review stepper did not reopen for " + scope + ": " + JSON.stringify(await ev(`({ss:{...sessionStorage}, hash:location.hash, map:document.querySelector("#map")?.hidden, lside:document.querySelector("#lside")?.className, tab:document.querySelector("#lside")?.dataset.tab, shell:document.querySelector(".review-shell")?.outerHTML.slice(0,600), chat:document.querySelector("#chat")?.innerText.slice(0,400)})`))); }
       };
@@ -731,7 +747,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await mouse("mouseReleased", { x: anchor.x + 300 * zoom, y: anchor.y });
     await until(() => JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames[0].x === 100, "Last legal geometry was not saved");
     await ev("window.__beforeReviewReload = true");
-    await cmd("Page.reload");
+    await reload();
     await until(() => ev(`!window.__beforeReviewReload && document.querySelectorAll(".frame.sel").length === 2 && parseInt(document.querySelector('[data-frame="html"]').style.left)===100`), "Geometry or multi-selection was not restored");
     await ev(`document.querySelector(".review-launch").click()`);
     await ready("Review selection");

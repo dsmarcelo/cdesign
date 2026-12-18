@@ -39,6 +39,8 @@ export interface CdesignDesktopBridge {
   /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
   pickFolder: () => Promise<string | null>;
   installCli: () => Promise<CliInstallResult>;
+  /** Opens the folder holding `daemon.log` in the file manager. */
+  openLogs: () => Promise<void>;
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;
   /** Resolves to whether the installer started; if not, the update state says why. */

@@ -4,21 +4,28 @@ import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
 import { readConfig, configure, type SetupOptions } from "./project";
 import { buildReact, invalidateReact, reactAsset } from "./react";
+import { isReactComponent, saveGeneratedPreview } from "./previews";
+import { forgetPreviewDeps, previewDeps } from "./deps";
 import { uiAsset } from "./ui";
 import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, readComments, readProjects, readTunnelConfig, readTunnelRuntime, update, writeProjects, writeTunnelRuntime, type Comment } from "./store";
 
 import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite, type WebsiteOptions } from "./export";
 import { publishWebsite, publishingStatus, shareScreen, listShares, deleteShare } from "./publish";
-import { colorTokens, sizeTokens } from "./tokens";
+import { applyTokenEdit, colorTokens, previewTokenEdit, queryTokens, sizeTokens, tokenUsages } from "./tokens";
+import { checkWebsite, clearPublishStage, publishStage, stagedPublisher } from "./readiness";
 import { applyEdit, editInfo } from "./edit";
+import { historyState, newHistory, record, step, type History } from "./history";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
 import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
+import { createStarterPage } from "./starter";
+import { diagnose } from "./diagnose";
 import { PREVIEW_HOST, siteResponse } from "./review-sites";
 import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
+import { inspectCommentTarget } from "./comments";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
 import { MAX_IMAGE, imageFile } from "./chat-images";
@@ -43,9 +50,12 @@ type Project = {
   root: string;
   clients: Set<ReadableStreamDefaultController>;
   tabOf: Map<ReadableStreamDefaultController, string>;
-  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[] }>; // viewer tabs: the most recently active one is "the page the user has open"
+  /** Source changes so far: a viewer back from an outage compares it to know whether it missed a reload. */
+  rev: number;
+  tabs: Map<string, { file: string | null; at: number; selection: Selection | null; selections: SheetPick[]; selSeq?: number }>; // viewer tabs: the most recently active one is "the page the user has open"
   on: boolean; // an agent is listening (cdesign wait)
-  undo: { file: string; before: string; after: string }[]; // direct style edits from the Select panel
+  history: History; // direct style edits from the Select panel
+  editLock: Promise<unknown>; // serializes edits, undos and redos so a step only moves the entry it verified
   watchers: FSWatcher[];
 };
 
@@ -55,6 +65,13 @@ const enc = new TextEncoder();
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 const alivePid = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const tunnelConfigHash = (cfg: ReturnType<typeof readTunnelConfig>) => createHash("sha1").update(JSON.stringify(cfg ?? null)).digest("hex");
+
+/** Runs `fn` after every earlier edit/undo/redo of the same project has finished. */
+function serialEdit(project: Project, fn: () => Response): Promise<Response> {
+  const run = project.editLock.then(fn, fn);
+  project.editLock = run.catch(() => {});
+  return run;
+}
 
 /** One process serves every registered project. A request's project comes from its Host (`<id>.localhost`), or `?project=<id>` on the bare host (used by the CLI). */
 export async function serveDaemon(preferred = DEFAULT_PORT) {
@@ -92,7 +109,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     p.clients.delete(c);
     const id = p.tabOf.get(c);
     p.tabOf.delete(c);
-    if (id) p.tabs.delete(id); // closed tab: the previous one becomes current again
+    // a reconnect may register the same tab before its dead stream is noticed
+    if (id && ![...p.tabOf.values()].includes(id)) p.tabs.delete(id); // closed tab: the previous one becomes current again
   };
   const presence = (p: Project) => {
     const now = listening(p.root);
@@ -102,8 +120,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), tabs: new Map(), on: false, watchers: [], undo: [] };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve() };
     ensureDataDir(root);
+    moved.delete(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
     const quiet = (w: FSWatcher) => (w.on("error", () => {}), w);
     p.watchers.push(quiet(watch(dataDir(root), (_e, f) => {
@@ -114,15 +133,20 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     })));
     p.watchers.push(quiet(watch(root, { recursive: true }, (_e, f) => {
       if (!f || f.split(sep).some((s) => SKIP.has(s))) return;
+      const rel = f.split(sep).join("/");
+      chats.get(p.id)?.noteWatch(rel);
       /** Canvas layout changes (a frame dragged) only refresh the tabs, so the live previews keep their state. */
-      if (f.split(sep).join("/").startsWith("design/flows/") && f.endsWith(".json")) {
+      if (rel.startsWith("design/flows/") && rel.endsWith(".json")) {
         clearTimeout(ft);
         ft = setTimeout(() => push(p, "flows"), 50);
         return;
       }
-      invalidateReact(root);
+      const deps = previewDeps(root);
+      if (!deps.change(root, f.split(sep).join("/"))) return;
+      invalidateReact(root, deps.current());
       clearTimeout(t);
-      t = setTimeout(() => push(p, "reload"), 80);
+      // `keep` lists the previews this burst cannot have touched; the viewer reloads every other one.
+      t = setTimeout(() => { p.rev++; push(p, "reload:" + JSON.stringify({ rev: p.rev, keep: deps.flush() })); }, 80);
     })));
     projects.set(p.id, p);
     persist();
@@ -134,19 +158,23 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     await chats.get(p.id)?.close();
     chats.delete(p.id);
     invalidateReact(p.root);
+    forgetPreviewDeps(p.root);
     projects.delete(p.id);
     reviews.delete(p.id);
     persist();
   }
-  const persist = () => writeProjects([...projects.values()].map((p) => p.root));
+  /** Registered folders that were gone at startup: kept until the user relocates or forgets them. */
+  const moved = new Set<string>();
+  const persist = () => writeProjects([...projects.values()].map((p) => p.root).concat([...moved]));
   const list = (current: Project | null) => ({
     current: current?.id ?? null,
     instance,
-    projects: [...projects.values()].map((p) => ({ id: p.id, root: p.root, name: basename(p.root), url: `http://${p.id}.localhost:${server.port}/`, tabs: p.clients.size })),
+    projects: [...projects.values()].filter((p) => existsSync(p.root)).map((p) => ({ id: p.id, root: p.root, name: basename(p.root), url: `http://${p.id}.localhost:${server.port}/`, tabs: p.clients.size })),
+    missing: [...moved, ...[...projects.values()].map((p) => p.root).filter((r) => !existsSync(r))].map((root) => ({ id: projectId(root), root, name: basename(root) })),
   });
 
   // ----- tunnel: a second listener for the whole viewer (every project, switchable in the UI), exposed by `cloudflared` quick tunnel (random URL) or the fixed domain from `tunnel set`; no auth: whoever has the link can open it -----
-  type Tunnel = { url: string; pid: number; port: number; srv: ReturnType<typeof Bun.serve>; proc?: ReturnType<typeof Bun.spawn> };
+  type Tunnel = { url: string; pid: number; port: number; srv: ReturnType<typeof Bun.serve>; proc?: ReturnType<typeof Bun.spawn>; configHash: string };
   let tunnel: Tunnel | null = null;
   let tunnelStarting: Promise<Tunnel> | null = null;
   let tunnelError = "";
@@ -189,8 +217,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     tunnel = null;
     t.srv.stop(true);
     if (preserveProcess) {
-      const cfg = readTunnelConfig();
-      writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: tunnelConfigHash(cfg) });
+      writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: t.configHash });
       return;
     }
     try { process.kill(t.pid); } catch { /* already gone */ }
@@ -209,7 +236,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     try {
       const srv = await bindTunnelPort(saved.port, false);
       tunnelHome = saved.home ?? "";
-      tunnel = { url: saved.url, pid: saved.pid, port: srv.port!, srv };
+      tunnel = { url: saved.url, pid: saved.pid, port: srv.port!, srv, configHash: saved.configHash };
     } catch {
       try { process.kill(saved.pid); } catch { /* ignore */ }
       writeTunnelRuntime(null);
@@ -220,19 +247,29 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (tunnel) return tunnel;
     const cfg = readTunnelConfig(); // fixed domain, else a random quick tunnel
     const srv = await bindTunnelPort(cfg?.port ?? DEFAULT_TUNNEL_PORT, !cfg);
-    const bin = cfg?.provider === "ngrok" ? "ngrok" : "cloudflared";
+    const bin = cfg?.provider === "ngrok" ? "ngrok" : cfg?.provider === "tailscale" ? "tailscale" : "cloudflared";
+    const tsHttpsPort = cfg?.provider === "tailscale" ? (cfg.httpsPort ?? cfg.port) : 0;
     const args =
       cfg?.provider === "ngrok" ? ["http", `--url=https://${cfg.domain}`, "--log=stdout", "--log-format=json", String(srv.port)]
       : cfg?.provider === "cloudflare" ? ["tunnel", "--no-autoupdate", "run", "--token", cfg.token]
+      : cfg?.provider === "tailscale" ? ["serve", `--https=${tsHttpsPort}`, `http://127.0.0.1:${srv.port}`]
       : ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${srv.port}`];
-    // what the tool prints when the tunnel is up (quick tunnels also print their random URL)
-    const ready = cfg?.provider === "ngrok" ? /started tunnel|obj=tunnels/ : cfg?.provider === "cloudflare" ? /Registered tunnel connection/ : /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+    // what the tool prints when the tunnel is up (quick tunnels and tailscale also print their URL)
+    const ready =
+      cfg?.provider === "ngrok" ? /started tunnel|obj=tunnels/
+      : cfg?.provider === "cloudflare" ? /Registered tunnel connection/
+      : cfg?.provider === "tailscale" ? /https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?/i
+      : /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
     let proc: ReturnType<typeof Bun.spawn>;
     try {
-      proc = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: bin === "ngrok" ? "pipe" : "ignore", stderr: "pipe", detached: true });
+      proc = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: bin === "cloudflared" ? "ignore" : "pipe", stderr: "pipe", detached: true });
     } catch {
       srv.stop(true);
-      throw new Error(bin === "ngrok" ? "ngrok not found. Install it: https://ngrok.com/download (then `ngrok config add-authtoken <token>`)" : "cloudflared not found. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/");
+      throw new Error(
+        bin === "ngrok" ? "ngrok not found. Install it: https://ngrok.com/download (then `ngrok config add-authtoken <token>`)"
+        : bin === "tailscale" ? "tailscale not found. Install it: https://tailscale.com/download"
+        : "cloudflared not found. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+      );
     }
     const url = await new Promise<string>((ok, fail) => {
       const timer = setTimeout(() => fail(new Error(`${bin} did not report a tunnel within 30s${tail ? `: ${tail.trim().slice(-300)}` : ""}`)), 30000);
@@ -245,20 +282,25 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           tail = (tail + text).slice(-2000);
           seen = (seen + text).slice(-2000);
           const m = seen.match(ready);
-          if (m) { clearTimeout(timer); ok(cfg ? `https://${cfg.domain}` : m[0]); seen = ""; }
+          if (m) {
+            clearTimeout(timer);
+            ok(cfg?.provider === "tailscale" ? m[0].toLowerCase() : cfg ? `https://${cfg.domain}` : m[0]);
+            seen = "";
+          }
         }
       };
       watch(proc.stderr as ReadableStream<Uint8Array>).catch(() => {});
-      if (bin === "ngrok") watch(proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
+      if (bin !== "cloudflared") watch(proc.stdout as ReadableStream<Uint8Array>).catch(() => {});
     }).catch((e) => {
       try { proc.kill(); } catch { /* ignore */ }
       srv.stop(true);
       throw e;
     });
     proc.unref();
-    const t: Tunnel = { url, pid: proc.pid, port: srv.port!, srv, proc };
+    const configHash = tunnelConfigHash(cfg);
+    const t: Tunnel = { url, pid: proc.pid, port: srv.port!, srv, proc, configHash };
     tunnel = t;
-    writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash: tunnelConfigHash(cfg) });
+    writeTunnelRuntime({ pid: t.pid, url: t.url, port: t.port, home: tunnelHome, configHash });
     proc.exited.then(() => tunnel === t && stopTunnel());
     return t;
   }
@@ -424,13 +466,13 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try { return json({ url: (await ensureTunnel()).url }); }
       catch (e) { return json({ error: (e as Error).message }, 500); }
     }
-    if (via && (p.startsWith("/__cd/projects") || p === "/__cd/shutdown" || p === "/__cd/setup")) return new Response("forbidden", { status: 403 });
+    if (via && (p.startsWith("/__cd/projects") || p === "/__cd/shutdown" || p === "/__cd/setup" || p === "/__cd/starter")) return new Response("forbidden", { status: 403 });
     if (p === "/__cd/setup" && req.method === "GET") {
       const root = url.searchParams.get("root") ?? "";
       if (!isAbsolute(root) || !existsSync(root) || !statSync(root).isDirectory()) return json({ error: "root must be an existing absolute folder" }, 400);
       try {
         const config = readConfig(root);
-        return json({ config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || config.mode === "html" });
+        return json({ root: resolve(root), config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || config.mode === "html" });
       } catch (e) { return json({ error: String(e) }, 400); }
     }
     if (p === "/__cd/projects" && req.method === "POST") {
@@ -451,6 +493,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const rm = p.match(/^\/__cd\/projects\/([^/]+)\/remove$/);
     if (rm && req.method === "POST") {
       const a = projects.get(rm[1]);
+      for (const root of moved) if (projectId(root) === rm[1]) (moved.delete(root), persist());
       if (a) {
         await removeProject(a);
         if (!projects.size) stopTunnel();
@@ -481,6 +524,11 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (!project) return json({ error: "no project: open one via its <id>.localhost address or pass ?project=<id>" }, 404);
     const { root } = project;
+    if (p === "/__cd/diagnostics" && req.method === "GET") return json(await diagnose(root));
+    if (p === "/__cd/starter" && req.method === "POST") {
+      try { return json(createStarterPage(root)); }
+      catch (e) { return json({ error: (e as Error).message }, 409); }
+    }
     lastActive = Date.now();
     const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null, selections: [] }), project!.tabs.get(id)!);
     /** A tab with picks on the Components sheet counts too: it has no open page, but "these" still refers to its picks. */
@@ -497,6 +545,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (req.method === "GET" && !id) return json({ change: review.changeVersion });
         if (req.method === "GET" && id && !action) return json(review.read(id, `http://${project.id}.localhost:${server.port}`));
         if (req.method === "GET" && id && action === "handoff") return json({ text: review.handoff(id), notes: review.handoffNotes(id) });
+        if (req.method === "GET" && id && action === "apply-plan") return json(review.applyPlan(id));
         if (req.method === "POST") {
           if (updating) throw new ChatError(409, "Wait for cdesign to finish updating.");
           if (+(req.headers.get("content-length") ?? 0) > MAX_BODY) throw new ChatError(413, "Request too large");
@@ -524,6 +573,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
             push(project, "comments");
             return json(closed);
           }
+          if (action === "retry-captures") return json(await review.retryCaptures(origin, id, body));
           if (action === "alternatives") return json(review.alternatives(id, body), 202);
           if (action === "select") return json(review.select(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
@@ -624,10 +674,16 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       return json({ error: "Not found" }, 404);
     }
 
-    if (p === "/__cd/website" || p === "/__cd/website/export" || p === "/__cd/website/publish") {
+    if (["/__cd/website", "/__cd/website/check", "/__cd/website/stage", "/__cd/website/export", "/__cd/website/publish"].includes(p)) {
       if (via || remote) return json({error:"Website publishing is available only in the local viewer"},403);
       if (p === "/__cd/website" && req.method === "GET") return json({...websiteDefaults(root), publishing:publishingStatus(root)});
+      if (p === "/__cd/website/stage" && req.method === "GET") return json({stage:publishStage(root)});
       if (req.method !== "POST") return json({error:"Method not allowed"},405);
+      if (p === "/__cd/website/check") {
+        const b = await req.json() as WebsiteOptions;
+        if (typeof b.name !== 'string' || typeof b.start !== 'string' || !Array.isArray(b.pages) || b.pages.some(x=>typeof x!=='string')) return json({error:"Invalid website options"},400);
+        return json(await checkWebsite(root, {name:b.name,start:b.start,pages:b.pages}));
+      }
       if (updating) return json({ error: "Wait for cdesign to finish updating." }, 409);
       if (websiteJobs.has(root)) return json({error:"An export or publication is already running for this project"},409);
       websiteJobs.add(root);
@@ -635,12 +691,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         const b = await req.json() as WebsiteOptions;
         if (typeof b.name !== 'string' || typeof b.start !== 'string' || b.pages !== undefined && (!Array.isArray(b.pages) || b.pages.some(x=>typeof x!=='string'))) return json({error:"Invalid website options"},400);
         const options = {name:b.name,start:b.start,pages:b.pages};
-        if (p.endsWith("/publish")) return json(await publishWebsite(root,options));
+        if (p.endsWith("/publish")) return json(await publishWebsite(root,options,stagedPublisher(root)));
         const result = await exportWebsite(root,options); saveWebsite(root,options);
         let server = websitePreviews.get(root);
         if (!server) {server=previewWebsite(result.directory);websitePreviews.set(root,server);}
         return json({directory:result.directory,url:`http://127.0.0.1:${server.port}/${options.name}/`});
-      } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);}
+      } catch (e) {return json({error:e instanceof Error ? e.message : String(e)},400);} finally {websiteJobs.delete(root);clearPublishStage(root);}
     }
     if (p === "/__cd/shares" || p === "/__cd/shares/delete") {
       if (via || remote) return json({error:"Sharing is available only in the local viewer"},403);
@@ -659,6 +715,27 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (p === "/__cd/files") return json(listPages(root));
     if (p === "/__cd/config") return json(readConfig(root));
     if (p === "/__cd/components" && req.method === "GET") return json(componentCatalog(root));
+    if (p === "/__cd/components/preview" && req.method === "POST") {
+      if (readConfig(root).mode !== "react") return json({ error: "Components previews require React mode." }, 400);
+      const b = (await req.json().catch(() => ({}))) as { file?: unknown; props?: unknown };
+      if (typeof b.file !== "string" || !insideProject(root, b.file) || !isReactComponent(b.file)) {
+        return json({ error: "Invalid component file." }, 400);
+      }
+      const cleanProps: Record<string, string | boolean> = {};
+      if (b.props && typeof b.props === "object" && !Array.isArray(b.props)) {
+        for (const [k, v] of Object.entries(b.props as Record<string, unknown>)) {
+          if (typeof v === "string" || typeof v === "boolean") cleanProps[k] = v;
+        }
+      }
+      const name = basename(b.file, ".tsx");
+      try {
+        const res = saveGeneratedPreview(root, b.file, name, cleanProps);
+        return json({ ok: true, ...res });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        return json({ error: msg }, /Hand-written/.test(msg) ? 409 : 400);
+      }
+    }
     if (p === "/__cd/flows" && req.method === "GET") return json({ flows: listFlows(root) });
     if (p.startsWith("/__cd/flows") && req.method === "POST") {
       const b = (await req.json().catch(() => ({}))) as { title?: unknown; frames?: unknown; placementVersion?: unknown };
@@ -668,31 +745,65 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (!m[1]) return json({ flow: createFlow(root, typeof b.title === "string" ? b.title : "Untitled") });
         if (m[2]) { deleteFlow(root, m[1]); return json({ ok: true }); }
         return json({ flow: updateFlow(root, m[1], b) });
-      } catch (e) { return json({ error: (e as Error).message }, 400); }
+      } catch (e) { return json({ error: (e as Error).message, ...((e as { conflict?: boolean }).conflict ? { conflict: true } : {}) }, (e as { conflict?: boolean }).conflict ? 409 : 400); }
     }
     if (p === "/__cd/style-options") {
       const safe = <T,>(f: () => T[]) => { try { return f(); } catch { return []; } };
       return json({ tailwind: readConfig(root).tailwind, colors: safe(() => colorTokens(root)), sizes: safe(() => sizeTokens(root)) });
     }
+    if (p === "/__cd/tokens" && req.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const section = url.searchParams.get("section") ?? "";
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      try { return json(queryTokens(root, { q, section: section || undefined, offset, limit })); }
+      catch (e) { return json({ error: String((e as Error).message) }, 400); }
+    }
+    if (p === "/__cd/tokens/usages" && req.method === "GET") {
+      const section = url.searchParams.get("section") ?? "";
+      const name = url.searchParams.get("name") ?? "";
+      if (!section || !name) return json({ error: "section and name are required" }, 400);
+      try { return json(tokenUsages(root, section, name)); }
+      catch (e) { return json({ error: String((e as Error).message) }, 400); }
+    }
+    if (p === "/__cd/tokens/preview" && req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body.section !== "string" || typeof body.name !== "string") return json({ ok: false, error: "Invalid token edit request" }, 400);
+      const r = previewTokenEdit(root, body);
+      return json(r, r.ok ? 200 : (r as { code?: string }).code === "conflict" ? 409 : 400);
+    }
+    if (p === "/__cd/tokens/edit" && req.method === "POST") {
+      if (via || remote) return json({ ok: false, error: "Token edits are available only in the local viewer" }, 403);
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body.section !== "string" || typeof body.name !== "string") return json({ ok: false, error: "Invalid token edit request" }, 400);
+      return serialEdit(project, () => {
+        const r = applyTokenEdit(root, body);
+        return json(r, r.ok ? 200 : (r as { code?: string }).code === "conflict" ? 409 : 400);
+      });
+    }
     if (p === "/__cd/edit/info" && req.method === "POST") {
       const b = (await req.json()) as { file: string; cdId: string; uses?: string[] };
-      try { return json(editInfo(root, b.file, b.cdId, b.uses)); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
+      try { return json({ ...editInfo(root, b.file, b.cdId, b.uses), history: historyState(project.history) }); } catch (e) { return json({ error: String((e as Error).message) }, 400); }
     }
     if (p === "/__cd/edit" && req.method === "POST") {
-      let r;
-      try { r = applyEdit(root, await req.json()); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
-      if (!r.ok) return json(r, 422);
-      if (r.before !== r.after) { project.undo.push({ file: r.file, before: r.before, after: r.after }); if (project.undo.length > 50) project.undo.shift(); }
-      return json({ ok: true, file: r.file, undo: project.undo.length });
+      const body = await req.json().catch(() => null);
+      return serialEdit(project, () => {
+        let r;
+        try { r = applyEdit(root, body); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
+        if (!r.ok) return json(r, r.code === "conflict" ? 409 : 422);
+        const id = record(project.history, r.file, r.before, r.after);
+        return json({ ok: true, file: r.file, hash: r.hash, ...historyState(project.history), id });
+      });
     }
-    if (p === "/__cd/edit/undo" && req.method === "POST") {
-      const last = project.undo.pop();
-      if (!last) return json({ ok: false, reason: "nothing to undo" }, 422);
-      const path = resolve(root, last.file);
-      if (!insideProject(root, last.file)) return json({ ok: false, reason: "outside the project" }, 422);
-      if (await Bun.file(path).text() !== last.after) return json({ ok: false, reason: `${last.file} changed since that edit` }, 409);
-      writeFileSync(path, last.before);
-      return json({ ok: true, file: last.file, undo: project.undo.length });
+    /** Undo/redo of those edits, and `/discard` to drop a step without writing; see history.ts. */
+    const hist = /^\/__cd\/edit\/(undo|redo)(\/discard)?$/.exec(p);
+    if (hist && req.method === "POST") {
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown };
+      const want = typeof body?.id === "string" ? body.id : null;
+      return serialEdit(project, () => {
+        const r = step(root, project.history, hist[1] as "undo" | "redo", want, !!hist[2]);
+        return json(r.body, r.status);
+      });
     }
     if (p.startsWith("/__cd/react/")) {
       if (capture) {
@@ -729,7 +840,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           ctrl = c;
           pr.clients.add(c);
           if (tabId) pr.tabOf.set(c, tabId);
-          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\n`));
+          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\ndata: rev:${pr.rev}\n\n`));
         },
         cancel() {
           drop(pr, ctrl);
@@ -754,9 +865,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/selection" && req.method === "POST") {
-      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown };
+      const b = (await req.json()) as { tabId?: string; selection?: Omit<Selection, "snippet"> | null; selections?: unknown; seq?: unknown };
       if (!b.tabId) return json({ error: "tabId required" }, 400);
       const t = tab(b.tabId);
+      /** writes race on separate connections: one older than the last applied is obsolete and must not undo a newer pick or a clear */
+      if (typeof b.seq === "number") {
+        if (t.selSeq !== undefined && b.seq < t.selSeq) return json({ ok: true, stale: true, selections: tabPicks(t) });
+        t.selSeq = b.seq;
+      }
       t.at = Date.now();
       /** The Components space sends every pick at once; each is validated against this project before it is kept. */
       if (b.selections !== undefined) {
@@ -791,11 +907,18 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/comments" && req.method === "GET") {
       const claims = reviewOf(project).claims();
-      return json(readComments(root).map((c) => claims.has(c.id) ? { ...c, claim: claims.get(c.id)!.key } : c));
+      return json(readComments(root).map((c) => {
+        const check = inspectCommentTarget(root, c);
+        return {
+          ...c,
+          ...(claims.has(c.id) ? { claim: claims.get(c.id)!.key } : {}),
+          ...(check.detached ? { detached: true, detachedReason: check.reason } : { detached: false }),
+        };
+      }));
     }
 
     if (p === "/__cd/comments" && req.method === "POST") {
-      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown };
+      const b = (await req.json()) as Pick<Comment, "file" | "cdId" | "selector" | "text"> & { uses?: string[]; page?: unknown; tag?: unknown; targetText?: unknown };
       if (!b.file || !b.cdId || !b.text?.trim()) return json({ error: "file, cdId, text required" }, 400);
       let snippet = "";
       try {
@@ -812,6 +935,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         status: "draft",
         createdAt: new Date().toISOString(),
         ...(typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0]) ? { page: b.page } : {}),
+        ...(typeof b.tag === "string" && b.tag.trim() ? { tag: b.tag.trim().slice(0, 80) } : {}),
+        ...(typeof b.targetText === "string" && b.targetText.trim() ? { targetText: b.targetText.trim().slice(0, 120) } : {}),
       };
       update(root, (l) => l.push(c));
       push(project, "comments");
@@ -819,20 +944,93 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
 
     if (p === "/__cd/send" && req.method === "POST") {
+      let ids: Set<string> | null = null;
+      try {
+        const raw = await req.text();
+        if (raw.trim()) {
+          const b = JSON.parse(raw) as { ids?: unknown };
+          if (Array.isArray(b?.ids)) ids = new Set(b.ids.filter((x): x is string => typeof x === "string"));
+        }
+      } catch { /* empty body: queue all unclaimed drafts */ }
       let n = 0;
       const claims = reviewOf(project).claims();
-      update(root, (l) => l.forEach((c) => c.status === "draft" && !claims.has(c.id) && ((c.status = "queued"), n++)));
+      update(root, (l) => l.forEach((c) => {
+        if (c.status === "draft" && !claims.has(c.id) && (!ids || ids.has(c.id))) {
+          c.status = "queued";
+          n++;
+        }
+      }));
       push(project, "comments");
       return json({ queued: n });
     }
 
+    const editMatch = p.match(/^\/__cd\/comments\/([^/]+)\/(edit|reattach)$/);
+    if (editMatch && req.method === "POST") {
+      const id = editMatch[1], action = editMatch[2];
+      const claims = reviewOf(project).claims();
+      if (claims.has(id)) return json({ error: "Comment is claimed by an active review" }, 409);
+      const b = await req.json().catch(() => null) as Record<string, unknown> | null;
+      if (!b || typeof b !== "object") return json({ error: "Invalid request body" }, 400);
+      if (action === "edit") {
+        const text = typeof b.text === "string" ? b.text.trim() : "";
+        if (!text) return json({ error: "Comment text is required" }, 400);
+        let status = 200;
+        let updated: Comment | null = null;
+        update(root, (l) => {
+          const c = l.find((x) => x.id === id);
+          if (!c) { status = 404; return; }
+          if (c.status !== "draft" && c.status !== "queued") { status = 409; return; }
+          c.text = text;
+          updated = { ...c };
+        });
+        if (status === 404) return json({ error: "Comment not found" }, 404);
+        if (status === 409) return json({ error: "Only draft or queued comments can be edited" }, 409);
+        push(project, "comments");
+        return json(updated);
+      }
+      // Manual reattachment: validate target exists in source and persist new location + metadata.
+      const file = typeof b.file === "string" ? b.file : "";
+      const cdId = typeof b.cdId === "string" ? b.cdId : "";
+      if (!file || !cdId || !insideProject(root, file)) return json({ error: "Valid project file and cdId required" }, 400);
+      let snippet = "";
+      try { snippet = sourceSnippet(root, file, cdId); } catch {}
+      if (!snippet) return json({ error: `No element found at ${file}:${cdId}` }, 400);
+      let updated: Comment | null = null;
+      update(root, (l) => {
+        const c = l.find((x) => x.id === id);
+        if (!c) return;
+        c.file = file;
+        c.cdId = cdId;
+        c.snippet = snippet;
+        c.selector = typeof b.selector === "string" ? b.selector : "";
+        c.uses = Array.isArray(b.uses) ? b.uses.filter((u): u is string => typeof u === "string") : [];
+        if (typeof b.page === "string" && b.page.length <= 2000 && insideProject(root, b.page.split("#")[0])) c.page = b.page;
+        else if (b.page === null) delete c.page;
+        if (typeof b.tag === "string" && b.tag.trim()) c.tag = b.tag.trim().slice(0, 80);
+        else delete c.tag;
+        if (typeof b.targetText === "string" && b.targetText.trim()) c.targetText = b.targetText.trim().slice(0, 120);
+        else delete c.targetText;
+        delete c.detached;
+        delete c.detachedReason;
+        updated = { ...c };
+      });
+      if (!updated) return json({ error: "Comment not found" }, 404);
+      push(project, "comments");
+      return json(updated);
+    }
+
     const m = p.match(/^\/__cd\/comments\/([^/]+)\/(done|open|delete)$/);
     if (m && req.method === "POST") {
+      const claims = reviewOf(project).claims();
+      if (claims.has(m[1])) return json({ error: "Comment is claimed by an active review" }, 409);
       update(root, (l) => {
         const i = l.findIndex((c) => c.id === m[1]);
         if (i < 0) return;
         if (m[2] === "delete") l.splice(i, 1);
-        else l[i].status = m[2] === "open" ? "draft" : "done";
+        else {
+          l[i].status = m[2] === "open" ? "draft" : "done";
+          if (m[2] === "open") delete l[i].resolution;
+        }
       });
       push(project, "comments");
       return json({ ok: true });
@@ -866,6 +1064,14 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           const bundle = await buildReact(root, rel, undefined, capture.readBundleInput, capture.generatedPreview);
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
+        } else if (!capture && rel.endsWith(".html")) {
+          const reads = new Set<string>();
+          html = await adapter(root).render(root, rel, (file) => {
+            reads.add(file);
+            const path = join(root, file);
+            if (existsSync(path)) return readFileSync(path, "utf8");
+          });
+          previewDeps(root).record(rel, reads);
         } else html = await adapter(root).render(root, rel, capture?.readText);
       } catch (e) {
         if (capture) return captureFailure(e);
@@ -932,7 +1138,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
   }
   if (!bound) server = bind(0);
-  for (const root of readProjects()) addProject(root);
+  const known = readProjects();
+  for (const root of known) if (!existsSync(root)) moved.add(root);
+  for (const root of known) if (existsSync(root)) addProject(root);
   await adoptTunnel();
   mkdirSync(homeDir(), { recursive: true });
   writeFileSync(daemonPath(), JSON.stringify({ port: server.port, pid: process.pid, startedAt, instance, fingerprint }));

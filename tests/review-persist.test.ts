@@ -29,6 +29,10 @@ for (const finishes of [true, false]) test(`a ${finishes ? "finished" : "running
       expect(JSON.parse(JSON.stringify(restored.frames))).toEqual(JSON.parse(JSON.stringify(review.view(id).frames)));
       expect(restored.findings[0].correction).toBe("stronger color");
       expect(restored.findings[0].decision).toBe("accepted");
+      expect(restored.stale).toBeUndefined();
+      // Editing source marks the restored review as stale explicitly
+      fs.writeFileSync(join(root, page), "<button>Changed</button>");
+      expect(new DesignReview(root, chat as any).view(id).stale).toBe(true);
     } else {
       expect(restored.status).toBe("failed");
       expect(restored.error).toContain("interrupted");

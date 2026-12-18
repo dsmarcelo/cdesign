@@ -42,11 +42,17 @@ const candidates = () => [
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 ].filter(Boolean) as string[];
 
-function findChrome() {
+export function findBrowser(): string | null {
   for (const c of candidates()) {
     const p = c.includes("/") || c.includes("\\") ? (existsSync(c) ? c : null) : Bun.which(c, { PATH: process.env.PATH ?? "" });
     if (p) return p;
   }
+  return null;
+}
+
+function findChrome() {
+  const found = findBrowser();
+  if (found) return found;
   throw new Error("Chrome/Chromium not found. Install Google Chrome or Chromium, or set CDESIGN_CHROME to its executable.");
 }
 

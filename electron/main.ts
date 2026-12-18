@@ -10,6 +10,8 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  Notification,
+  screen,
   shell,
   Tray,
   type IpcMainInvokeEvent,
@@ -19,13 +21,14 @@ import updaterPkg from "electron-updater";
 import type { CliInstallResult, DesktopInfo } from "../src/desktop-bridge";
 import { clearDesktopInfo, writeDesktopInfo } from "../src/desktop";
 import { startControlServer, type ControlServer } from "./control";
-import { DEFAULT_PORT, daemonBusy, probeDaemon, shutdownDaemon, spawnSidecar, startDaemon, type DaemonHandle } from "./daemon";
+import { DEFAULT_PORT, daemonBusy, ensureDaemon, probeDaemon, shutdownDaemon, spawnSidecar, type DaemonHandle } from "./daemon";
 import { enrichProcessPath } from "./env";
 import { bindQuitLifecycle } from "./lifecycle";
 import { installLauncher, refreshLauncher, type LauncherTarget } from "./launcher";
 import { guardNavigation, isTrustedSender, isTrustedUrl, isWebUrl } from "./security";
 import { buildTrayMenu, type TrayProject } from "./tray";
 import { DesktopUpdater, GITHUB_RELEASES_URL } from "./updater";
+import { clampBounds, loadWindowState, restoreUrl, saveWindowState, type Bounds } from "./window-state";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isSmokeTest = process.env.CDESIGN_SMOKE_TEST === "1";
@@ -46,6 +49,11 @@ let control: ControlServer | null = null;
 let updater: DesktopUpdater | null = null;
 let quitting = false;
 let closingPromise: Promise<void> | null = null;
+let splash: BrowserWindow | null = null;
+let connecting: Promise<boolean> | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let missedProbes = 0;
+let explainedTray = false;
 const externalOpens: string[] = [];
 
 const daemonPort = () => daemon?.port ?? 0;
@@ -67,6 +75,7 @@ async function shutdownServices(): Promise<void> {
   if (closingPromise) return closingPromise;
   closingPromise = (async () => {
     updater?.dispose();
+    rememberWindow();
     if (control) await control.close().catch(() => {});
     if (control) clearDesktopInfo(process.pid);
     tray?.destroy();
@@ -77,8 +86,34 @@ async function shutdownServices(): Promise<void> {
   return closingPromise;
 }
 
+const workAreas = (): Bounds[] => {
+  const primary = screen.getPrimaryDisplay();
+  return [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)].map((d) => d.workArea);
+};
+
+function rememberWindow(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (isSmokeTest || !mainWindow || mainWindow.isDestroyed()) return;
+  const current = mainWindow.webContents.getURL();
+  saveWindowState(homeDir(), {
+    bounds: mainWindow.getNormalBounds(),
+    maximized: mainWindow.isMaximized(),
+    // A failed or unfinished load is not a workspace to come back to.
+    url: isTrustedUrl(current, daemonPort()) ? current : (loadWindowState(homeDir())?.url ?? ""),
+  });
+}
+
+function rememberWindowSoon(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(rememberWindow, 500);
+}
+
 function showWindow(url?: string): void {
+  if (!daemon) return void splash?.focus(); // still starting; the window opens when the daemon is ready
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
+  // A display may have gone away while the window was hidden.
+  else if (!mainWindow.isMaximized()) mainWindow.setBounds(clampBounds(mainWindow.getBounds(), workAreas()));
   if (url && isTrustedUrl(url, daemonPort())) void mainWindow.loadURL(url);
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -86,7 +121,7 @@ function showWindow(url?: string): void {
   refreshTray();
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(initialUrl = daemonOrigin()): BrowserWindow {
   const icon = fs.existsSync(runtimePaths().icon) ? runtimePaths().icon : undefined;
   // Popups on a daemon origin get the same hardening and no preload, so they never see the desktop bridge.
   const childOptions = {
@@ -95,9 +130,11 @@ function createWindow(): BrowserWindow {
     ...(icon ? { icon } : {}),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   };
+  const saved = isSmokeTest ? null : loadWindowState(homeDir());
   const win = new BrowserWindow({
     width: 1440,
     height: 920,
+    ...(saved ? clampBounds(saved.bounds, workAreas()) : {}),
     minWidth: 800,
     minHeight: 560,
     title: "cdesign",
@@ -109,12 +146,23 @@ function createWindow(): BrowserWindow {
 
   // The veto itself stands; the update action just has to become usable again.
   win.webContents.on("will-prevent-unload", () => updater?.abortInstall());
+  if (saved?.maximized) win.maximize();
   win.on("close", (event) => {
+    rememberWindow();
     if (quitting || isSmokeTest) return;
     // The daemon keeps serving coding agents (`cdesign wait`, MCP) until an explicit Quit.
     event.preventDefault();
     win.hide();
     refreshTray();
+    void explainHidden();
+  });
+  win.on("resize", rememberWindowSoon);
+  win.on("move", rememberWindowSoon);
+  win.webContents.on("did-navigate", rememberWindowSoon);
+  win.webContents.on("did-navigate-in-page", rememberWindowSoon);
+  // -3 is a navigation replaced by another one.
+  win.webContents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
+    if (isMainFrame && code !== -3 && !isSmokeTest && isTrustedUrl(url, daemonPort())) void reconnect(url);
   });
   win.on("show", refreshTray);
 
@@ -127,7 +175,113 @@ function createWindow(): BrowserWindow {
     },
     childOptions
   );
-  void win.loadURL(daemonOrigin());
+  void win.loadURL(initialUrl).catch(() => {}); // did-fail-load recovers
+  return win;
+}
+
+const daemonDeps = () => {
+  const { runtime, bun } = runtimePaths();
+  const requested = process.env.CDESIGN_PORT === undefined ? undefined : Number(process.env.CDESIGN_PORT);
+  const preferredPort = requested !== undefined && Number.isInteger(requested) && requested >= 0 ? requested : DEFAULT_PORT;
+  return {
+    homeDir: homeDir(),
+    preferredPort,
+    probe: probeDaemon,
+    shutdown: shutdownDaemon,
+    spawn: () => spawnSidecar({ bun, cli: path.join(runtime, "src", "cli.ts"), resources: runtime, homeDir: homeDir(), port: requested === undefined ? undefined : preferredPort, env: process.env }),
+  };
+};
+
+function openLogs(): void {
+  fs.mkdirSync(homeDir(), { recursive: true });
+  void shell.openPath(homeDir());
+}
+
+/** Attaches to or spawns a daemon, asking to retry while that fails. False when the user chose to quit. */
+function connectDaemon(): Promise<boolean> {
+  return (connecting ??= (async () => {
+    for (;;) {
+      try {
+        const previous = daemon;
+        daemon = await ensureDaemon(previous, daemonDeps());
+        if (control && daemon !== previous) writeDesktopInfo({ pid: process.pid, port: control.port, token: control.token, daemonPort: daemonPort() });
+        return true;
+      } catch (err) {
+        if (isSmokeTest) throw err;
+        console.error(err);
+        for (;;) {
+          const { response } = await dialog.showMessageBox({
+            type: "error",
+            title: "cdesign",
+            message: "The cdesign viewer service is not available",
+            detail: `${err instanceof Error ? err.message : String(err)}\nLogs: ${path.join(homeDir(), "daemon.log")}`,
+            buttons: ["Retry", "Open logs", "Quit"],
+            defaultId: 0,
+            cancelId: 2,
+          });
+          if (response === 2) return false;
+          if (response === 0) break;
+          openLogs();
+        }
+      }
+    }
+  })().finally(() => {
+    connecting = null;
+  }));
+}
+
+/** Brings the daemon back and reloads `url` on whichever port it now listens. */
+async function reconnect(url: string, attempt = 1): Promise<void> {
+  if (quitting || attempt > 3) return;
+  await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+  if (!(await connectDaemon())) return app.quit();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const target = new URL(url);
+  target.port = String(daemonPort());
+  await mainWindow.loadURL(target.href).catch(() => {});
+}
+
+/** A daemon that stops while the page is loaded produces no load error; two missed probes restart it. */
+async function watchDaemon(): Promise<void> {
+  if (quitting || connecting || !daemon) return;
+  missedProbes = (await probeDaemon(daemonPort())) ? 0 : missedProbes + 1;
+  if (missedProbes < 2) return;
+  missedProbes = 0;
+  const before = daemonPort();
+  if (!(await connectDaemon())) return app.quit();
+  // On the same port the open page reconnects by itself.
+  if (daemonPort() !== before && mainWindow && !mainWindow.isDestroyed()) await mainWindow.loadURL(daemonOrigin()).catch(() => {});
+}
+
+/** Says once per run that closing the window did not stop running work. */
+async function explainHidden(): Promise<void> {
+  if (explainedTray || !Notification.isSupported()) return;
+  if ((await daemonBusy(probeDaemon, daemonPort())) !== true) return;
+  explainedTray = true;
+  new Notification({ title: "cdesign is still running", body: "The current agent turn or export continues. Quit from the tray to stop the app." }).show();
+}
+
+/** Quit from the menu or tray. Only an owned daemon stops with the app, so only then is work at risk. */
+async function requestQuit(): Promise<void> {
+  if (daemon?.owned && (await daemonBusy(probeDaemon, daemonPort())) === true) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      title: "cdesign",
+      message: "An agent chat turn or website export is still running",
+      detail: "Quitting stops it. Keep cdesign running to let it finish; closing the window keeps it going in the tray.",
+      buttons: ["Keep running", "Quit anyway"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response === 0) return;
+  }
+  app.quit();
+}
+
+function createSplash(): BrowserWindow {
+  const win = new BrowserWindow({ width: 360, height: 140, resizable: false, frame: false, backgroundColor: "#0a0a0a", show: !isSmokeTest });
+  const html = '<!doctype html><title>cdesign</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#ddd;font:14px system-ui"><p role="status">Starting cdesign\u2026</p>';
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   return win;
 }
 
@@ -206,6 +360,7 @@ function registerIpc(): void {
     return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
   });
   handleTrusted("cdesign:install-cli", () => installCliAndMcp());
+  handleTrusted("cdesign:open-logs", () => openLogs());
   handleTrusted("cdesign:update-get-state", () => updater?.getState());
   handleTrusted("cdesign:update-check", () => updater?.checkForUpdates(false));
   handleTrusted("cdesign:update-install", () => updater?.quitAndInstall() ?? false);
@@ -222,7 +377,7 @@ function installMenu(): void {
         { label: "Install CLI / Register MCP…", click: () => void installCliWithDialog() },
         { type: "separator" },
         { label: "Hide to tray", accelerator: "CmdOrCtrl+W", click: () => mainWindow?.close() },
-        { label: "Quit", accelerator: process.platform === "win32" ? "Alt+F4" : "CmdOrCtrl+Q", click: () => app.quit() },
+        { label: "Quit", accelerator: process.platform === "win32" ? "Alt+F4" : "CmdOrCtrl+Q", click: () => void requestQuit() },
       ],
     },
     { role: "editMenu" },
@@ -232,6 +387,7 @@ function installMenu(): void {
       label: "Help",
       submenu: [
         { label: "Check for updates", click: () => void updater?.checkForUpdates(false) },
+        { label: "Open logs folder", click: openLogs },
         { label: "Releases on GitHub", click: () => void shell.openExternal(GITHUB_RELEASES_URL) },
       ],
     },
@@ -260,7 +416,7 @@ function refreshTray(): void {
           showWindow: () => showWindow(),
           hideWindow: () => mainWindow?.close(),
           openProject: (url) => showWindow(url),
-          quit: () => app.quit(),
+          quit: () => void requestQuit(),
         })
       )
     );
@@ -273,7 +429,10 @@ function createTray(): void {
   tray.setToolTip("cdesign");
   tray.on("click", () => showWindow());
   refreshTray();
-  setInterval(refreshTray, 15_000).unref();
+  setInterval(() => {
+    refreshTray();
+    void watchDaemon();
+  }, 15_000).unref();
 }
 
 async function runSmokeTest(win: BrowserWindow): Promise<void> {
@@ -350,16 +509,8 @@ bindQuitLifecycle(app, {
 app
   .whenReady()
   .then(async () => {
-    const { runtime, bun } = runtimePaths();
-    const requested = process.env.CDESIGN_PORT === undefined ? undefined : Number(process.env.CDESIGN_PORT);
-    const preferredPort = requested !== undefined && Number.isInteger(requested) && requested >= 0 ? requested : DEFAULT_PORT;
-    daemon = await startDaemon({
-      homeDir: homeDir(),
-      preferredPort,
-      probe: probeDaemon,
-      shutdown: shutdownDaemon,
-      spawn: () => spawnSidecar({ bun, cli: path.join(runtime, "src", "cli.ts"), resources: runtime, homeDir: homeDir(), port: requested === undefined ? undefined : preferredPort, env: process.env }),
-    });
+    splash = createSplash();
+    if (!(await connectDaemon())) return app.quit();
 
     control = await startControlServer({ daemonPort, show: (url) => showWindow(url) });
     writeDesktopInfo({ pid: process.pid, port: control.port, token: control.token, daemonPort: daemonPort() });
@@ -381,7 +532,10 @@ app
     });
     installMenu();
     registerIpc();
-    mainWindow = createWindow();
+    const saved = isSmokeTest ? null : loadWindowState(homeDir());
+    mainWindow = createWindow(saved ? restoreUrl(saved.url, await listProjects(), daemonOrigin()) : undefined);
+    splash.destroy();
+    splash = null;
 
     if (isSmokeTest) {
       try {

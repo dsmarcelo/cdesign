@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { componentCatalog } from "../src/catalog";
+import { GENERATED_PREVIEW_MARKER, saveGeneratedPreview } from "../src/previews";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -44,4 +45,60 @@ test("HTML projects get an empty catalog, not an error", () => {
   const { root, put } = project("html");
   put("design/components/card.html", "<div>card</div>");
   expect(componentCatalog(root)).toEqual({ mode: "html", groups: [] });
+});
+
+test("catalog extracts boolean, enum, text and unsupported prop metadata, usages and safe save targets", () => {
+  const { root, put } = project("react");
+  put("design/components/forms/Field.tsx", [
+    "/** Purpose: Text input with status. */",
+    'type FieldProps = { label?: string; disabled?: boolean; tone?: "ok" | "warn" | "bad"; onChange?: () => void; count?: number; items?: { id: string }[] };',
+    'export default function Field({ label = "Email", disabled = false, tone = "ok" }: FieldProps) { return <div>{label} {tone} {String(disabled)}</div>; }',
+  ].join("\n"));
+  put("design/components/ui/Pill.tsx", [
+    'export default function Pill({ text = "New" }: { text?: string }) { return <span>{text}</span>; }',
+    "export function Preview() { return <Pill />; }",
+  ].join("\n"));
+  put("design/components/ui/Box.tsx", "export default function Box() { return <div />; }");
+  put("design/components/ui/previews/Box.preview.tsx", 'import Box from "../Box"; export default function Preview() { return <Box />; }');
+  put("design/pages/Account.tsx", 'import Field from "../components/forms/Field"; import Pill from "../components/ui/Pill"; export default function Account() { return <main><Field /><Pill /></main>; }');
+
+  const catalog = componentCatalog(root);
+  expect(catalog.groups.map((g) => g.folder)).toEqual(["components/forms", "components/ui"]);
+  const all = Object.fromEntries(catalog.groups.flatMap((g) => g.components).map((c) => [c.name, c]));
+
+  // Field: missing preview, editable + unsupported props, creatable sidecar
+  expect(all.Field.preview).toBe("none");
+  expect(all.Field.suggestedSidecar).toBe("design/components/forms/previews/Field.preview.tsx");
+  expect(all.Field.saveTarget).toEqual({ file: "design/components/forms/previews/Field.preview.tsx", kind: "create" });
+  expect(all.Field.saveBlockedReason).toBeNull();
+  expect(all.Field.usages).toEqual([{ page: "design/pages/Account.tsx", direct: true }]);
+  const byProp = Object.fromEntries(all.Field.propFields.map((f) => [f.name, f]));
+  expect(byProp.label).toMatchObject({ kind: "text", defaultValue: "Email", optional: true });
+  expect(byProp.disabled).toMatchObject({ kind: "boolean", defaultValue: false, optional: true });
+  expect(byProp.tone).toMatchObject({ kind: "enum", options: ["ok", "warn", "bad"], defaultValue: "ok" });
+  expect(byProp.onChange).toMatchObject({ kind: "unsupported" });
+  expect(byProp.onChange.reason).toContain("Callback");
+  expect(byProp.count).toMatchObject({ kind: "unsupported" });
+  expect(byProp.items).toMatchObject({ kind: "unsupported" });
+
+  // Pill (inline Preview) and Box (hand-written sidecar) refuse overwrite
+  expect(all.Pill.saveTarget).toBeNull();
+  expect(all.Pill.saveBlockedReason).toContain("inline");
+  expect(() => saveGeneratedPreview(root, all.Pill.file, "Pill", { text: "Changed" })).toThrow(/Hand-written/);
+  expect(all.Box.saveTarget).toBeNull();
+  expect(all.Box.saveBlockedReason).toContain("sidecar");
+  expect(() => saveGeneratedPreview(root, all.Box.file, "Box", {})).toThrow(/Hand-written/);
+
+  // Creating and updating a generated sidecar succeeds and preserves the marker
+  const created = saveGeneratedPreview(root, all.Field.file, "Field", { label: "Username", disabled: true, tone: "warn" });
+  expect(created.previewFile).toBe("design/components/forms/previews/Field.preview.tsx");
+  const first = readFileSync(join(root, created.previewFile), "utf8");
+  expect(first.startsWith(GENERATED_PREVIEW_MARKER)).toBe(true);
+  expect(first).toContain('<Field label={"Username"} disabled tone={"warn"} />');
+
+  const afterCreate = Object.fromEntries(componentCatalog(root).groups.flatMap((g) => g.components).map((c) => [c.name, c]));
+  expect(afterCreate.Field.preview).toBe("sidecar");
+  expect(afterCreate.Field.saveTarget).toEqual({ file: created.previewFile, kind: "update" });
+  saveGeneratedPreview(root, all.Field.file, "Field", { label: "Name", disabled: false, tone: "bad" });
+  expect(readFileSync(join(root, created.previewFile), "utf8")).toContain('<Field label={"Name"} disabled={false} tone={"bad"} />');
 });

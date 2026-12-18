@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, cpSync, symlinkSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, symlinkSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { projectId } from "../src/store";
@@ -252,6 +252,8 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       return;
     }
     if (mapsOnly) {
+      // Keep the pan and pinch origins clear of frames across headless Chrome defaults.
+      await cmd("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
       put("design/pages/Unassigned.html", "<main><h1>Unassigned page</h1></main>");
       put("design/pages/AnotherFlow.html", "<main><h1>Another flow</h1></main>");
       put("design/components/ui/FilterDialog.tsx", "export function Preview(){return <dialog open>Filters</dialog>}");
@@ -310,6 +312,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       const fitZoom = Number(await zoom());
       const {x, y} = await ev(`(() => { const r = document.querySelector('.cv-viewport').getBoundingClientRect(); return {x: Math.round(r.left + 40), y: Math.round(r.top + 60)}; })()`);
       // Dragging the empty canvas pans it; a two-finger pinch zooms.
+      expect(await ev(`document.elementFromPoint(${x}, ${y})?.matches('.cv-viewport')`)).toBe(true);
       const beforeDrag = await camera();
       await cmd("Input.dispatchMouseEvent", {type: "mouseMoved", x, y});
       await cmd("Input.dispatchMouseEvent", {type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1});
@@ -507,6 +510,107 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await ev("const w=document.querySelector('.__cd-insp .fw');w.value='700';w.dispatchEvent(new Event('change'))");
     await until(() => readFileSync(join(root, attrs.file), "utf8").includes("font-bold"));
     await until(() => ev("document.querySelector('.__cd-insp .status.ok')?.textContent.includes('saved to')"));
+    // An external change blocks undo without consuming the step; the inspector names the file and offers retry or discard
+    const edited = readFileSync(join(root, attrs.file), "utf8");
+    writeFileSync(join(root, attrs.file), edited + "\n// external\n");
+    await Bun.sleep(400);
+    await until(() => ev("!!document.querySelector('.__cd-insp .undo')"));
+    await until(() => ev("document.querySelector('.__cd-insp .undo').disabled===false"));
+    await ev("document.querySelector('.__cd-insp .undo').click()");
+    const blocked = await until(() => ev("document.querySelector('.__cd-insp .status.err')?.textContent"));
+    expect(blocked).toContain(attrs.file); expect(blocked).toContain("changed since that edit");
+    expect(await ev("!!document.querySelector('.__cd-insp .discard') && !document.querySelector('.__cd-insp .undo').disabled")).toBe(true);
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited + "\n// external\n");
+    // A newer edit made elsewhere (B) makes the visible Discard stale: clicking it changes neither history nor disk
+    const api = async (p: string, body: unknown) => await (await fetch(`${base}/__cd/${p}`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)})).json() as any;
+    const b = await api("edit", {file: attrs.file, cdId: attrs.id, changes: [{prop: "font-size", value: "21px"}]});
+    expect(b.ok).toBe(true);
+    const afterB = readFileSync(join(root, attrs.file), "utf8");
+    await Bun.sleep(400);
+    await until(() => ev("!!document.querySelector('.__cd-insp .discard')"));
+    await ev("document.querySelector('.__cd-insp .discard').click()");
+    expect(await until(() => ev("document.querySelector('.__cd-insp .status.err')?.textContent.includes('Discard skipped') && document.querySelector('.__cd-insp .status').textContent"))).toContain("Nothing was changed");
+    expect(await ev("document.querySelector('.__cd-insp .undo').disabled")).toBe(true);
+    expect(await api("edit/undo/discard", {})).toMatchObject({ok: false, code: "stale", undo: b.undo, id: b.id});
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(afterB);
+    expect((await api("edit/undo/discard", {id: b.id})).ok).toBe(true);
+    writeFileSync(join(root, attrs.file), edited);
+    await Bun.sleep(400);
+    // Inspector buttons on a fresh step: failed write keeps it, retry undoes once, a double Discard drops one step
+    const status = (kind: string, text: string) => until(() => ev(`document.querySelector('.__cd-insp .status.${kind}')?.textContent.includes(${JSON.stringify(text)})`));
+    const press = (cls: string) => ev(`document.querySelector('.__cd-insp .${cls}').click()`);
+    const weight = async (value: string, has: string) => {
+      await until(() => ev("!!document.querySelector('.__cd-insp .fw')"));
+      await ev(`(w => { w.value='${value}'; w.dispatchEvent(new Event('change')); })(document.querySelector('.__cd-insp .fw'))`);
+      await until(() => readFileSync(join(root, attrs.file), "utf8").includes(has));
+      await Bun.sleep(400); // the file watcher reloads the page and reopens the panel
+      await status("ok", "saved to");
+    };
+    await weight("500", "font-medium");
+    const medium = readFileSync(join(root, attrs.file), "utf8");
+    if (process.getuid?.() !== 0) {
+      chmodSync(join(root, attrs.file), 0o444);
+      await press("undo");
+      await status("err", "Undo failed");
+      expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium);
+      chmodSync(join(root, attrs.file), 0o644);
+      await Bun.sleep(400);
+    }
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    // #45: grouped sections, source tags, Redo, preview/reset and coalesced numeric increments
+    expect(await ev("[...document.querySelectorAll('.__cd-insp section[data-sec]')].map(s => s.dataset.sec)")).toEqual([
+      "selection", "layout", "dimensions", "spacing", "typography", "appearance", "border", "effects",
+    ]);
+    expect(await ev("document.querySelectorAll('.__cd-insp .src-tag').length")).toBeGreaterThan(0);
+    await until(() => ev("document.querySelector('.__cd-insp .redo')?.disabled === false"));
+    await press("redo");
+    await status("ok", "Redone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium);
+    await Bun.sleep(400);
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    // Preview + Reset restores pre-preview inline style without writing to disk
+    await ev("const p=document.querySelector('.__cd-insp .pad');p.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',shiftKey:true,bubbles:true,cancelable:true}))");
+    expect(await ev("getComputedStyle(document.querySelector('button')).paddingTop")).toBe("26px");
+    await press("reset");
+    expect(await ev("getComputedStyle(document.querySelector('button')).paddingTop")).toBe("16px");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    // Continuous increments coalesce into one history entry
+    await ev("const r=document.querySelector('.__cd-insp .rad');r.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));r.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',shiftKey:true,bubbles:true,cancelable:true}))");
+    await until(() => readFileSync(join(root, attrs.file), "utf8").includes("rounded-["));
+    await Bun.sleep(400);
+    await status("ok", "saved to");
+    const withRad = readFileSync(join(root, attrs.file), "utf8");
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    await until(() => ev("document.querySelector('.__cd-insp .redo')?.disabled === false"));
+    await press("redo");
+    await status("ok", "Redone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(withRad);
+    await Bun.sleep(400);
+    await press("undo");
+    await status("ok", "Undone");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(edited);
+    await Bun.sleep(400);
+    await weight("500", "font-medium");
+    writeFileSync(join(root, attrs.file), medium + "\n// external\n");
+    await Bun.sleep(400);
+    await press("undo");
+    await status("err", "Undo blocked");
+    await ev("(d => { d.click(); d.click(); })(document.querySelector('.__cd-insp .discard'))");
+    await status("ok", "Discarded the undo step");
+    await Bun.sleep(200);
+    expect(await ev("document.querySelector('.__cd-insp .status').textContent")).toContain("Discarded");
+    expect(readFileSync(join(root, attrs.file), "utf8")).toBe(medium + "\n// external\n");
+    writeFileSync(join(root, attrs.file), edited);
+    await Bun.sleep(400);
     for (let i = 0; i < 2 && readFileSync(join(root, attrs.file), "utf8") !== button; i++) expect((await (await fetch(`${base}/__cd/edit/undo`, {method: "POST"})).json() as any).ok).toBe(true);
     expect(readFileSync(join(root, attrs.file), "utf8")).toBe(button);
     await ev("document.querySelector('.__cd-insp .x').click()");

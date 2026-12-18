@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane, type ChatScope } from "./Chat";
+import { FeedbackPane, type ReattachCandidate } from "./Feedback";
+import { FlowSaver, httpFlowTransport } from "./flow-save";
+import { forgetChecks, isCurrent, reloadPreview, reloadStale, RELOAD_EVENT, type Keep } from "./reload";
 import { placementVersion } from "../src/board-layout";
 import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
-import { DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
+import { DesktopAbout, DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
+import { Diagnostics } from "./Diagnostics";
+import { TokensDialog, type TokensRequest } from "./TokensDialog";
+import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
   flowOfHash,
-  chooseProjectFolder,
   isMapHash,
   isComponentsHash,
   lsGet,
@@ -19,6 +24,9 @@ import {
   splitState,
   ssGet,
   ssSet,
+  postSelection,
+  SELECTION_KEY,
+  selectionPage,
   type BoardElement,
   type CommentItem,
   type FlowFrame,
@@ -27,8 +35,11 @@ import {
   type SidebarTab,
   type TunnelInfo,
   type ViewerMode,
+  openDialog,
 } from "./lib";
-import { Canvas } from "./Canvas";
+import { orderTabs, registeredActions, SHORTCUTS, shortcutId, type TabPrefs } from "./actions";
+import { Palette, type PaletteItem, type PaletteView } from "./Palette";
+import { Canvas, frameTitle } from "./Canvas";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
 
 type TreeNode = { dirs: Record<string, TreeNode>; files: { name: string; path: string }[] };
@@ -139,6 +150,16 @@ const flowNoteFrames = () => Array.from(document.querySelectorAll<HTMLElement>("
 
 /** Flow tablist that scrolls sideways with hidden scrollbars: chevrons appear on an overflowing side
  *  (for mice without horizontal scroll), and a vertical wheel scrolls the tabs horizontally. */
+/** Left and Right move between tabs, so a long list stays reachable without tabbing through every button. */
+function focusTab(e: React.KeyboardEvent<HTMLElement>) {
+  const tabs = [...e.currentTarget.parentElement!.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const i = tabs.indexOf(e.currentTarget);
+  const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  tabs[(to + tabs.length) % tabs.length].focus();
+}
+
 function ScrollTabs({ active, children }: { active: string | undefined; children: React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   const [edge, setEdge] = useState({ l: false, r: false });
@@ -203,6 +224,10 @@ export function App() {
   const tabIdRef = useRef(Math.random().toString(36).slice(2, 10));
   const openedWithoutHashRef = useRef(!location.hash.slice(1));
   const viewerInstanceRef = useRef<string | undefined>(undefined);
+  /** One lifecycle for the daemon connection; `held` is a restart waiting on unsaved layouts. */
+  const [conn, setConn] = useState<"connecting" | "connected" | "reconnecting" | "resyncing" | "held">("connecting");
+  const restartingRef = useRef(false);
+  const revRef = useRef<number | undefined>(undefined);
   const installPromptRef = useRef<{ prompt: () => Promise<void>; userChoice: Promise<unknown> } | null>(null);
   const lastMapRef = useRef<string | null>(null);
   const mapKeyRef = useRef("");
@@ -223,8 +248,14 @@ export function App() {
   const [currentProject, setCurrentProject] = useState<string | null | undefined>(undefined);
   const [projectList, setProjectList] = useState<ProjectInfo[]>([]);
   const [remote, setRemote] = useState(false);
+  const [missing, setMissing] = useState<Omit<ProjectInfo, "url">[]>([]);
+  const [setup, setSetup] = useState<SetupRequest>({ seq: 0 });
+  const [checkSeq, setCheckSeq] = useState(0);
+  const [tokensReq, setTokensReq] = useState<TokensRequest>({ seq: 0 });
 
   const [files, setFiles] = useState<string[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
   const [fileFilter, setFileFilter] = useState("");
   const [cur, setCurState] = useState<string | null>(() => {
     const h = pageHash();
@@ -242,10 +273,28 @@ export function App() {
     const h = pageHash();
     return isMapHash(h) ? h : null;
   });
-  const [flowsData, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const [serverFlows, setFlowsData] = useState<FlowsData>({ flows: [] });
+  const flowSaver = useMemo(() => new FlowSaver(httpFlowTransport()), []);
+  const [saveTick, setSaveTick] = useState(0);
+  useEffect(() => flowSaver.subscribe(() => setSaveTick((n) => n + 1)), [flowSaver]);
+  /** Confirmed server flows with unsaved layouts overlaid (see ui/flow-save.ts). */
+  const flowsData = useMemo(() => flowSaver.view(serverFlows), [flowSaver, serverFlows, saveTick]);
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
+  const [palette, setPaletteState] = useState<PaletteView>(null);
+  const [paletteSeq, setPaletteSeq] = useState(0);
+  const setPalette = useCallback((v: PaletteView) => {
+    setPaletteState(v);
+    if (v) setPaletteSeq((n) => n + 1);
+  }, []);
+  const [frameRequest, setFrameRequest] = useState<{ flow: string; frame: string } | null>(null);
+  const [componentRequest, setComponentRequest] = useState<string | null>(null);
+  const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  const [reattachingId, setReattachingId] = useState<string | null>(null);
+  const reattachingIdRef = useRef<string | null>(null);
+  reattachingIdRef.current = reattachingId;
+  const [reattachCandidate, setReattachCandidate] = useState<ReattachCandidate | null>(null);
   const [agentState, setAgentState] = useState<"" | "on" | "working">("");
   const [mode, setModeState] = useState<ViewerMode>(null);
   const [theme, setTheme] = useState<string>(getTheme);
@@ -330,7 +379,40 @@ export function App() {
 
 
   const inMap = mapRoute !== null;
-  const activeFlow = flowsData.flows.find((f) => f.id === flowOfHash(mapRoute)) ?? flowsData.flows[0] ?? null;
+  /** Tab order and pins are this browser's preference: never written to design/flows. */
+  const tabKey = "cd-tab-order:" + (currentProject ?? "");
+  const [tabPrefs, setTabPrefs] = useState<TabPrefs>({ order: [], pinned: [] });
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(lsGet(tabKey) || "null");
+      setTabPrefs(Array.isArray(saved?.order) && Array.isArray(saved?.pinned) ? saved : { order: [], pinned: [] });
+    } catch { setTabPrefs({ order: [], pinned: [] }); }
+  }, [tabKey]);
+  const flows = useMemo(() => orderTabs(flowsData.flows, tabPrefs), [flowsData, tabPrefs]);
+  const saveTabPrefs = (next: TabPrefs) => { setTabPrefs(next); lsSet(tabKey, JSON.stringify(next)); };
+  const togglePin = (id: string) => saveTabPrefs({ order: flows.map((f) => f.id), pinned: tabPrefs.pinned.includes(id) ? tabPrefs.pinned.filter((x) => x !== id) : [...tabPrefs.pinned, id] });
+  /** A tab moves among its own group: pinned tabs stay before the others. */
+  const moveBlocked = (id: string, by: number) => {
+    const other = flows[flows.findIndex((f) => f.id === id) + by];
+    return other && tabPrefs.pinned.includes(other.id) === tabPrefs.pinned.includes(id) ? undefined : "Already at the end";
+  };
+  const moveTab = (id: string, by: number) => {
+    if (moveBlocked(id, by)) return;
+    const order = flows.map((f) => f.id), i = order.indexOf(id);
+    [order[i], order[i + by]] = [order[i + by], order[i]];
+    saveTabPrefs({ ...tabPrefs, order });
+  };
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const openTabMenu = (id: string, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setTabMenu({ id, x: Math.min(r.left, innerWidth - 172), y: r.bottom + 2 });
+  };
+  const closeTabMenu = () => {
+    if (!tabMenu) return;
+    document.querySelector<HTMLElement>(`[role="tab"][data-tab="${tabMenu.id}"]`)?.focus();
+    setTabMenu(null);
+  };
+  const activeFlow = flows.find((f) => f.id === flowOfHash(mapRoute)) ?? flows[0] ?? null;
 
   const corner = inMap && !!activeFlow;
   const leftHidden = corner ? !cornerOpen : mob ? mobHideLeft : deskHideLeft;
@@ -476,11 +558,13 @@ export function App() {
   }, []);
 
   const report = useCallback(() => {
-    fetch("/__cd/page", {
+    const file = sheetRef.current ? null : boardPageRef.current ?? curRef.current;
+    selectionPage(file);
+    return fetch("/__cd/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
       /** The Components space has no open page; reporting one would drop its picks (a selection belongs to one page). */
-      body: JSON.stringify({ tabId: tabIdRef.current, file: sheetRef.current ? null : boardPageRef.current ?? curRef.current }),
+      body: JSON.stringify({ tabId: tabIdRef.current, file }),
       keepalive: true,
     }).catch(() => {});
   }, []);
@@ -522,6 +606,25 @@ export function App() {
     [loadPreview, report]
   );
 
+  /** From a chat reference: show that page and flash the element (now, or when the preview loads). */
+  const jumpTo = useCallback(({ file, cdId, flowId }: { file: string; cdId?: string; flowId?: string }) => {
+    if (flowId && !file) {
+      location.hash = "flow:" + flowId;
+      return;
+    }
+    const open = !mapRouteRef.current && !sheetRef.current && curRef.current === file;
+    // a component file is not a page: show it in the Components space, or flash its element in the open page
+    if (!open && !filesRef.current.includes(file)) {
+      if (cdId && !mapRouteRef.current && !sheetRef.current) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+      else location.hash = "components";
+      return;
+    }
+    if (!open) setCur(file);
+    if (!cdId) return;
+    if (open) fr1Ref.current?.contentWindow?.postMessage({ cd: "focus", file, cdId }, "*");
+    else pendingFocusRef.current = { file, cdId };
+  }, [setCur]);
+
   const setMode = useCallback(
     (m: Exclude<ViewerMode, null>, toggle = true) => {
       const next: ViewerMode = toggle && modeRef.current === m ? null : m;
@@ -548,11 +651,18 @@ export function App() {
 
   const selectBoardElement = useCallback((selection: BoardElement | null) => {
     boardPageRef.current = selection?.page ?? null;
-    fetch("/__cd/selection", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tabId: tabIdRef.current, selection }),
-    }).catch(() => {});
+    if (reattachingIdRef.current && selection) {
+      setReattachCandidate({
+        file: selection.file,
+        cdId: selection.cdId,
+        selector: selection.selector,
+        uses: selection.uses,
+        tag: selection.tag,
+        text: selection.text,
+        page: selection.page,
+      });
+    }
+    void postSelection({ tabId: tabIdRef.current, selection });
   }, []);
 
   const clearPicks = useCallback(() => {
@@ -591,27 +701,27 @@ export function App() {
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
+  const mapSeqRef = useRef({ sent: 0, applied: 0 });
   const fetchMap = useCallback(async (force = false) => {
+    const seq = ++mapSeqRef.current.sent, since = flowSaver.stamp();
     const d: FlowsData | null = await fetch("/__cd/flows").then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!d) return { changed: false, hasFlows: false };
+    // Responses can arrive out of order: never apply one older than what is already shown.
+    if (seq < mapSeqRef.current.applied) return { changed: false, hasFlows: d.flows.length > 0 };
+    mapSeqRef.current.applied = seq;
     const key = JSON.stringify(d);
     const changed = key !== mapKeyRef.current;
     mapKeyRef.current = key;
+    flowSaver.receive(d, since);
     if (changed || force) setFlowsData(d);
     return { changed, hasFlows: d.flows.length > 0 };
-  }, []);
+  }, [flowSaver]);
 
   /** A source file changed: reload the canvas previews (flow layout changes arrive as "flows" and keep them). */
-  const refreshMap = useCallback(async () => {
+  const refreshMap = useCallback(async (keep: Keep) => {
     await fetchMap();
     if (!mapRouteRef.current) return;
-    for (const f of document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live])")) {
-      try {
-        const href = f.contentWindow?.location.href;
-        if (!href || href === "about:blank") f.src = f.src;
-        else f.contentWindow?.location.reload();
-      } catch {}
-    }
+    reloadStale(document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live])"), keep);
   }, [fetchMap]);
 
   const flowRequest = useCallback(
@@ -633,11 +743,53 @@ export function App() {
   );
 
   const saveFrames = useCallback(
-    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => {
-      setFlowsData((d) => ({ flows: d.flows.map((f) => (f.id === id ? { ...f, frames } : f)) }));
-      flowRequest("/" + id, { frames, placementVersion: placementVersion(previous) });
+    (id: string, frames: FlowFrame[], previous: FlowFrame[]) => flowSaver.save(id, frames, previous),
+    [flowSaver]
+  );
+
+  /** Moves frames to another flow safely: writes the destination first, and only removes from the source once confirmed. */
+  const moveFramesToFlow = useCallback(
+    async (sourceId: string, targetId: string, frameIds: string[]): Promise<boolean> => {
+      const source = flowsData.flows.find((f) => f.id === sourceId);
+      const target = flowsData.flows.find((f) => f.id === targetId);
+      if (!source || !target || sourceId === targetId) return false;
+      const pickSet = new Set(frameIds);
+      const chosen = source.frames.filter((f) => pickSet.has(f.id));
+      if (!chosen.length) return false;
+      const transport = httpFlowTransport();
+      const used = new Set(target.frames.map((f) => f.id));
+      const baseX = target.frames.length ? Math.max(...target.frames.map((f) => f.x + f.w)) + 80 : 0;
+      const baseY = target.frames.length ? Math.min(...target.frames.map((f) => f.y)) : 0;
+      const minX = Math.min(...chosen.map((f) => f.x));
+      const minY = Math.min(...chosen.map((f) => f.y));
+      const appended: FlowFrame[] = chosen.map((f) => {
+        let id = f.id, n = 2;
+        while (used.has(id)) id = `${f.id}-${n++}`;
+        used.add(id);
+        return { ...f, id, x: baseX + (f.x - minX), y: baseY + (f.y - minY) };
+      });
+      const destReply = await transport.post(targetId, {
+        frames: [...target.frames, ...appended],
+        placementVersion: placementVersion(target.frames),
+      });
+      if (!destReply.ok) {
+        toast(`Could not move to ${target.title}: ${"error" in destReply ? destReply.error : "save failed"}. Original frames were kept.`);
+        return false;
+      }
+      const remaining = source.frames.filter((f) => !pickSet.has(f.id));
+      const srcReply = await transport.post(sourceId, {
+        frames: remaining,
+        placementVersion: placementVersion(source.frames),
+      });
+      await fetchMap(true);
+      if (!srcReply.ok) {
+        toast(`Copied to ${target.title}, but removing from ${source.title} failed: ${"error" in srcReply ? srcReply.error : "save failed"}. Frames now exist in both tabs.`);
+        return false;
+      }
+      toast(`Moved ${chosen.length} frame${chosen.length === 1 ? "" : "s"} to ${target.title}.`);
+      return true;
     },
-    [flowRequest]
+    [flowsData, fetchMap, toast]
   );
 
   const newTab = useCallback(async () => {
@@ -664,12 +816,25 @@ export function App() {
       const f = flowsData.flows.find((x) => x.id === id);
       if (!f || !confirm(`Delete the tab “${f.title}”? Its pages stay; only design/flows/${id}.json is removed.`)) return;
       if (!(await flowRequest(`/${id}/delete`, {}))) return;
+      flowSaver.forget(id);
       const rest = flowsData.flows.filter((x) => x.id !== id);
       await fetchMap();
       if (flowOfHash(mapRouteRef.current) === id || !mapRouteRef.current) location.hash = rest[0] ? "flow:" + rest[0].id : "map:flows";
     },
-    [flowRequest, fetchMap, flowsData]
+    [flowRequest, fetchMap, flowsData, flowSaver]
   );
+
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (flowSaver.pendingCount()) e.preventDefault(); };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [flowSaver]);
+
+  useEffect(() => {
+    if (!palette || !isReact) return setComponents([]);
+    fetch("/__cd/components").then((r) => r.ok ? r.json() : null)
+      .then((d: { groups?: { components: { file: string; name: string; folder: string }[] }[] } | null) => setComponents(d?.groups?.flatMap((g) => g.components) ?? [])).catch(() => {});
+  }, [palette, isReact]);
 
   // Sync body classes and CSS variables
   useEffect(() => {
@@ -693,10 +858,27 @@ export function App() {
     for (const f of allFrames()) applyThemeToFrame(f, theme);
   }, [theme, allFrames, applyThemeToFrame]);
 
-  // Sidebar width init
+  // Sidebar width init & keyboard resize helper
+  const setSidebarWidth = useCallback((width: number) => {
+    const clamped = Math.round(Math.min(Math.max(width, 200), Math.max(260, innerWidth - 500)));
+    document.body.style.setProperty("--lw", clamped + "px");
+    lsSet("cd-lw", String(clamped));
+  }, []);
   useEffect(() => {
     const w = +(lsGet("cd-lw") || 0) || 340;
     document.body.style.setProperty("--lw", Math.round(Math.min(Math.max(w, 200), Math.max(260, innerWidth - 500))) + "px");
+  }, []);
+
+  // Track visualViewport height so open mobile sheets and inputs stay clear of virtual keyboards.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    return () => vv.removeEventListener("resize", sync);
   }, []);
 
   // Mobile media query listener
@@ -818,13 +1000,43 @@ export function App() {
     } catch {}
   }, []);
 
+  const restoreSelection = useCallback(async () => {
+    let s: { hash?: string; selection?: BoardElement; selections?: unknown[] } | null = null;
+    try { s = JSON.parse(ssGet(SELECTION_KEY) || "null"); } catch {}
+    if (!s || s.hash !== location.hash) return;
+    if (s.selections) return void dispatchEvent(new CustomEvent("cd-sheet-restore", { detail: s.selections }));
+    if (s.selection?.page) boardPageRef.current = s.selection.page;
+    await report(); // a page report for another file would clear the pick, so it goes first
+    void postSelection({ tabId: tabIdRef.current, selection: s.selection }, true);
+  }, [report]);
+
+  /** A new daemon needs a fresh viewer, but not before unsaved layouts are written or resolved. */
+  const restart = useCallback(async () => {
+    if (restartingRef.current) return void flowSaver.recover();
+    restartingRef.current = true;
+    setConn("resyncing");
+    await fetchMap();
+    await flowSaver.recover();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      if (flowSaver.pendingCount()) return setConn("held");
+      done = true;
+      ssSet("cd-restore", "1");
+      dispatchEvent(new Event("cd-save-view"));
+      location.reload();
+    };
+    flowSaver.subscribe(finish);
+    finish();
+  }, [flowSaver, fetchMap]);
+
   const fetchUpdateStatus = useCallback(async () => {
     if (remoteRef.current) return;
     try {
       const r = await fetch("/__cd/update", { cache: "no-store" });
       if (!r.ok) return;
       const { available, instance } = await r.json();
-      if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
+      if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return void restart();
       viewerInstanceRef.current = instance;
       setUpdateAvailable(Boolean(available) && !window.cdesignDesktop);
     } catch {}
@@ -834,7 +1046,7 @@ export function App() {
     if (!e.nativeEvent.isTrusted) return;
     setUpdateBusy(true);
     setUpdateMessage("Updating cdesign…");
-    updateDialogRef.current?.showModal();
+    openDialog(updateDialogRef.current);
     try {
       const r = await fetch("/__cd/update", { method: "POST" });
       const result = await r.json();
@@ -845,7 +1057,7 @@ export function App() {
         const st = await fetch("/__cd/update", { cache: "no-store", signal: AbortSignal.timeout(1000) })
           .then((res) => (res.ok ? res.json() : null))
           .catch(() => null);
-        if (st?.instance && st.instance !== result.instance) return location.reload();
+        if (st?.instance && st.instance !== result.instance) return void restart();
       }
       throw new Error("The update finished, but cdesign did not reconnect. Open cdesign again to restart the viewer.");
     } catch (error: unknown) {
@@ -893,32 +1105,27 @@ export function App() {
   useEffect(() => {
     let es: EventSource | null = null;
     let updateTimer: ReturnType<typeof setInterval> | null = null;
-    const tunnelTimer = setInterval(fetchTunnelStatus, 5000);
+    let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false, everConnected = false, dropped = false;
+    const tunnelTimer = setInterval(() => { if (!document.hidden) void fetchTunnelStatus(); }, 5000);
 
     (async () => {
-      const { current, projects: l, remote: rem, instance } = await (await fetch("/__cd/projects")).json();
+      const { current, projects: l, missing: gone, remote: rem, instance } = await (await fetch("/__cd/projects")).json();
       if (viewerInstanceRef.current && instance && viewerInstanceRef.current !== instance) return location.reload();
       if (instance) viewerInstanceRef.current = instance;
       remoteRef.current = !!rem;
       setRemote(!!rem);
       setProjectList(l);
+      setMissing(gone ?? []);
       setCurrentProject(current || null);
       fetchTunnelStatus();
       fetchUpdateStatus();
-      updateTimer = setInterval(fetchUpdateStatus, 5000);
+      updateTimer = setInterval(() => { if (!document.hidden) void fetchUpdateStatus(); }, 5000);
 
       if (!current) return;
 
-      es = new EventSource("/__cd/events?tab=" + tabIdRef.current);
-      es.onopen = report;
-      es.onmessage = (e) => {
-        if (e.data.startsWith("instance:")) {
-          const next = e.data.slice("instance:".length);
-          if (viewerInstanceRef.current && next && viewerInstanceRef.current !== next) return location.reload();
-          if (next) viewerInstanceRef.current = next;
-          return;
-        }
-        if (e.data === "reload") {
+      const reloadSources = (keep: Keep) => {
+          forgetChecks();
           const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
           for (const frame of frames) {
             try {
@@ -927,12 +1134,67 @@ export function App() {
               // Reloading the old document would cancel a preview navigation still in flight (the page view
               // kept showing the previous file), so a frame on its way to another file is sent there again.
               if (pending && new URL(pending, location.href).pathname !== preview?.pathname) loadFrame(frame, pending);
-              else if (preview && preview.href !== "about:blank") preview.reload();
+              else if (preview && preview.href !== "about:blank" && !isCurrent(frame!, keep)) void reloadPreview(frame!);
             } catch {}
           }
           fetchFiles();
-          refreshMap();
+          refreshMap(keep);
           setCatalogSeq((n) => n + 1);
+          dispatchEvent(new CustomEvent<Keep>(RELOAD_EVENT, { detail: keep }));
+      };
+      /** Back on the same daemon: fetch once what may have changed while the stream was down. */
+      const resync = async (rev: number) => {
+        setConn("resyncing");
+        await restoreSelection();
+        if (rev !== revRef.current) reloadSources(null);
+        else { void fetchFiles(); void fetchMap(); }
+        revRef.current = rev;
+        fetchComments();
+        sendToFrames({ cd: "pins" });
+        fetchAgent();
+        dispatchEvent(new Event("cd-reconnected"));
+        await flowSaver.recover();
+        if (!dropped && !restartingRef.current) setConn("connected");
+      };
+      const openEvents = () => {
+        clearTimeout(reopenTimer);
+        es?.close();
+        es = new EventSource("/__cd/events?tab=" + tabIdRef.current);
+        es.onopen = () => { if (!dropped) void report(); };
+        es.onerror = () => {
+          if (everConnected) dropped = true;
+          if (!restartingRef.current) setConn("reconnecting");
+          // EventSource retries by itself unless the response was refused outright.
+          if (es?.readyState === EventSource.CLOSED && !disposed) {
+            clearTimeout(reopenTimer);
+            reopenTimer = setTimeout(openEvents, 2000);
+          }
+        };
+        es.onmessage = onMessage;
+      };
+      const onMessage = (e: MessageEvent) => {
+        if (e.data.startsWith("instance:")) {
+          const next = e.data.slice("instance:".length);
+          if (viewerInstanceRef.current && next && viewerInstanceRef.current !== next) return void restart();
+          if (next) viewerInstanceRef.current = next;
+          return;
+        }
+        if (e.data.startsWith("rev:")) {
+          if (restartingRef.current) return;
+          const rev = Number(e.data.slice(4));
+          const back = dropped;
+          everConnected = true;
+          dropped = false;
+          if (back) return void resync(rev);
+          revRef.current = rev;
+          return setConn("connected");
+        }
+        if (e.data.startsWith("reload:")) {
+          const { rev, keep } = JSON.parse(e.data.slice("reload:".length)) as { rev: number; keep: string[] };
+          // A skipped revision is a change this tab never heard about, so its list cannot be trusted.
+          const next = revRef.current !== undefined && rev === revRef.current + 1;
+          revRef.current = rev;
+          reloadSources(next ? new Set(keep) : null);
         }
         if (e.data === "flows") fetchMap();
         if (e.data === "comments") {
@@ -942,6 +1204,7 @@ export function App() {
         }
         if (e.data === "agent") fetchAgent();
       };
+      openEvents();
 
       const react = await fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false);
       isReactRef.current = react;
@@ -964,9 +1227,15 @@ export function App() {
       } else if (openedWithoutHashRef.current && (!h || h === initialFile)) {
         location.replace("#" + (ssGet("cd-last-map") || "map:flows"));
       }
+      if (ssGet("cd-restore")) {
+        ssSet("cd-restore", "");
+        setTimeout(() => void restoreSelection(), 500); // after the restored route has rendered
+      }
     })();
 
     return () => {
+      disposed = true;
+      clearTimeout(reopenTimer);
       es?.close();
       clearInterval(tunnelTimer);
       if (updateTimer) clearInterval(updateTimer);
@@ -976,6 +1245,7 @@ export function App() {
   // Global events: hashchange, keydown, focus, visibilitychange, message
   useEffect(() => {
     const onHash = () => {
+      ssSet(SELECTION_KEY, ""); // picks belong to the view being left
       const h = pageHash();
       if (isComponentsHash(h) && !isReactRef.current && currentProjectRef.current !== undefined) return location.replace("#map:flows");
       const toSheet = isComponentsHash(h);
@@ -998,33 +1268,62 @@ export function App() {
       }
       setMapRoute(null);
       if (h && h !== (curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : ""))) setCur(h);
-      else if (h && fr1Ref.current?.contentDocument?.location.pathname === "about:blank") setCur(h);
+      else if (h) {
+        // Back restores the iframe's earlier joint-history entry (or about:blank), so the hidden preview may no longer show `cur`.
+        const shown = fr1Ref.current?.contentDocument?.location.pathname;
+        if (shown !== new URL(previewPath(splitState(h)[0]), location.href).pathname) setCur(h);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      if (e.defaultPrevented || e.isComposing) return;
+      const id = shortcutId(e, "global");
+      if (id === "sidebar.toggle") {
         e.preventDefault();
         toggleLeft();
         return;
       }
-      const webOpen = (document.getElementById("website-dialog") as HTMLDialogElement | null)?.open;
-      const shareOpen = (document.getElementById("share-dialog") as HTMLDialogElement | null)?.open;
-      if (webOpen || shareOpen || document.querySelector(".sv-overlay, dialog[open]") || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
-      if (e.key === "m" && !e.ctrlKey && !e.metaKey) {
+      // An open dialog or popover is the topmost surface: its keys stay its own.
+      if (document.querySelector(".sv-overlay, dialog[open], [popover]:popover-open, .tab-menu")) return;
+      if (e.key === "Escape" && matchMedia("(max-width:700px)").matches && document.querySelector("#lside.mchat:not(.minimized)")) {
+        e.preventDefault();
+        setMobHideLeft(true);
+        document.querySelector<HTMLElement>("#mdock-mode")?.focus();
+        return;
+      }
+      if (id === "palette.open") {
+        e.preventDefault();
+        setPalette("search");
+        return;
+      }
+      const t = e.target as HTMLElement | null;
+      if (t?.isContentEditable || /^(input|textarea|select)$/i.test(t?.tagName || "")) return;
+      if (id === "palette.shortcuts") {
+        e.preventDefault();
+        setPalette("shortcuts");
+        return;
+      }
+      if (id === "map.toggle") {
         if (mapRouteRef.current && curRef.current) setCur(curRef.current);
         else goMap();
         return;
       }
       if (mapRouteRef.current || sheetRef.current) return; // the canvas and the Components space handle their own keys
-      if (e.key === "c" && !mapRouteRef.current) setMode("comment");
-      if (e.key === "s" && !mapRouteRef.current) setMode("select");
-      if (e.key === "Escape") {
+      const page = shortcutId(e, "page");
+      if (page === "page.comment") setMode("comment");
+      if (page === "page.select") setMode("select");
+      if (page === "page.back") {
         if (document.querySelector(".has-review")) return;
         if (modeRef.current) setMode(modeRef.current);
         else goMap();
       }
     };
-    const onVis = () => { if (!document.hidden) report(); };
+    const onVis = () => {
+      if (!document.hidden) {
+        report();
+        void fetchMap();
+        void fetchComments();
+      }
+    };
     const onMsg = (e: MessageEvent) => {
       if (e.data?.cd === "review-pick" && !mapRouteRef.current && e.origin === location.origin) {
         const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
@@ -1037,10 +1336,41 @@ export function App() {
         [fr1Ref.current, fr2Ref.current].some((f) => !!f && f.contentWindow === e.source)) setPagePicks([]);
       if (e.data?.cd === "picked") {
         allFrames().forEach((f) => f.contentWindow !== e.source && f.contentWindow?.postMessage({ cd: "unpick" }, "*"));
+        if (reattachingIdRef.current && e.origin === location.origin) {
+          const iframe = [fr1Ref.current, fr2Ref.current].find((f) => f?.contentWindow === e.source);
+          const selEl = iframe?.contentDocument?.querySelector(".__cd-sel") as HTMLElement | null;
+          const cdId = selEl?.getAttribute("data-cd-id");
+          const file = selEl?.getAttribute("data-cd-file") || curRef.current;
+          if (selEl && cdId && file) {
+            const uses: string[] = [];
+            for (let p = selEl.parentElement; p; p = p.parentElement) {
+              const u = p.getAttribute("data-cd-use");
+              if (u) uses.push(u);
+            }
+            const page = curRef.current ? curRef.current + (curFragmentRef.current ? "#" + curFragmentRef.current : "") : undefined;
+            setReattachCandidate({
+              file,
+              cdId,
+              selector: selEl.tagName.toLowerCase() + (selEl.id ? "#" + selEl.id : ""),
+              uses,
+              tag: selEl.tagName.toLowerCase(),
+              text: (selEl.innerText || selEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120),
+              page,
+            });
+          }
+        }
       }
       // Apply in a preview's comment box: the comment is saved; the chat sends it as its own turn.
       if (e.data?.cd === "apply-comment" && typeof e.data.id === "string" && e.origin === location.origin && allFrames().some((f) => f.contentWindow === e.source)) {
         dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id: e.data.id, text: typeof e.data.text === "string" ? e.data.text : undefined } }));
+      }
+      if (e.data?.cd === "palette" && e.source && allFrames().some((f) => f.contentWindow === e.source)) setPalette("search");
+      if (e.data?.cd === "tokens" && e.source && allFrames().some((f) => f.contentWindow === e.source)) {
+        setTokensReq((prev) => ({
+          seq: prev.seq + 1,
+          section: typeof e.data.section === "string" ? e.data.section : "",
+          query: typeof e.data.query === "string" ? e.data.query : "",
+        }));
       }
       if (e.data?.cd === "sidebar" && e.source && allFrames().some((f) => f.contentWindow === e.source)) toggleLeft();
       if (e.data?.cd === "hash" && e.source === fr1Ref.current?.contentWindow && !mapRouteRef.current) {
@@ -1073,7 +1403,7 @@ export function App() {
 
   /** Phones never show the canvas: a flow route opens its first screen full-screen instead. */
   useEffect(() => {
-    if (!mob || !inMap || !flowsData.flows.length) return;
+    if (!mob || !matchMedia("(max-width:700px)").matches || !inMap || !flowsData.flows.length) return;
     const first = activeFlow?.frames[0]?.page;
     if (!first) return;
     lastMapRef.current = "flow:" + activeFlow.id;
@@ -1187,32 +1517,14 @@ export function App() {
     addEventListener("pointerup", up);
   };
 
-  const addFolder = async () => {
-    const { root, native } = await chooseProjectFolder(window.cdesignDesktop, prompt);
-    if (!root) return;
-    const setupRes = await fetch("/__cd/setup?root=" + encodeURIComponent(root));
-    const setup = await setupRes.json();
-    if (!setupRes.ok) return alert(setup.error);
-    const options: Record<string, unknown> = {};
-    if (!setup.existing && !native) { // Electron has no prompt(): the app creates new projects with the default mode
-      const m = prompt("Project mode: react or html", "react");
-      if (m === null) return;
-      if (!["react", "html"].includes(m.trim().toLowerCase())) return alert("Choose react or html");
-      options.mode = m.trim().toLowerCase();
-      const tw = prompt("Use Tailwind CSS? yes or no", "yes");
-      if (tw === null) return;
-      if (!["yes", "no", "y", "n"].includes(tw.trim().toLowerCase())) return alert("Choose yes or no");
-      options.tailwind = ["yes", "y"].includes(tw.trim().toLowerCase());
-    }
-    const r = await fetch("/__cd/projects", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ root, ...options }),
-    });
-    const j = await r.json();
-    if (!r.ok) return toast(j.error || "could not add folder");
-    location.href = j.url;
+  const addFolder = (replace?: SetupRequest["replace"]) => setSetup((s) => ({ seq: s.seq + 1, replace }));
+  const forgetProject = async (id: string) => {
+    const r = await fetch(`/__cd/projects/${id}/remove`, { method: "POST" }).catch(() => null);
+    if (r?.ok) setMissing((list) => list.filter((p) => p.id !== id));
+    else toast("Could not forget that project");
   };
+  /** Folders sharing a name need their path to be told apart. */
+  const sharedName = (name: string) => projectList.filter((p) => p.name === name).length > 1;
 
   const tunnelAction = async (path: string, label: string) => {
     if (tunnelBusy) return;
@@ -1235,6 +1547,56 @@ export function App() {
     return q ? files.filter((f) => f.toLowerCase().includes(q)) : files;
   }, [files, fileFilter]);
   const fileTree = useMemo(() => buildTree(filteredFiles), [filteredFiles]);
+
+  /** Built when the palette opens, from the same state the menus read. */
+  const paletteItems = (): PaletteItem[] => {
+    const tabs = flows.flatMap((f): PaletteItem[] => [{
+      id: "flow:" + f.id, group: "Flow", label: f.title, detail: `${f.frames.length} frames`,
+      run: () => { location.hash = "flow:" + f.id; },
+    }, ...f.frames.map((fr): PaletteItem => {
+      const [path, state] = splitState(fr.page);
+      return {
+        id: `frame:${f.id}:${fr.id}`, group: "Frame", label: frameTitle(fr),
+        detail: `${f.title} · ${path}${state ? " #" + state : ""}`,
+        // Phones have no canvas: a frame is its page.
+        run: () => {
+          if (mob) return openFlowPage(f.id, fr.page);
+          setFrameRequest({ flow: f.id, frame: fr.id });
+          location.hash = "flow:" + f.id;
+        },
+      };
+    })]);
+    const current = activeFlow;
+    const noTab = current ? undefined : "There is no tab yet";
+    const commands: PaletteItem[] = [
+      { id: "tab.new", label: "New tab", run: newTab },
+      { id: "tab.rename", label: "Rename tab", disabled: noTab, run: () => { location.hash = "flow:" + current!.id; setRenamingTab(current!.id); } },
+      { id: "tab.pin", label: current && tabPrefs.pinned.includes(current.id) ? "Unpin tab" : "Pin tab", disabled: noTab, run: () => togglePin(current!.id) },
+      { id: "tab.left", label: "Move tab left", disabled: noTab ?? moveBlocked(current!.id, -1), run: () => moveTab(current!.id, -1) },
+      { id: "tab.right", label: "Move tab right", disabled: noTab ?? moveBlocked(current!.id, 1), run: () => moveTab(current!.id, 1) },
+      { id: "map.toggle", label: "Switch between canvas and page", keys: ["m"], disabled: inMap && !cur ? "No page is open" : undefined, run: () => { if (inMap && cur) setCur(cur); else goMap(); } },
+      { id: "sidebar.toggle", label: "Hide or show the sidebar", keys: ["mod+b"], run: toggleLeft },
+      ...(isReact ? [{ id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } }] : []),
+      { id: "tokens.open", label: "Design tokens", run: () => setTokensReq((prev) => ({ seq: prev.seq + 1 })) },
+      { id: "theme.toggle", label: "Toggle light/dark preview", run: toggleTheme },
+      { id: "share.open", label: "Share screen", disabled: cur ? undefined : "No page is open", run: () => setShareSeq((s) => s + 1) },
+      { id: "website.open", label: "Export website", run: () => setWebsiteSeq((s) => s + 1) },
+      ...(!remote ? [{ id: "project.add", label: "Add project folder", run: addFolder }] : []),
+      { id: "palette.shortcuts", label: "Keyboard shortcuts", keys: ["?"], run: () => setPalette("shortcuts") },
+    ].map((c) => ({ group: "Command", ...c }));
+    const surface = registeredActions().map((a): PaletteItem => ({
+      id: a.id, group: a.group ?? "Command", label: a.label, disabled: a.disabled, run: a.run,
+      keys: SHORTCUTS.find((s) => s.id === a.id)?.keys,
+    }));
+    return [
+      ...tabs,
+      ...files.map((file): PaletteItem => ({ id: "page:" + file, group: "Page", label: file.split("/").pop()!.replace(/\.(tsx|html)$/, ""), detail: file, run: () => setCur(file) })),
+      ...(isReact ? components.map((c): PaletteItem => ({ id: "cmp:" + c.file, group: "Component", label: c.name, detail: c.file, run: () => { setComponentRequest(c.file); location.hash = "components"; } })) : []),
+      ...projectList.map((p): PaletteItem => ({ id: "project:" + p.id, group: "Project", label: p.name, detail: p.root, disabled: p.id === currentProject ? "Already open" : undefined, run: () => { location.href = p.url; } })),
+      ...commands,
+      ...surface,
+    ];
+  };
 
   const agentLabel = agentState === "on" ? "Agent listening" : agentState === "working" ? "Agent working" : "No agent listening";
   const curProjName = projectList.find((p) => p.id === currentProject)?.name ?? "";
@@ -1267,7 +1629,14 @@ export function App() {
   return (
     <>
       <UpdateDialog dialogRef={updateDialogRef} message={updateMessage} />
+      <ProjectSetup request={setup} />
+      <Diagnostics openSeq={checkSeq} />
 
+      {conn !== "connected" && conn !== "connecting" && (
+        <div className={`conn-status ${conn}`} role="status" aria-live="polite">
+          {conn === "reconnecting" ? "Reconnecting to cdesign…" : conn === "resyncing" ? "Restoring your workspace…" : "cdesign restarted. Save or resolve the layout changes to reload."}
+        </div>
+      )}
       <header className="viewer-bar">
         <button
           id="project-tools-toggle"
@@ -1314,9 +1683,28 @@ export function App() {
             </svg>
           </button>
         )}
+        <button
+          type="button"
+          id="feedback-toggle"
+          className={`ic${sideTab === "feedback" && (!leftHidden || (corner && cornerOpen)) ? " on" : ""}`}
+          aria-pressed={sideTab === "feedback" && (!leftHidden || (corner && cornerOpen))}
+          aria-controls="lside"
+          title="Show feedback"
+          aria-label="Feedback"
+          onClick={() => {
+            const open = sideTab === "feedback" && (!leftHidden || (corner && cornerOpen));
+            selectTab(open ? "chat" : "feedback");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+          }}
+        >
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+            <path d="M2.5 3.5h11v7.5h-6l-3 2.5V11h-2z" />
+          </svg>
+        </button>
         <div className="tabs-wrap">
         <ScrollTabs active={inMap ? activeFlow?.id : undefined}>
-          {flowsData.flows.map((f) => {
+          {flows.map((f) => {
             const on = inMap && f.id === activeFlow?.id;
             return (
               <div
@@ -1328,10 +1716,15 @@ export function App() {
                 title={f.errors.length ? f.errors.join("\n") : f.description || f.title}
                 onClick={() => { if (renamingTab !== f.id) location.hash = "flow:" + f.id; }}
                 onDoubleClick={() => setRenamingTab(f.id)}
+                data-tab={f.id}
+                aria-haspopup="menu"
+                onContextMenu={(e) => { e.preventDefault(); openTabMenu(f.id, e.currentTarget); }}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); location.hash = "flow:" + f.id; }
                   if (e.key === "F2") setRenamingTab(f.id);
+                  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openTabMenu(f.id, e.currentTarget); }
+                  focusTab(e);
                 }}
               >
                 {renamingTab === f.id ? (
@@ -1349,6 +1742,8 @@ export function App() {
                 ) : (
                   <span>{f.title}</span>
                 )}
+                {tabPrefs.pinned.includes(f.id) && <i className="pin" role="img" aria-label="Pinned" />}
+                <FlowSaveMark state={flowSaver.state(f.id)} />
                 <button
                   type="button"
                   className="x"
@@ -1363,6 +1758,7 @@ export function App() {
           })}
         </ScrollTabs>
         </div>
+        {inMap && activeFlow && <FlowSaveStatus saver={flowSaver} id={activeFlow.id} tick={saveTick} />}
         <div className="bar-right">
           <button type="button" className="install-app" hidden={!installVisible} onClick={triggerInstall}>
             Install app
@@ -1475,10 +1871,39 @@ export function App() {
           )}
         </div>
 
+        <FeedbackPane
+          comments={comments}
+          flows={flowsData.flows}
+          reattachingId={reattachingId}
+          reattachCandidate={reattachCandidate}
+          onStartReattach={(id) => {
+            setReattachingId(id);
+            setReattachCandidate(null);
+            setMode("select", false);
+            if (inMap) setInteractMode(false);
+          }}
+          onCancelReattach={() => {
+            setReattachingId(null);
+            setReattachCandidate(null);
+          }}
+          onJump={({ file, cdId, page }) => {
+            const target = page ? splitState(page)[0] : file;
+            jumpTo({ file: target, cdId });
+          }}
+          onOpenTurn={(conversationId) => {
+            selectTab("chat");
+            if (corner) { setCornerOpen(true); ssSet("cd-flow-chat", "1"); }
+            else if (leftHidden) toggleLeft();
+            dispatchEvent(new CustomEvent("cd-open-conversation", { detail: { conversationId } }));
+          }}
+          onRefresh={fetchComments}
+        />
+
         <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
           scopeTitle={corner ? activeFlow.title : sheet ? "Components" : cur && !inMap ? cur.split("/").pop()! : "Canvas"}
           flowId={corner ? activeFlow.id : undefined} page={!inMap && !sheet && cur ? cur + (curFragment ? "#" + curFragment : "") : undefined}
           frameCount={corner ? activeFlow.frames.length : 0}
+          flowFrames={corner ? activeFlow.frames : undefined}
           getFrameStates={corner ? liveReviewFrameStates : undefined}
           getViewport={!inMap && !sheet ? () => ({ w: fr1Ref.current?.clientWidth || 1280, h: fr1Ref.current?.clientHeight || 900 }) : undefined}
           comments={comments}
@@ -1488,13 +1913,30 @@ export function App() {
           onFocus={setReviewFocus} onActive={setReviewActive} onNewFrames={(p) => { void fetchMap(); void fetchFiles(); setPicks(p); }} suggestSlot={suggestSlot}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : undefined} />
         <ChatPane tabId={tabIdRef.current} activeTab={sideTab} comments={comments} onAgent={setReviewAgent} onIntent={onReviewIntent}
-          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks}
+          onSuggestSlot={setSuggestSlot} onClearSelection={clearPicks} onJump={jumpTo}
           corner={corner} minimized={corner ? !cornerOpen : mob && mobHideLeft}
-          chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner}
+          chatScope={chatScope} onRunningScopes={setRunningScopes} closeBeside={mob && !corner} offline={conn !== "connected"}
           onExpand={corner ? () => { selectTab("chat"); setCornerOpen(true); ssSet("cd-flow-chat", "1"); } : mob ? () => setMobHideLeft(false) : undefined}
           onMinimize={corner ? () => { setCornerOpen(false); ssSet("cd-flow-chat", ""); } : mob ? () => setMobHideLeft(true) : undefined} />
 
-        <i id="lrs" title="Drag to resize" role="separator" aria-orientation="vertical" onPointerDown={startSidebarResize} />
+        <i
+          id="lrs"
+          title="Drag or use Left/Right arrows to resize sidebar"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          tabIndex={0}
+          onPointerDown={startSidebarResize}
+          onKeyDown={(e) => {
+            const curW = parseInt(getComputedStyle(document.body).getPropertyValue("--lw"), 10) || 340;
+            const step = e.shiftKey ? 64 : 24;
+            if (e.key === "ArrowLeft") { e.preventDefault(); setSidebarWidth(curW - step); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); setSidebarWidth(curW + step); }
+            else if (e.key === "Home") { e.preventDefault(); setSidebarWidth(200); }
+            else if (e.key === "End") { e.preventDefault(); setSidebarWidth(Math.max(260, innerWidth - 500)); }
+            else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSidebarWidth(340); }
+          }}
+        />
       </aside>
 
       <Canvas
@@ -1513,6 +1955,8 @@ export function App() {
           setCur(file);
         }}
         onSave={saveFrames}
+        otherFlows={flows.filter((f) => f.id !== activeFlow?.id).map((f) => ({ id: f.id, title: f.title }))}
+        onMoveToFlow={moveFramesToFlow}
         onToast={toast}
         onFrameLoad={onFrameLoad}
         onNewTab={newTab}
@@ -1521,6 +1965,8 @@ export function App() {
         reviewFocus={reviewFocus}
         reviewActive={reviewActive}
         runningPages={runningPages}
+        focusRequest={frameRequest}
+        onFocused={() => setFrameRequest(null)}
         onEmptyClick={() => {
           if (corner && cornerOpen && !reviewActive && !document.querySelector(".has-review")) {
             setCornerOpen(false);
@@ -1537,6 +1983,8 @@ export function App() {
         onFrameLoad={onFrameLoad}
         onOpen={(file) => setCur(file)}
         onToast={toast}
+        focusRequest={componentRequest}
+        onFocused={() => setComponentRequest(null)}
       />
 
       <main ref={mainRef}>
@@ -1719,13 +2167,21 @@ export function App() {
                 <small>{p.root}</small>
               </button>
             ))}
-            <button onClick={addFolder}>Add folder…</button>
+            {missing.map((p) => (
+              <div key={p.id} className="pt-moved">
+                {p.name} was moved or deleted
+                <small>{p.root}</small>
+                <button type="button" onClick={() => addFolder(p)}>Locate…</button> <button type="button" onClick={() => void forgetProject(p.id)}>Forget</button>
+              </div>
+            ))}
+            <button onClick={() => addFolder()}>Add folder…</button>
             <InstallCliButton />
+            <DesktopAbout />
           </>
         )}
       </div>
 
-      <div id="toast" className={toastOn ? "on" : undefined}>
+      <div id="toast" className={toastOn ? "on" : undefined} role="status" aria-live="polite" aria-atomic="true">
         {toastText}
       </div>
 
@@ -1765,14 +2221,27 @@ export function App() {
           {projectList.map((p) => (
             <button key={p.id} type="button" role="menuitem" className="pt-proj" aria-current={p.id === currentProject ? "true" : undefined} title={p.root} onClick={() => { if (p.id !== currentProject) location.href = p.url; }}>
               <span className="proj-av" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>
-              <span>{p.name}</span>
+              <span>{p.name}{sharedName(p.name) && <small>{p.root}</small>}</span>
               {p.id === currentProject && <svg className="pt-chk" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>}
             </button>
           ))}
+          {missing.map((p) => (
+            <div key={p.id} className="pt-moved">
+              <button type="button" role="menuitem" onClick={() => addFolder(p)}>Locate moved project {p.name}…</button>
+              <small>{p.root}</small>
+              <button type="button" role="menuitem" onClick={() => void forgetProject(p.id)}>Forget {p.name}</button>
+            </div>
+          ))}
           {!remote && (
-            <button type="button" role="menuitem" onClick={addFolder}>
+            <button type="button" role="menuitem" onClick={() => addFolder()}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M8 3v10M3 8h10" /></svg>
               <span>Add folder…</span>
+            </button>
+          )}
+          {currentProject && (
+            <button type="button" role="menuitem" onClick={() => setCheckSeq((n) => n + 1)}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>
+              <span>Check project</span>
             </button>
           )}
           {currentProject && !remote && (
@@ -1788,6 +2257,18 @@ export function App() {
               <path d="M8 10V2m-3 3 3-3 3 3M4 8H2.5v6h11V8H12" />
             </svg>
             <span>Share screen</span>
+          </button>
+          <button id="search-open" type="button" role="menuitem" onClick={() => { toolsPopoverRef.current?.hidePopover(); setPalette("search"); }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="7" cy="7" r="4.25" /><path d="m10.5 10.5 3 3" /></svg>
+            <span>Search and commands</span>
+          </button>
+          <button id="tokens-open" type="button" role="menuitem" onClick={() => { toolsPopoverRef.current?.hidePopover(); setTokensReq((prev) => ({ seq: prev.seq + 1 })); }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="5.5" cy="5.5" r="2.5" />
+              <circle cx="10.5" cy="10.5" r="2.5" />
+              <path d="M9.5 4.5h4M2.5 11.5h4" />
+            </svg>
+            <span>Design tokens</span>
           </button>
           <button id="website" type="button" role="menuitem" onClick={() => setWebsiteSeq((s) => s + 1)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -1825,7 +2306,7 @@ export function App() {
               title="Tunnel details"
               onClick={() => {
                 fetchTunnelStatus();
-                tunnelDialogRef.current?.showModal();
+                openDialog(tunnelDialogRef.current);
               }}
             >
               Details
@@ -1833,6 +2314,24 @@ export function App() {
           </div>
         </div>
       </div>
+
+      <Palette view={palette} seq={paletteSeq} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
+      {tabMenu && (
+        <div className="cv-menu tab-menu" role="menu" aria-label="Tab actions" style={{ left: tabMenu.x, top: tabMenu.y }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setTabMenu(null); }}
+          onKeyDown={(e) => {
+            const items = [...e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+            const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeTabMenu(); }
+            else if (step) { e.preventDefault(); items[(items.indexOf(document.activeElement as HTMLElement) + step + items.length) % items.length].focus(); }
+          }}>
+          <button type="button" role="menuitem" autoFocus onClick={() => { setTabMenu(null); setRenamingTab(tabMenu.id); }}>Rename</button>
+          <button type="button" role="menuitem" onClick={() => { togglePin(tabMenu.id); closeTabMenu(); }}>{tabPrefs.pinned.includes(tabMenu.id) ? "Unpin" : "Pin"}</button>
+          <button type="button" role="menuitem" disabled={!!moveBlocked(tabMenu.id, -1)} onClick={() => { moveTab(tabMenu.id, -1); closeTabMenu(); }}>Move left</button>
+          <button type="button" role="menuitem" disabled={!!moveBlocked(tabMenu.id, 1)} onClick={() => { moveTab(tabMenu.id, 1); closeTabMenu(); }}>Move right</button>
+          <button type="button" role="menuitem" onClick={() => { setTabMenu(null); closeTab(tabMenu.id); }}>Delete…</button>
+        </div>
+      )}
 
       <TunnelDialog
         dialogRef={tunnelDialogRef}
@@ -1848,6 +2347,33 @@ export function App() {
       />
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
       <ShareDialog openSeq={shareSeq} cur={cur} onToast={toast} />
+      <TokensDialog request={tokensReq} onToast={toast} />
     </>
+  );
+}
+
+/** Marks a tab whose layout did not save, so a failure on an inactive tab is not missed. */
+function FlowSaveMark({ state }: { state: ReturnType<FlowSaver["state"]> }) {
+  if (!state || state.status === "saving") return null;
+  const label = state.status === "conflict" ? "Layout conflict" : state.status === "unsaved" ? "Unsaved layout" : "Layout not saved";
+  return <span className="flow-mark" role="img" aria-label={label} title={label}>!</span>;
+}
+
+/** Save state of the active flow's layout: saving, unsaved (retry) or conflict/invalid (reload or reapply). */
+function FlowSaveStatus({ saver, id }: { saver: FlowSaver; id: string; tick: number }) {
+  const st = saver.state(id);
+  if (!st) return null;
+  const label = st.status === "saving" ? "Saving…" : st.status === "unsaved" ? "Unsaved" : st.status === "conflict" ? "Layout conflict" : "Not saved";
+  return (
+    <div className={`flow-save ${st.status}`} role="status" aria-live="polite" title={st.error}>
+      <span>{label}</span>
+      {st.status === "unsaved" && <button type="button" onClick={() => void saver.retry(id)}>Retry</button>}
+      {(st.status === "conflict" || st.status === "invalid") && (
+        <>
+          <button type="button" title="Discard your layout and show the saved one" onClick={() => void saver.reload(id)}>Reload</button>
+          {st.status === "conflict" && <button type="button" title="Write your layout over the newer saved one" onClick={() => void saver.reapply(id)}>Keep mine</button>}
+        </>
+      )}
+    </div>
   );
 }

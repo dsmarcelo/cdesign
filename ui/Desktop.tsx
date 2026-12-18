@@ -54,6 +54,24 @@ export function DesktopUpdate({ state, compact }: { state: UpdateState | null; c
   );
 }
 
+/** App version and the way to the logs; shown only in the desktop app. */
+export function DesktopAbout() {
+  const bridge = window.cdesignDesktop;
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    void bridge?.getInfo().then((info) => setVersion(info.version), () => {});
+  }, []);
+  if (!bridge) return null;
+  return (
+    <>
+      {version && <span className="desktop-update-text">cdesign {version}</span>}
+      <button type="button" onClick={() => void bridge.openLogs().catch(() => {})}>
+        Open logs
+      </button>
+    </>
+  );
+}
+
 /** Installs the stable `cdesign` launcher and registers the MCP server; shown only in the desktop app. */
 export function InstallCliButton() {
   const bridge = window.cdesignDesktop;

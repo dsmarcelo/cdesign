@@ -36,6 +36,18 @@ async function run(text: string, id: string) {
   if (text.split("\n\n", 1)[0].includes("edit")) writeFileSync("fake-agent-edit.txt", "edited by fake codex " + Date.now());
   // "design-edit" / "design-revert" swap a heading in design/pages/Page.html, so tests can watch the preview reload (a reversible design edit)
   if (/design-(edit|revert)/.test(text)) { const f = "design/pages/Page.html", html = readFileSync(f, "utf8"); writeFileSync(f, text.includes("design-edit") ? html.replace(">Hi<", ">Edited<") : html.replace(">Edited<", ">Hi<")); }
+  const patchMatch = text.match(/patch:([^\s]+)/);
+  if (patchMatch) {
+    const paths = patchMatch[1].split(",").filter(Boolean);
+    const fc = { id: "fc" + id, type: "fileChange", changes: paths.map((p) => ({ path: p })), status: "inProgress" };
+    note("item/started", { threadId: thr, turnId: id, item: fc });
+    note("item/completed", { threadId: thr, turnId: id, item: { ...fc, status: "completed" } });
+    if (text.includes("partial-fail")) {
+      const bad = { id: "bad" + id, type: "commandExecution", command: "bun run check", status: "failed", aggregatedOutput: "check failed", exitCode: 1 };
+      note("item/started", { threadId: thr, turnId: id, item: { ...bad, status: "inProgress" } });
+      note("item/completed", { threadId: thr, turnId: id, item: bad });
+    }
+  }
   const cmd = { id: "c" + id, type: "commandExecution", command: "ls -la", status: "inProgress", aggregatedOutput: "" };
   note("item/started", { threadId: thr, turnId: id, item: cmd });
   const out = text.includes("longtool") ? Array.from({ length: 3000 }, (_, i) => `line ${i} ${"x".repeat(60)}`).join("\n") + "\n" : "total 0\n";

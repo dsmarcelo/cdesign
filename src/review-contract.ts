@@ -3,7 +3,20 @@ import type { ReviewNode } from "./review-dom";
 
 export type LiveReviewState = { frameId: string; configuredPage: string; hash: string };
 
-export type ReviewFrame = { id: string; page: string; title?: string; w: number; h: number; theme: "light" | "dark"; image?: string; error?: string };
+export type ReviewFrame = {
+  id: string;
+  page: string;
+  title?: string;
+  w: number;
+  h: number;
+  theme: "light" | "dark";
+  image?: string;
+  error?: string;
+  captureStatus?: "pending" | "capturing" | "ready" | "failed";
+};
+
+export const REVIEW_CATEGORIES = ["spacing", "responsiveness", "consistency", "accessibility", "hierarchy"] as const;
+export type ReviewCategory = (typeof REVIEW_CATEGORIES)[number];
 export type ReviewPreview = {
   /** Safe visual CSS declarations applied live on the targeted element during review (and toggled with Show original). */
   styles?: Record<string, string>;
@@ -111,7 +124,36 @@ export type ReviewProgress = {
   notes: { frameId: string; target?: string; text: string }[];
 };
 
-export type ReviewSession = { progress?: ReviewProgress; id: string; scopeLabel: string; frames: ReviewFrame[]; findings: ReviewFinding[]; status: "capturing" | "reviewing" | "complete" | "failed"; error?: string; warnings: string[]; notes?: ReviewNote[] };
+export type ApplyPlan = {
+  counts: { accepted: number; applicable: number; deferred: number; rejected: number; applied: number };
+  files: string[];
+  notes: { id: string; text: string; outcome: ReviewNote["outcome"] }[];
+  conflicts: { file: string; reason: string }[];
+};
+
+export type ApplyReport = {
+  applied: string[];
+  skipped: string[];
+  failed: { id: string; reason: string }[];
+  files: string[];
+  settledNotes: string[];
+};
+
+export type ReviewSession = {
+  progress?: ReviewProgress;
+  id: string;
+  scopeLabel: string;
+  frames: ReviewFrame[];
+  findings: ReviewFinding[];
+  status: "capturing" | "reviewing" | "complete" | "failed";
+  error?: string;
+  warnings: string[];
+  notes?: ReviewNote[];
+  category?: ReviewCategory;
+  canceled?: boolean;
+  stale?: boolean;
+  lastApplyReport?: ApplyReport;
+};
 
 export type ReviewEvidence = ReviewFrame & { nodes: ReviewNode[] };
 export const RESPONSIVE_NOTE = `Each frame is captured at its own size and also at the standard mobile (390px), tablet (768px) and desktop (1280px) widths. Assess every size and name the affected ones in evidence. Every correction must work at all of them. An operation or preview changes all sizes at once, so use it only when that is right everywhere; for a problem or fix that depends on screen size use kind "structural" and describe the responsive behavior per size.`;

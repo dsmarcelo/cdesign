@@ -13,7 +13,7 @@ const project = join(sandbox, "proj");
 mkdirSync(join(project, "design", "prototype"), { recursive: true });
 writeFileSync(join(project, "design", "prototype", "index.html"), "<!doctype html><title>x</title><h1>hi</h1>");
 
-const env = {
+const env: Record<string, string | undefined> = {
   ...process.env,
   HOME: join(sandbox, "home"),
   USERPROFILE: join(sandbox, "home"),
@@ -23,7 +23,9 @@ const env = {
   CDESIGN_SMOKE_PROJECT: project,
   CDESIGN_BUN: process.execPath,
 };
-mkdirSync(env.HOME, { recursive: true });
+// When invoked from an Electron-backed host shell, ELECTRON_RUN_AS_NODE=1 makes the spawned Electron run as plain Node.
+delete env.ELECTRON_RUN_AS_NODE;
+mkdirSync(env.HOME!, { recursive: true });
 
 const proc = Bun.spawn(packaged ? [packaged] : [electronPath as unknown as string, "."], { cwd: root, env, stdout: "pipe", stderr: "pipe" });
 const timer = setTimeout(() => proc.kill(), 90_000);

@@ -21,7 +21,7 @@ import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { loadReviews, removeReview, saveReview } from "./review-store";
 import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
-import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ReviewAction, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
+import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, REVIEW_CATEGORIES, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ApplyPlan, type ApplyReport, type ReviewAction, type ReviewCategory, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
 const BATCH_SIZE = 5;
@@ -537,12 +537,21 @@ export class DesignReview {
 
   view(id: string): ReviewSession {
     const s = this.get(id);
-    const { scopeLabel, frames, status, error, findings, warnings } = s;
+    const { scopeLabel, frames, status, error, findings, warnings, category, canceled, lastApplyReport } = s;
     const notes = s.noteLinks && this.notes(s);
     const { startedAt, activityAt, ...live } = s.live;
-    const running = status === "capturing" || status === "reviewing";
-    return { id, scopeLabel, frames, status, error, findings, warnings, ...(notes ? { notes } : {}),
-      ...(running ? { progress: { ...live, elapsedMs: Date.now() - startedAt, quietMs: Date.now() - activityAt } } : {}) };
+    const running = !canceled && !s.closed && (status === "capturing" || status === "reviewing");
+    let staleState = false;
+    try { staleState = !!(s.sources?.size && !this.current(s)); } catch { staleState = true; }
+    return {
+      id, scopeLabel, frames, status, error, findings, warnings,
+      ...(notes ? { notes } : {}),
+      ...(category ? { category } : {}),
+      ...(canceled ? { canceled: true } : {}),
+      ...(staleState ? { stale: true } : {}),
+      ...(lastApplyReport ? { lastApplyReport } : {}),
+      ...(running ? { progress: { ...live, elapsedMs: Date.now() - startedAt, quietMs: Date.now() - activityAt } } : {}),
+    };
   }
 
   /** A viewer read keeps the review active, so its queued previews continue. */
@@ -594,13 +603,20 @@ export class DesignReview {
 
   close(id: string) {
     const s = this.get(id);
+    const wasRunning = s.status === "capturing" || s.status === "reviewing";
     s.closed = true;
+    if (wasRunning) {
+      s.canceled = true;
+      s.status = s.findings.length ? "complete" : "failed";
+      if (!s.findings.length) s.error = "Review canceled. Completed captures are retained.";
+    }
     if (s.noteLinks && !s.ended) {
       this.resolveNotes(s, "rejected");
       s.ended = true;
     }
     this.save(s);
     if (this.generating?.session === id) this.generating.abort.abort();
+    this.changed();
     return this.view(id);
   }
 
@@ -660,7 +676,7 @@ export class DesignReview {
     const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow);
     try {
       const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate,
-        ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : {}),
+        ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : { deadline: 45_000 }),
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
         format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
@@ -716,6 +732,19 @@ export class DesignReview {
     }
     if (!frames.length) throw bad("Add a page to this flow before running a review.");
     if (typeof body?.brief === "string" && body.brief.trim().length > 4000) throw bad("Use up to 4,000 characters for the design brief.");
+    const category = typeof body?.category === "string" && (REVIEW_CATEGORIES as readonly string[]).includes(body.category)
+      ? (body.category as ReviewCategory)
+      : undefined;
+    if (body?.frameIds !== undefined && body?.intent !== "notes") {
+      if (!Array.isArray(body.frameIds) || !body.frameIds.length || !body.frameIds.every((x: unknown) => typeof x === "string")) {
+        throw bad("Select at least one frame to review.");
+      }
+      const wanted = new Set<string>(body.frameIds);
+      const selected = frames.filter((f) => wanted.has(f.id));
+      if (selected.length !== wanted.size) throw bad("A selected frame is no longer in this flow.");
+      frames = selected;
+    }
+    frames = frames.map((f) => ({ ...f, captureStatus: "pending" as const }));
     const key = flow?.id ?? frames[0].page;
     const notes = body?.intent === "notes" ? this.noteLinks(body.notes, key) : undefined;
     if (notes && "resume" in notes) return this.read(notes.resume, origin);
@@ -723,10 +752,12 @@ export class DesignReview {
     const picks = notes ? [] : this.picks(body?.picks, frames);
     const id = randomUUID();
     const scopeLabel = noteLinks ? `${noteLinks.length} ${noteLinks.length === 1 ? "note" : "notes"}`
-      : picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected` : flow?.title ?? frames[0].page;
+      : picks.length === 1 ? picks[0].label : picks.length ? `${picks.length} selected`
+        : flow && frames.length < flow.frames.length ? `${frames.length} of ${flow.frames.length} frames`
+          : flow?.title ?? frames[0].page;
     // A notes review starts on the nearest frames of each note; `run` widens only for notes it does not find there.
     const s: Session = { id, scopeLabel, frames: noteLinks ? firstTiers(noteLinks, frames) : frames, picks, findings: [], evidence: [], warnings: [], sources: prepared?.sources ?? sourceVersions(this.root),
-      status: "capturing", layout: flow?.frames, key, brief: short(body.brief, 4000), agent: body.agent, applying: false,
+      status: "capturing", layout: flow?.frames, key, brief: short(body.brief, 4000), ...(category ? { category } : {}), agent: body.agent, applying: false,
       intent: notes ? "notes" : ["compare", "improve", "takes"].includes(body?.intent) ? body.intent : undefined, noteLinks,
       origin, seen: Date.now(), live: { startedAt: Date.now(), activityAt: Date.now(), batch: 0, batches: 0, frameIds: [], notes: [] } };
     for (const [key, previous] of this.sessions) {
@@ -736,7 +767,10 @@ export class DesignReview {
     if (this.sessions.size >= MAX_SESSIONS) throw new ChatError(429, "Too many reviews are running.");
     this.sessions.set(id, s);
     this.save(s);
-    const fail = (e: unknown) => { s.status = "failed"; s.error = errorText(e); this.save(s); this.changed(); };
+    const fail = (e: unknown) => {
+      if (s.canceled || s.closed) return;
+      s.status = "failed"; s.error = errorText(e); this.save(s); this.changed();
+    };
     try { void this.chat.review(s.agent, (turn) => this.run(origin, s, turn, prepared?.evidence, frames)).catch(fail); }
     catch (e) { fail(e); }
     return this.view(id);
@@ -784,30 +818,67 @@ export class DesignReview {
       tokens: [...colorTokens(this.root), ...sizeTokens(this.root)].slice(0, 100).map(({ name, var: cssVar }) => ({ name, cssVar })) });
   }
 
+  /** Retries only failed frame captures, preserving all previously successful captures and findings. */
+  async retryCaptures(origin: string, id: string, body?: { frameIds?: unknown }) {
+    const s = this.get(id);
+    if (s.status === "capturing" || s.status === "reviewing") throw stale("Wait for the current review step to finish.");
+    const filter = Array.isArray(body?.frameIds) ? new Set(body.frameIds.filter((x): x is string => typeof x === "string")) : null;
+    const failed = s.frames.filter((f) => (f.error || f.captureStatus === "failed") && (!filter || filter.has(f.id)));
+    if (!failed.length) throw bad("No failed frame captures to retry.");
+    for (const f of failed) f.captureStatus = "capturing";
+    this.save(s);
+    const recaptured = await Promise.all(failed.map((f) => {
+      const clean: ReviewFrame = { id: f.id, page: f.page, title: f.title, w: f.w, h: f.h, theme: f.theme };
+      return s.noteLinks ? this.capture(origin, clean, false, true) : this.captureSizes(origin, clean);
+    }));
+    for (const item of recaptured) {
+      const idx = s.evidence.findIndex((e) => e.id === item.id);
+      if (idx >= 0) s.evidence[idx] = item;
+      else s.evidence.push(item);
+      s.frames = s.frames.map((f) => {
+        if (f.id !== item.id) return f;
+        const { nodes: _, inputs: _inputs, outputs: _outputs, sizes: _sizes, served: _served, ...rest } = item;
+        return { ...rest, captureStatus: item.error ? "failed" as const : "ready" as const };
+      });
+    }
+    this.save(s);
+    return this.view(id);
+  }
+
   private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = [], scope: ReviewFrame[] = s.frames) {
     const collect = async (wanted: ReviewFrame[]) => {
       const frames = [...new Set(wanted)];
       s.frames = [...s.frames, ...frames.filter((f) => !s.frames.some((x) => x.id === f.id))];
       for (const batch of chunks(frames.filter((f) => !s.evidence.some((x) => x.id === f.id)), 3)) {
+        if (s.canceled || s.closed) return;
+        const batchIds = new Set(batch.map((f) => f.id));
+        s.frames = s.frames.map((f) => (batchIds.has(f.id) ? { ...f, captureStatus: "capturing" as const } : f));
+        s.live.frameIds = [...batchIds];
+        s.live.activityAt = Date.now();
+        this.save(s);
         const captured = await Promise.all(batch.map((f) => {
           const ready = prepared.find((x) => x.id === f.id && x.page === f.page);
           // A note is read at the size it was written on; other widths would only slow the review down.
           return s.noteLinks ? ready ?? this.capture(origin, f, false, true) : this.captureSizes(origin, f, ready);
         }));
+        if (s.canceled || s.closed) return;
         s.evidence.push(...captured);
         s.frames = s.frames.map((f) => {
           const item = captured.find((x) => x.id === f.id);
           if (!item) return f;
           const { nodes: _, inputs: _inputs, outputs: _outputs, sizes: _sizes, served: _served, ...rest } = item;
-          return rest;
+          return { ...rest, captureStatus: item.error ? "failed" as const : "ready" as const };
         });
+        this.save(s);
       }
     };
     if (s.noteLinks) {
       // Capture one tier of candidate frames at a time and stop at the first tier that shows each note.
       let pending = s.noteLinks.map((link) => ({ link, tiers: noteTiers(link, scope) }));
       for (let level = 0; pending.length; level++) {
+        if (s.canceled || s.closed) return;
         await collect(pending.flatMap((p) => p.tiers[level] ?? []));
+        if (s.canceled || s.closed) return;
         pending = pending.filter(({ link, tiers }) => {
           const tier = tiers[level];
           if (!tier) return false;
@@ -819,6 +890,7 @@ export class DesignReview {
         });
       }
     } else await collect(s.frames);
+    if (s.canceled || s.closed) return;
     const inputs = evidenceInputs(s.evidence);
     if (!unchanged(this.root, s.sources, this.ignore(s)) || !inputsUnchanged(this.root, inputs))
       throw stale("Prototype source or rendered evidence changed during capture. Start a fresh review.");
@@ -839,11 +911,13 @@ export class DesignReview {
       : s.intent === "takes" ? "Each selected take is a separate editable variant. Give each take a different actionable design direction. Group repeated issues within a take only."
       : s.intent === "improve" ? "Suggest a practical visual improvement for each selected duplicate while preserving its product intent."
       : "";
+    const categoryNote = s.category ? `Focus category: ${s.category}. Prioritize concrete ${s.category} issues.` : "";
     let validBatches = 0;
     // At most 12 findings come back per turn, so notes are asked about at most 12 at a time.
     const batches = noted ? chunks(noted, 12).flatMap((group) =>
       chunks(relevant.filter((f) => group.some((l) => l.targets.some((t) => t.frameId === f.id))), BATCH_SIZE)) : chunks(relevant, BATCH_SIZE);
     for (const [index, batch] of batches.entries()) {
+      if (s.canceled || s.closed) return;
       const shown = everySize(batch).filter((f) => f.image && imageFile(this.root, f.image));
       const images = shown.map((f) => imageFile(this.root, f.image!)!);
       const allowed = new Set(batch.map((f) => f.id));
@@ -852,8 +926,9 @@ export class DesignReview {
       Object.assign(s.live, { batch: index + 1, batches: batches.length, frameIds: [...allowed], activityAt: Date.now() });
       let closed = 0;
       const watch = {
-        activity: () => { s.live.activityAt = Date.now(); },
+        activity: () => { if (!s.canceled && !s.closed) s.live.activityAt = Date.now(); },
         text: (partial: string) => {
+          if (s.canceled || s.closed) return;
           const braces = partial.lastIndexOf("}");
           if (braces === closed) return;
           closed = braces;
@@ -861,7 +936,8 @@ export class DesignReview {
         },
       };
       try {
-        const output = await turn(`${s.noteLinks ? REVIEW_PROMPT.slice(0, REVIEW_PROMPT.indexOf(RESPONSIVE_NOTE)) + NOTE_SIZE : REVIEW_PROMPT}\n${task}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order (frame and viewport width): ${shown.map((f) => `${f.id} ${f.w}px`).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
+        const output = await turn(`${s.noteLinks ? REVIEW_PROMPT.slice(0, REVIEW_PROMPT.indexOf(RESPONSIVE_NOTE)) + NOTE_SIZE : REVIEW_PROMPT}\n${task}${categoryNote ? `\n${categoryNote}` : ""}\nDesign brief: ${JSON.stringify(s.brief)}\nImage order (frame and viewport width): ${shown.map((f) => `${f.id} ${f.w}px`).join(", ")}. Primary targets must be in these images. Other captured frames for comparison: ${JSON.stringify(overview)}\nCaptured evidence JSON:\n${evidence}`, images, undefined, watch);
+        if (s.canceled || s.closed) return;
         s.live.notes = [...done, ...progressNotes(output, batch)];
         const list = parseList(output);
         for (const item of list) {
@@ -1113,6 +1189,58 @@ export class DesignReview {
       throw stale("The reviewed frame, entry or viewport changed. Run a fresh review.");
   }
 
+  /** Pre-apply summary: counts, affected files, notes and revision conflicts checked before writing. */
+  applyPlan(id: string): ApplyPlan {
+    const s = this.get(id);
+    const accepted = s.findings.filter((f) => f.decision === "accepted");
+    const applicable = accepted.filter((f) => !!f.operation && !f.refining);
+    const deferred = s.findings.filter((f) => !f.decision);
+    const rejected = s.findings.filter((f) => f.decision === "dismissed");
+    const applied = s.findings.filter((f) => f.decision === "applied");
+
+    const fileSet = new Set<string>();
+    for (const f of applicable) {
+      const frame = s.evidence.find((e) => e.id === f.frameId);
+      const ids = f.elementIds?.length ? f.elementIds : f.elementId ? [f.elementId] : [];
+      for (const eid of ids) {
+        const node = frame?.nodes.find((n) => n.id === eid);
+        if (!node) continue;
+        if (f.operation?.scope === "instance" && node.uses[0]) {
+          fileSet.add(node.uses[0].replace(/:\d+:\d+$/, ""));
+        } else {
+          fileSet.add(node.file);
+        }
+      }
+    }
+
+    const conflicts: { file: string; reason: string }[] = [];
+    const ignore = this.ignore(s);
+    for (const [file, rev] of s.sources) {
+      if (ignore(file)) continue;
+      const cur = inputVersion(this.root, file);
+      if (cur !== rev) {
+        conflicts.push({ file, reason: cur === null ? "File was deleted since capture" : "File changed since capture" });
+      }
+    }
+    try { this.assertFrames(s); } catch (e) {
+      conflicts.push({ file: s.key, reason: errorText(e) });
+    }
+
+    const notes = (s.noteLinks ? this.notes(s) : []).map((n) => ({ id: n.id, text: n.text, outcome: n.outcome }));
+    return {
+      counts: {
+        accepted: accepted.length,
+        applicable: applicable.length,
+        deferred: deferred.length,
+        rejected: rejected.length,
+        applied: applied.length,
+      },
+      files: [...fileSet].sort(),
+      notes,
+      conflicts,
+    };
+  }
+
   async apply(origin: string, id: string, body: any) {
     const s = this.get(id);
     if (s.status !== "complete" || s.applying || s.ended || this.chat.busy) throw stale("Wait for the project agent before applying.");
@@ -1173,8 +1301,18 @@ export class DesignReview {
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
       const revisions = commitReviewEdits(this.root, plans, s.sources, inputs, this.ignore(s));
+      const appliedIds = accepted.map((f) => f.id);
+      const skippedIds = s.findings.filter((f) => f.decision === "accepted" && (!f.operation || f.refining)).map((f) => f.id);
       for (const f of accepted) f.decision = "applied";
+      const dueNotes = (s.noteLinks ?? []).filter((link) => noteImplemented(s, link)).map((link) => link.id);
       this.resolveNotes(s, "implemented");
+      s.lastApplyReport = {
+        applied: appliedIds,
+        skipped: skippedIds,
+        failed: [],
+        files: [...revisions.keys()].sort(),
+        settledNotes: dueNotes,
+      };
       this.rebase(s, locations);
       this.rebaseNotes(locations);
       for (const [file, next] of revisions) {
@@ -1748,9 +1886,9 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       const frame = active.check.frames.find((f) => f.id === frameId)!;
       if (live.has(frameId) && live.get(frameId) !== frame.page)
         throw stale("A matched frame changed state. Match call sites again.");
-      frames.set(frameId, await this.capture(origin, frame));
+      frames.set(frameId, await this.capture(origin, frame, true));
     }
-    if (!(await this.capture(origin, active.last.frame)).nodes.some((n) => n.id === active.last.nodeId))
+    if (!(await this.capture(origin, active.last.frame, true)).nodes.some((n) => n.id === active.last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
     assertCurrent();
     const requests: EditRequest[] = matches.map((match) => {
