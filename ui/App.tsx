@@ -21,6 +21,7 @@ import {
   ssSet,
   postSelection,
   SELECTION_KEY,
+  selectionPage,
   type BoardElement,
   type CommentItem,
   type FlowFrame,
@@ -487,11 +488,13 @@ export function App() {
   }, []);
 
   const report = useCallback(() => {
+    const file = sheetRef.current ? null : boardPageRef.current ?? curRef.current;
+    selectionPage(file);
     return fetch("/__cd/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
       /** The Components space has no open page; reporting one would drop its picks (a selection belongs to one page). */
-      body: JSON.stringify({ tabId: tabIdRef.current, file: sheetRef.current ? null : boardPageRef.current ?? curRef.current }),
+      body: JSON.stringify({ tabId: tabIdRef.current, file }),
       keepalive: true,
     }).catch(() => {});
   }, []);
@@ -842,7 +845,7 @@ export function App() {
     if (s.selections) return void dispatchEvent(new CustomEvent("cd-sheet-restore", { detail: s.selections }));
     if (s.selection?.page) boardPageRef.current = s.selection.page;
     await report(); // a page report for another file would clear the pick, so it goes first
-    void postSelection({ tabId: tabIdRef.current, selection: s.selection });
+    void postSelection({ tabId: tabIdRef.current, selection: s.selection }, true);
   }, [report]);
 
   /** A new daemon needs a fresh viewer, but not before unsaved layouts are written or resolved. */
