@@ -107,17 +107,34 @@ export async function buildReact(root: string, file: string, output?: { prefix: 
   const id = createHash("sha256").update(review ? file : root + file + Date.now() + Math.random()).digest("hex").slice(0, 16);
   const prefix = output?.prefix ?? `/__cd/react/${id}/`;
   const styles = existsSync(join(root, "design/styles.css")) ? `import ${JSON.stringify(join(root, "design/styles.css"))};` : "";
+  const liveProps = isReactComponent(file) && !output && !review;
+  const modImport = liveProps ? `import * as __cdMod from ${JSON.stringify(resolve(root, file))};\n` : "";
+  const readyBody = liveProps
+    ? `function Ready() {
+  const [override, setOverride] = React.useState(() => {
+    try { const raw = new URLSearchParams(location.search).get('__cdProps'); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  });
+  React.useEffect(() => {
+    window.__cdReady = true;
+    const onMsg = (e) => { if (e.data && e.data.cd === 'cd-props') setOverride(e.data.props ?? null); };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+  if (override && typeof __cdMod.default === 'function') return React.createElement(__cdMod.default, override);
+  return React.createElement(Page);
+}`
+    : `function Ready() { React.useEffect(() => {window.__cdReady = true;}, []); return React.createElement(Page); }`;
   const entrySource = `import React from 'react';
 import {createRoot} from 'react-dom/client';
 import ${preview.inline ? "{Preview as Page}" : "Page"} from ${JSON.stringify(entry)};
-${styles}
+${modImport}${styles}
 class Boundary extends React.Component {
   state = {error: null};
   static getDerivedStateFromError(error) { return {error: String(error)}; }
   componentDidCatch() { window.__cdReady = true; }
   render() { return this.state.error ? React.createElement('pre', {id:'__cd-error', style:{whiteSpace:'pre-wrap',color:'#b91c1c'}}, this.state.error) : this.props.children; }
 }
-function Ready() { React.useEffect(() => {window.__cdReady = true;}, []); return React.createElement(Page); }
+${readyBody}
 createRoot(document.getElementById('__cd-root')).render(React.createElement(Boundary, null, React.createElement(Ready)));
 `;
   const build = await Bun.build({

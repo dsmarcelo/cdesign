@@ -4,6 +4,7 @@ import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
 import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
 import { readConfig, configure, type SetupOptions } from "./project";
 import { buildReact, invalidateReact, reactAsset } from "./react";
+import { isReactComponent, saveGeneratedPreview } from "./previews";
 import { forgetPreviewDeps, previewDeps } from "./deps";
 import { uiAsset } from "./ui";
 import { daemonPath, dataDir, ensureDataDir, homeDir, listening, projectId, readComments, readProjects, readTunnelConfig, readTunnelRuntime, update, writeProjects, writeTunnelRuntime, type Comment } from "./store";
@@ -690,6 +691,27 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (p === "/__cd/files") return json(listPages(root));
     if (p === "/__cd/config") return json(readConfig(root));
     if (p === "/__cd/components" && req.method === "GET") return json(componentCatalog(root));
+    if (p === "/__cd/components/preview" && req.method === "POST") {
+      if (readConfig(root).mode !== "react") return json({ error: "Components previews require React mode." }, 400);
+      const b = (await req.json().catch(() => ({}))) as { file?: unknown; props?: unknown };
+      if (typeof b.file !== "string" || !insideProject(root, b.file) || !isReactComponent(b.file)) {
+        return json({ error: "Invalid component file." }, 400);
+      }
+      const cleanProps: Record<string, string | boolean> = {};
+      if (b.props && typeof b.props === "object" && !Array.isArray(b.props)) {
+        for (const [k, v] of Object.entries(b.props as Record<string, unknown>)) {
+          if (typeof v === "string" || typeof v === "boolean") cleanProps[k] = v;
+        }
+      }
+      const name = basename(b.file, ".tsx");
+      try {
+        const res = saveGeneratedPreview(root, b.file, name, cleanProps);
+        return json({ ok: true, ...res });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        return json({ error: msg }, /Hand-written/.test(msg) ? 409 : 400);
+      }
+    }
     if (p === "/__cd/flows" && req.method === "GET") return json({ flows: listFlows(root) });
     if (p.startsWith("/__cd/flows") && req.method === "POST") {
       const b = (await req.json().catch(() => ({}))) as { title?: unknown; frames?: unknown; placementVersion?: unknown };
