@@ -300,6 +300,8 @@ cdesign tokens export css -o src/styles/tokens.css                 # plain CSS v
 
 ## Light and dark
 
+**Ctrl+K** (**⌘K**), or **Search and commands** in the project menu, searches flows, frames (with their flow, path and `#state`), pages, React components, projects and commands; unavailable commands say why. **?** lists every keyboard shortcut. Right-click a flow tab (or press **Shift+F10** on it) to rename, pin, move or delete it, and use the arrow keys to move between tabs. Pins and tab order are saved in the browser, not in `design/flows`.
+
 The viewer header has a Light/Dark button, and a button at the left end (or **Ctrl+B**) hides or shows the sidebar; the choice is remembered. It sets `data-theme` on the previewed page (remembered across reloads, and it starts from your system theme), so the dark values from `tokens.json` can be reviewed in place.
 
 ## Components (HTML mode)

@@ -91,6 +91,17 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     // headless Chrome refuses the clipboard write, and the command is then shown in the note instead: either way the text is the same command
     const note = await until(() => ev("document.querySelector('.cc-note')?.textContent"));
     expect(note).toMatch(/in Claude: cd '.*project' && claude --resume sess-[a-z0-9]+$/);
+
+    // Ctrl/⌘+K reaches the viewer from the composer and from inside the preview, and focus comes back
+    const palette = (doc: string, el: string) => ev(`${doc}.querySelector('${el}').dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))`);
+    await ev("document.querySelector('#chat textarea').focus()");
+    await palette("document", "#chat textarea");
+    await until(() => ev("document.querySelector('#palette[open] input') === document.activeElement"));
+    await key("Escape");
+    await ev("document.querySelector('#palette').close()"); // a scripted Escape does not dismiss a native dialog
+    await until(() => ev("document.activeElement === document.querySelector('#chat textarea')"));
+    await palette("document.querySelector('#fr').contentDocument", "h1");
+    await until(() => ev("document.querySelector('#palette').open"));
   } finally {
     socket?.close(); browser?.kill(); daemon.kill();
     await Promise.allSettled([daemon.exited, browser?.exited]);
