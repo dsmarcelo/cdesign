@@ -25,7 +25,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const { port } = await until(() => existsSync(join(home, "daemon.json")) ? JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) : null);
     browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--window-size=1400,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
     const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
       (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
     });
     socket = new WebSocket(ws);

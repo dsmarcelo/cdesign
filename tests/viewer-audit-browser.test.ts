@@ -59,7 +59,7 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
       { stdout: "ignore", stderr: "pipe" }
     );
     const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
+      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
       (async () => {
         let buffer = "";
         for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) {
@@ -343,7 +343,8 @@ test.skipIf(!chrome)("browser: Issue #11 mobile, desktop layout, canvas zoom/com
       await chord("k", mod);
       await until(() => ev("document.querySelector('#palette[open] input') === document.activeElement"));
       await press("Escape", "Escape", 27);
-      await until(() => ev("!document.querySelector('#palette').open && document.activeElement?.getAttribute('role') === 'tab'"));
+      // Escape restores native focus before the queued close event clears the search view.
+      await until(() => ev("!document.querySelector('#palette').open && !document.querySelector('#palette input') && document.activeElement?.getAttribute('role') === 'tab'"));
     }
     // Keys typed into the composer stay there
     await ev("(() => { const t = document.createElement('textarea'); t.id = 'cd-typing'; document.body.append(t); t.focus(); })()");
