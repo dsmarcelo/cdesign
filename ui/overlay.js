@@ -470,6 +470,8 @@
     if (e.key === "Escape" && insp) closeInsp();
     // focus is usually inside the preview: let the viewer toggle its sidebar from here too
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") { e.preventDefault(); parent.postMessage({ cd: "sidebar" }, "*"); }
+    // Ctrl/⌘+K opens the viewer's search, unless the prototype claimed it for its own.
+    if (!e.defaultPrevented && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); parent.postMessage({ cd: "palette" }, "*"); }
   });
 
   async function pins() {

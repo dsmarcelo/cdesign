@@ -29,7 +29,9 @@ import {
   type ViewerMode,
   openDialog,
 } from "./lib";
-import { Canvas } from "./Canvas";
+import { orderTabs, registeredActions, SHORTCUTS, shortcutId, type TabPrefs } from "./actions";
+import { Palette, type PaletteItem, type PaletteView } from "./Palette";
+import { Canvas, frameTitle } from "./Canvas";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
 
 type TreeNode = { dirs: Record<string, TreeNode>; files: { name: string; path: string }[] };
@@ -140,6 +142,16 @@ const flowNoteFrames = () => Array.from(document.querySelectorAll<HTMLElement>("
 
 /** Flow tablist that scrolls sideways with hidden scrollbars: chevrons appear on an overflowing side
  *  (for mice without horizontal scroll), and a vertical wheel scrolls the tabs horizontally. */
+/** Left and Right move between tabs, so a long list stays reachable without tabbing through every button. */
+function focusTab(e: React.KeyboardEvent<HTMLElement>) {
+  const tabs = [...e.currentTarget.parentElement!.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const i = tabs.indexOf(e.currentTarget);
+  const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  tabs[(to + tabs.length) % tabs.length].focus();
+}
+
 function ScrollTabs({ active, children }: { active: string | undefined; children: React.ReactNode }) {
   const ref = useRef<HTMLElement>(null);
   const [edge, setEdge] = useState({ l: false, r: false });
@@ -246,6 +258,10 @@ export function App() {
   const [flowsData, setFlowsData] = useState<FlowsData>({ flows: [] });
   const [interact, setInteract] = useState(() => ssGet("cd-interact") === "1");
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
+  const [palette, setPalette] = useState<PaletteView>(null);
+  const [frameRequest, setFrameRequest] = useState<{ flow: string; frame: string } | null>(null);
+  const [componentRequest, setComponentRequest] = useState<string | null>(null);
+  const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [agentState, setAgentState] = useState<"" | "on" | "working">("");
   const [mode, setModeState] = useState<ViewerMode>(null);
@@ -331,7 +347,40 @@ export function App() {
 
 
   const inMap = mapRoute !== null;
-  const activeFlow = flowsData.flows.find((f) => f.id === flowOfHash(mapRoute)) ?? flowsData.flows[0] ?? null;
+  /** Tab order and pins are this browser's preference: never written to design/flows. */
+  const tabKey = "cd-tab-order:" + (currentProject ?? "");
+  const [tabPrefs, setTabPrefs] = useState<TabPrefs>({ order: [], pinned: [] });
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(lsGet(tabKey) || "null");
+      setTabPrefs(Array.isArray(saved?.order) && Array.isArray(saved?.pinned) ? saved : { order: [], pinned: [] });
+    } catch { setTabPrefs({ order: [], pinned: [] }); }
+  }, [tabKey]);
+  const flows = useMemo(() => orderTabs(flowsData.flows, tabPrefs), [flowsData, tabPrefs]);
+  const saveTabPrefs = (next: TabPrefs) => { setTabPrefs(next); lsSet(tabKey, JSON.stringify(next)); };
+  const togglePin = (id: string) => saveTabPrefs({ order: flows.map((f) => f.id), pinned: tabPrefs.pinned.includes(id) ? tabPrefs.pinned.filter((x) => x !== id) : [...tabPrefs.pinned, id] });
+  /** A tab moves among its own group: pinned tabs stay before the others. */
+  const moveBlocked = (id: string, by: number) => {
+    const other = flows[flows.findIndex((f) => f.id === id) + by];
+    return other && tabPrefs.pinned.includes(other.id) === tabPrefs.pinned.includes(id) ? undefined : "Already at the end";
+  };
+  const moveTab = (id: string, by: number) => {
+    if (moveBlocked(id, by)) return;
+    const order = flows.map((f) => f.id), i = order.indexOf(id);
+    [order[i], order[i + by]] = [order[i + by], order[i]];
+    saveTabPrefs({ ...tabPrefs, order });
+  };
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const openTabMenu = (id: string, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setTabMenu({ id, x: Math.min(r.left, innerWidth - 172), y: r.bottom + 2 });
+  };
+  const closeTabMenu = () => {
+    if (!tabMenu) return;
+    document.querySelector<HTMLElement>(`[role="tab"][data-tab="${tabMenu.id}"]`)?.focus();
+    setTabMenu(null);
+  };
+  const activeFlow = flows.find((f) => f.id === flowOfHash(mapRoute)) ?? flows[0] ?? null;
 
   const corner = inMap && !!activeFlow;
   const leftHidden = corner ? !cornerOpen : mob ? mobHideLeft : deskHideLeft;
@@ -672,6 +721,12 @@ export function App() {
     [flowRequest, fetchMap, flowsData]
   );
 
+  useEffect(() => {
+    if (!palette || !isReact) return setComponents([]);
+    fetch("/__cd/components").then((r) => r.ok ? r.json() : null)
+      .then((d: { groups?: { components: { file: string; name: string; folder: string }[] }[] } | null) => setComponents(d?.groups?.flatMap((g) => g.components) ?? [])).catch(() => {});
+  }, [palette, isReact]);
+
   // Sync body classes and CSS variables
   useEffect(() => {
     document.body.classList.toggle("hl", leftHidden);
@@ -1006,24 +1061,37 @@ export function App() {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      if (e.defaultPrevented || e.isComposing) return;
+      const id = shortcutId(e, "global");
+      if (id === "sidebar.toggle") {
         e.preventDefault();
         toggleLeft();
         return;
       }
-      const webOpen = (document.getElementById("website-dialog") as HTMLDialogElement | null)?.open;
-      const shareOpen = (document.getElementById("share-dialog") as HTMLDialogElement | null)?.open;
-      if (webOpen || shareOpen || document.querySelector(".sv-overlay, dialog[open]") || /input|textarea/i.test((e.target as HTMLElement)?.tagName || "")) return;
-      if (e.key === "m" && !e.ctrlKey && !e.metaKey) {
+      // An open dialog or popover is the topmost surface: its keys stay its own.
+      if (document.querySelector(".sv-overlay, dialog[open], [popover]:popover-open, .tab-menu")) return;
+      if (id === "palette.open") {
+        e.preventDefault();
+        setPalette("search");
+        return;
+      }
+      const t = e.target as HTMLElement | null;
+      if (t?.isContentEditable || /^(input|textarea|select)$/i.test(t?.tagName || "")) return;
+      if (id === "palette.shortcuts") {
+        e.preventDefault();
+        setPalette("shortcuts");
+        return;
+      }
+      if (id === "map.toggle") {
         if (mapRouteRef.current && curRef.current) setCur(curRef.current);
         else goMap();
         return;
       }
       if (mapRouteRef.current || sheetRef.current) return; // the canvas and the Components space handle their own keys
-      if (e.key === "c" && !mapRouteRef.current) setMode("comment");
-      if (e.key === "s" && !mapRouteRef.current) setMode("select");
-      if (e.key === "Escape") {
+      const page = shortcutId(e, "page");
+      if (page === "page.comment") setMode("comment");
+      if (page === "page.select") setMode("select");
+      if (page === "page.back") {
         if (document.querySelector(".has-review")) return;
         if (modeRef.current) setMode(modeRef.current);
         else goMap();
@@ -1047,6 +1115,7 @@ export function App() {
       if (e.data?.cd === "apply-comment" && typeof e.data.id === "string" && e.origin === location.origin && allFrames().some((f) => f.contentWindow === e.source)) {
         dispatchEvent(new CustomEvent("cd-apply-comment", { detail: { id: e.data.id, text: typeof e.data.text === "string" ? e.data.text : undefined } }));
       }
+      if (e.data?.cd === "palette" && e.source && allFrames().some((f) => f.contentWindow === e.source)) setPalette("search");
       if (e.data?.cd === "sidebar" && e.source && allFrames().some((f) => f.contentWindow === e.source)) toggleLeft();
       if (e.data?.cd === "hash" && e.source === fr1Ref.current?.contentWindow && !mapRouteRef.current) {
         const value = typeof e.data.hash === "string" ? e.data.hash.slice(1) : "";
@@ -1241,6 +1310,55 @@ export function App() {
   }, [files, fileFilter]);
   const fileTree = useMemo(() => buildTree(filteredFiles), [filteredFiles]);
 
+  /** Built when the palette opens, from the same state the menus read. */
+  const paletteItems = (): PaletteItem[] => {
+    const tabs = flows.flatMap((f): PaletteItem[] => [{
+      id: "flow:" + f.id, group: "Flow", label: f.title, detail: `${f.frames.length} frames`,
+      run: () => { location.hash = "flow:" + f.id; },
+    }, ...f.frames.map((fr): PaletteItem => {
+      const [path, state] = splitState(fr.page);
+      return {
+        id: `frame:${f.id}:${fr.id}`, group: "Frame", label: frameTitle(fr),
+        detail: `${f.title} · ${path}${state ? " #" + state : ""}`,
+        // Phones have no canvas: a frame is its page.
+        run: () => {
+          if (mob) return openFlowPage(f.id, fr.page);
+          setFrameRequest({ flow: f.id, frame: fr.id });
+          location.hash = "flow:" + f.id;
+        },
+      };
+    })]);
+    const current = activeFlow;
+    const noTab = current ? undefined : "There is no tab yet";
+    const commands: PaletteItem[] = [
+      { id: "tab.new", label: "New tab", run: newTab },
+      { id: "tab.rename", label: "Rename tab", disabled: noTab, run: () => { location.hash = "flow:" + current!.id; setRenamingTab(current!.id); } },
+      { id: "tab.pin", label: current && tabPrefs.pinned.includes(current.id) ? "Unpin tab" : "Pin tab", disabled: noTab, run: () => togglePin(current!.id) },
+      { id: "tab.left", label: "Move tab left", disabled: noTab ?? moveBlocked(current!.id, -1), run: () => moveTab(current!.id, -1) },
+      { id: "tab.right", label: "Move tab right", disabled: noTab ?? moveBlocked(current!.id, 1), run: () => moveTab(current!.id, 1) },
+      { id: "map.toggle", label: "Switch between canvas and page", keys: ["m"], disabled: inMap && !cur ? "No page is open" : undefined, run: () => { if (inMap && cur) setCur(cur); else goMap(); } },
+      { id: "sidebar.toggle", label: "Hide or show the sidebar", keys: ["mod+b"], run: toggleLeft },
+      ...(isReact ? [{ id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } }] : []),
+      { id: "theme.toggle", label: "Toggle light/dark preview", run: toggleTheme },
+      { id: "share.open", label: "Share screen", disabled: cur ? undefined : "No page is open", run: () => setShareSeq((s) => s + 1) },
+      { id: "website.open", label: "Export website", run: () => setWebsiteSeq((s) => s + 1) },
+      ...(!remote ? [{ id: "project.add", label: "Add project folder", run: addFolder }] : []),
+      { id: "palette.shortcuts", label: "Keyboard shortcuts", keys: ["?"], run: () => setPalette("shortcuts") },
+    ].map((c) => ({ group: "Command", ...c }));
+    const surface = registeredActions().map((a): PaletteItem => ({
+      id: a.id, group: a.group ?? "Command", label: a.label, disabled: a.disabled, run: a.run,
+      keys: SHORTCUTS.find((s) => s.id === a.id)?.keys,
+    }));
+    return [
+      ...tabs,
+      ...files.map((file): PaletteItem => ({ id: "page:" + file, group: "Page", label: file.split("/").pop()!.replace(/\.(tsx|html)$/, ""), detail: file, run: () => setCur(file) })),
+      ...(isReact ? components.map((c): PaletteItem => ({ id: "cmp:" + c.file, group: "Component", label: c.name, detail: c.file, run: () => { setComponentRequest(c.file); location.hash = "components"; } })) : []),
+      ...projectList.map((p): PaletteItem => ({ id: "project:" + p.id, group: "Project", label: p.name, detail: p.root, disabled: p.id === currentProject ? "Already open" : undefined, run: () => { location.href = p.url; } })),
+      ...commands,
+      ...surface,
+    ];
+  };
+
   const agentLabel = agentState === "on" ? "Agent listening" : agentState === "working" ? "Agent working" : "No agent listening";
   const curProjName = projectList.find((p) => p.id === currentProject)?.name ?? "";
   const closeProject = async () => {
@@ -1321,7 +1439,7 @@ export function App() {
         )}
         <div className="tabs-wrap">
         <ScrollTabs active={inMap ? activeFlow?.id : undefined}>
-          {flowsData.flows.map((f) => {
+          {flows.map((f) => {
             const on = inMap && f.id === activeFlow?.id;
             return (
               <div
@@ -1333,10 +1451,15 @@ export function App() {
                 title={f.errors.length ? f.errors.join("\n") : f.description || f.title}
                 onClick={() => { if (renamingTab !== f.id) location.hash = "flow:" + f.id; }}
                 onDoubleClick={() => setRenamingTab(f.id)}
+                data-tab={f.id}
+                aria-haspopup="menu"
+                onContextMenu={(e) => { e.preventDefault(); openTabMenu(f.id, e.currentTarget); }}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); location.hash = "flow:" + f.id; }
                   if (e.key === "F2") setRenamingTab(f.id);
+                  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openTabMenu(f.id, e.currentTarget); }
+                  focusTab(e);
                 }}
               >
                 {renamingTab === f.id ? (
@@ -1354,6 +1477,7 @@ export function App() {
                 ) : (
                   <span>{f.title}</span>
                 )}
+                {tabPrefs.pinned.includes(f.id) && <i className="pin" role="img" aria-label="Pinned" />}
                 <button
                   type="button"
                   className="x"
@@ -1526,6 +1650,8 @@ export function App() {
         reviewFocus={reviewFocus}
         reviewActive={reviewActive}
         runningPages={runningPages}
+        focusRequest={frameRequest}
+        onFocused={() => setFrameRequest(null)}
         onEmptyClick={() => {
           if (corner && cornerOpen && !reviewActive && !document.querySelector(".has-review")) {
             setCornerOpen(false);
@@ -1542,6 +1668,8 @@ export function App() {
         onFrameLoad={onFrameLoad}
         onOpen={(file) => setCur(file)}
         onToast={toast}
+        focusRequest={componentRequest}
+        onFocused={() => setComponentRequest(null)}
       />
 
       <main ref={mainRef}>
@@ -1794,6 +1922,10 @@ export function App() {
             </svg>
             <span>Share screen</span>
           </button>
+          <button id="search-open" type="button" role="menuitem" onClick={() => { toolsPopoverRef.current?.hidePopover(); setPalette("search"); }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><circle cx="7" cy="7" r="4.25" /><path d="m10.5 10.5 3 3" /></svg>
+            <span>Search and commands</span>
+          </button>
           <button id="website" type="button" role="menuitem" onClick={() => setWebsiteSeq((s) => s + 1)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="2.5" width="12" height="11" rx="2" />
@@ -1838,6 +1970,24 @@ export function App() {
           </div>
         </div>
       </div>
+
+      <Palette view={palette} items={palette === "search" ? paletteItems() : []} onClose={() => setPalette(null)} />
+      {tabMenu && (
+        <div className="cv-menu tab-menu" role="menu" aria-label="Tab actions" style={{ left: tabMenu.x, top: tabMenu.y }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setTabMenu(null); }}
+          onKeyDown={(e) => {
+            const items = [...e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+            const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeTabMenu(); }
+            else if (step) { e.preventDefault(); items[(items.indexOf(document.activeElement as HTMLElement) + step + items.length) % items.length].focus(); }
+          }}>
+          <button type="button" role="menuitem" autoFocus onClick={() => { setTabMenu(null); setRenamingTab(tabMenu.id); }}>Rename</button>
+          <button type="button" role="menuitem" onClick={() => { togglePin(tabMenu.id); closeTabMenu(); }}>{tabPrefs.pinned.includes(tabMenu.id) ? "Unpin" : "Pin"}</button>
+          <button type="button" role="menuitem" disabled={!!moveBlocked(tabMenu.id, -1)} onClick={() => { moveTab(tabMenu.id, -1); closeTabMenu(); }}>Move left</button>
+          <button type="button" role="menuitem" disabled={!!moveBlocked(tabMenu.id, 1)} onClick={() => { moveTab(tabMenu.id, 1); closeTabMenu(); }}>Move right</button>
+          <button type="button" role="menuitem" onClick={() => { setTabMenu(null); closeTab(tabMenu.id); }}>Delete…</button>
+        </div>
+      )}
 
       <TunnelDialog
         dialogRef={tunnelDialogRef}

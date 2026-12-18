@@ -14,6 +14,7 @@ import {
   type StackItem,
   type ViewerMode,
 } from "./lib";
+import { SHORTCUTS, shortcutId, useActions } from "./actions";
 import { StackViewer } from "./StackViewer";
 
 const GAP = 80;
@@ -194,6 +195,8 @@ export function Canvas({
   reviewActive,
   runningPages,
   onEmptyClick,
+  focusRequest,
+  onFocused,
 }: {
   generationSettings: { agent: { id: string }; theme: string };
   visible: boolean;
@@ -215,6 +218,8 @@ export function Canvas({
   reviewActive: boolean;
   runningPages?: Set<string>;
   onEmptyClick?: () => void;
+  focusRequest: { flow: string; frame: string } | null;
+  onFocused: () => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -755,6 +760,44 @@ export function Canvas({
     save(next, list);
   };
 
+  const openSelected = () => {
+    const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
+    if (!f) return;
+    if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
+    else onOpen(f.page);
+  };
+
+  useActions("canvas", () => {
+    if (!visible || !flow) return [];
+    const none = frames.length ? undefined : "This tab has no frames";
+    const unselected = selected || picked ? undefined : "Select a frame first";
+    const run: Record<string, [() => void, string?]> = {
+      "canvas.select": [() => chooseTool("select")],
+      "canvas.hand": [() => setHand(true)],
+      "canvas.comment": [() => { onInteract(false); chooseTool("comment"); }],
+      "canvas.design": [() => onInteract(false)],
+      "canvas.preview": [() => onInteract(true)],
+      "canvas.open": [openSelected, unselected],
+      "canvas.remove": [() => { if (selected) removeFrame(selected); }, selected ? undefined : "Select a frame first"],
+      "canvas.fitAll": [() => fit(), none],
+      "canvas.fitFrame": [() => { const id = selected ?? picked?.frame; if (id) focusFrame(id); }, unselected],
+      "canvas.zoom100": [() => setZoomAt(1)],
+      "canvas.zoomIn": [() => stepZoom(1)],
+      "canvas.zoomOut": [() => stepZoom(-1)],
+    };
+    return [
+      ...SHORTCUTS.filter((s) => run[s.id]).map((s) => ({ id: s.id, label: s.label, group: "Canvas", run: run[s.id][0], disabled: run[s.id][1] })),
+      { id: "canvas.add", label: "Add page to this tab", group: "Canvas", run: () => setAdding(true) },
+    ];
+  });
+
+  /** A search result asked for this frame: show it once its tab is on screen. */
+  useEffect(() => {
+    if (!visible || !focusRequest || focusRequest.flow !== flowId) return;
+    const raf = requestAnimationFrame(() => { focusFrame(focusRequest.frame); onFocused(); });
+    return () => cancelAnimationFrame(raf);
+  }, [visible, flowId, focusRequest]);
+
   const reloadFrame = (id: string) => {
     const iframe = viewportRef.current?.querySelector<HTMLIFrameElement>(`[data-frame="${CSS.escape(id)}"] iframe`);
     try { iframe?.contentWindow?.location.reload(); } catch {}
@@ -807,39 +850,34 @@ export function Canvas({
     const keyDown = (e: KeyboardEvent) => {
       reHover(e);
       const target = e.target;
-      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open]") ||
+      if (e.defaultPrevented || openStackId || (reviewActive && ["enter", "d", "o", "arrowleft", "arrowright", "escape"].includes(e.key.toLowerCase())) || e.isComposing || e.altKey || document.querySelector("dialog[open], [popover]:popover-open, .tab-menu") ||
         (target instanceof HTMLElement && (target.isContentEditable || target.closest("input,textarea,select,.board-comment,.cv-add,.cv-more")))) return;
-      const modified = e.ctrlKey || e.metaKey;
+      const id = shortcutId(e, "canvas");
       const key = e.key.toLowerCase();
-      if (!modified && key === "escape" && (picks.length || comment || adding || more || menu)) {
+      if (id === "canvas.escape" && (picks.length || comment || adding || more || menu)) {
         if (menu || more || adding) { closeSurface(); return; }
         else if (comment) closeComment();
         else {
           setSelected(null);
           clearPick();
         }
-      } else if (!modified && e.code === "Space") {
+      } else if (id === "canvas.spacePan") {
         if (target instanceof Element && target.closest("button,a,[role=button]")) return;
         space.current = true;
         setSpaceHeld(true);
-      } else if (!modified && key === "h") setHand(true);
-      else if (!modified && (key === "v" || key === "s")) chooseTool("select");
-      else if (!modified && key === "c") { onInteract(false); chooseTool("comment"); }
-      else if (!modified && key === "d") onInteract(false);
-      else if (!modified && key === "p") onInteract(true);
-      else if (!modified && (key === "delete" || key === "backspace") && selected) removeFrame(selected);
-      else if (!modified && key === "enter" && (selected || picked)) {
-        const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
-        if (f) {
-          if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
-          else onOpen(f.page);
-        }
-      } else if (!modified && e.shiftKey && (e.code === "Digit1" || key === "!")) fit();
-      else if (!modified && e.shiftKey && (e.code === "Digit2" || key === "@")) { const id = selected ?? picked?.frame; if (id) focusFrame(id); }
-      else if ((modified && key === "0") || (!modified && !e.shiftKey && key === "0")) setZoomAt(1);
-      else if (key === "+" || key === "=") stepZoom(1);
-      else if (key === "-" || key === "_") stepZoom(-1);
-      else if (!modified && ["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key)) {
+      } else if (id === "canvas.hand") setHand(true);
+      else if (id === "canvas.select") chooseTool("select");
+      else if (id === "canvas.comment") { onInteract(false); chooseTool("comment"); }
+      else if (id === "canvas.design") onInteract(false);
+      else if (id === "canvas.preview") onInteract(true);
+      else if (id === "canvas.remove" && selected) removeFrame(selected);
+      else if (id === "canvas.open" && (selected || picked)) openSelected();
+      else if (id === "canvas.fitAll") fit();
+      else if (id === "canvas.fitFrame") { const frame = selected ?? picked?.frame; if (frame) focusFrame(frame); }
+      else if (id === "canvas.zoom100") setZoomAt(1);
+      else if (id === "canvas.zoomIn") stepZoom(1);
+      else if (id === "canvas.zoomOut") stepZoom(-1);
+      else if (id === "canvas.pan") {
         const step = e.shiftKey ? 100 : 20;
         panTo(position.current.x + (key === "arrowleft" ? step : key === "arrowright" ? -step : 0),
           position.current.y + (key === "arrowup" ? step : key === "arrowdown" ? -step : 0));
