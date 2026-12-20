@@ -425,6 +425,10 @@ export function App() {
     const last = flowOfHash(lastMapRef.current || ssGet("cd-last-map"));
     return flowsData.flows.find((f) => f.id === last && has(f)) ?? flowsData.flows.find(has) ?? null;
   }, [mob, cur, flowsData]);
+  const phoneFrames = phoneFlow?.frames.filter((f) => splitState(f.page)[0] === cur);
+  const phoneFrame = phoneFrames?.find((f) => f.page === curRoute)
+    ?? phoneFrames?.find((f) => f.states && Object.hasOwn(f.states, curFragment))
+    ?? phoneFrames?.[0];
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
   const scopeKey = corner ? "flow:" + activeFlow.id : sheet ? "components" : "page:" + (cur ?? "") + "#" + curFragment;
@@ -1780,6 +1784,23 @@ export function App() {
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6L12.6 8z" /></svg>
             )}
           </button>
+          {phoneFrame?.states && cur && (
+            <label className="md-b md-state">
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+                <path d="M2 4h3m3 0h6M2 8h7m3 0h2M2 12h2m3 0h7" />
+                <circle cx="6.5" cy="4" r="1.5" /><circle cx="10.5" cy="8" r="1.5" /><circle cx="5.5" cy="12" r="1.5" />
+              </svg>
+              <select aria-label="Page state" value={curFragment} onChange={(e) => {
+                const hash = e.currentTarget.value;
+                setCur(cur + (hash ? "#" + hash : ""));
+                // A hash-only navigation skips initialization in load-only prototypes.
+                fr1Ref.current?.contentWindow?.location.reload();
+              }}>
+                {!Object.hasOwn(phoneFrame.states, curFragment) && <option hidden value={curFragment}>Current state</option>}
+                {Object.entries(phoneFrame.states).map(([hash, label]) => <option key={hash} value={hash}>{label}</option>)}
+              </select>
+            </label>
+          )}
         </nav>
       )}
 
@@ -2142,7 +2163,7 @@ export function App() {
           <div className="pt-sec" role="group" aria-labelledby="pt-screens">
             <div className="pt-lbl" id="pt-screens">{phoneFlow.title}</div>
             {phoneFlow.frames.map((fr, i) => (
-              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr.page === curRoute ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr.page)}>
+              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr.page)}>
                 <span className="pt-num" aria-hidden="true">{i + 1}</span>
                 <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "")}</span>
               </button>

@@ -82,7 +82,7 @@ export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 
 export type StackItem = { page: string; title?: string; rationale?: string };
-export type FlowFrame = { id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
+export type FlowFrame = { states?: Record<string, string>; id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 export type FlowsData = { flows: Flow[] };
 

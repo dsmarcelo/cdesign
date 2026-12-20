@@ -11,7 +11,7 @@ import { pruneUnreferencedVariants, unstageVariant, variantFoldersInFrames } fro
  * resizes a frame; agents may add frames too. Older files with `steps`/`links` are read as frames (screens only).
  */
 export type StackItem = { page: string; title?: string; rationale?: string };
-export type FlowFrame = { id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
+export type FlowFrame = { states?: Record<string, string>; id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; file: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 
 export const FLOWS_DIR = "design/flows";
@@ -52,6 +52,18 @@ function uniqueId(frames: { id: string }[], base: string) {
   return id;
 }
 
+function parseStates(raw: unknown, page: string, id: string, errors: string[]) {
+  if (raw === undefined) return;
+  const entries = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.entries(raw) : [];
+  const saved = page.split("#")[1] ?? "";
+  if (entries.length < 2 || !entries.some(([key]) => key === saved) ||
+      entries.some(([key, label]) => /[#\s]/.test(key) || !str(label))) {
+    errors.push(`Frame "${id}" states must map at least two hashes (without # or spaces) to labels and include the saved state "${saved}"`);
+    return;
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
 function parseStack(root: string, raw: unknown, frameId: string, errors: string[]): StackItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const items: StackItem[] = [];
@@ -86,12 +98,13 @@ export function readFlow(root: string, id: string): Flow {
     if (frames.some((x) => x.id === id)) { errors.push(`duplicate frame id "${id}"`); continue; }
     if (!page) { errors.push(`frame "${id}": needs a page`); continue; }
     checkPage(root, page, id, errors);
+    const states = parseStates(f?.states, page, id, errors);
     const stack = parseStack(root, f?.stack, id, errors);
     const originalPage = str(f?.originalPage);
     if (originalPage) checkPage(root, originalPage, id, errors);
     const w = size(f.w, DEFAULT_SIZE[0]), h = size(f.h, DEFAULT_SIZE[1]);
     const slot = nextSlot(frames, w);
-    frames.push({ id, page, ...(title ? { title } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
+    frames.push({ id, page, ...(title ? { title } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(states ? { states } : {}), ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
   }
   return { id, file, title: str(raw.title) ?? id, description: str(raw.description), frames, errors };
 }
@@ -109,8 +122,8 @@ const flowPath = (root: string, id: string) => {
 
 function writeFlow(root: string, f: Pick<Flow, "id" | "title" | "description" | "frames">) {
   mkdirSync(join(root, FLOWS_DIR), { recursive: true });
-  const frames = f.frames.map(({ id, page, title, x, y, w, h, stack, originalPage }) => ({
-    id, ...(title ? { title } : {}), page, x, y, w, h,
+  const frames = f.frames.map(({ id, page, title, x, y, w, h, states, stack, originalPage }) => ({
+    id, ...(title ? { title } : {}), page, x, y, w, h, states,
     ...(stack && stack.length > 1 ? { stack } : {}),
     ...(originalPage ? { originalPage } : {}),
   }));
@@ -158,13 +171,14 @@ export function updateFlow(root: string, id: string, patch: { title?: unknown; f
       checkPage(root, page, page, errors);
       const t = str(f.title);
       const fid = str(f.id) && ID.test(f.id as string) && !frames.some((x) => x.id === f.id) ? f.id as string : uniqueId(frames, t ?? idBase(page));
+      const states = parseStates(f.states, page, fid, errors);
       const stack = parseStack(root, f.stack, fid, errors);
       const originalPage = str(f.originalPage);
       if (originalPage) checkPage(root, originalPage, fid, errors);
       if (errors.length) throw new Error(errors[0]);
       const w = size(f.w, DEFAULT_SIZE[0]), h = size(f.h, DEFAULT_SIZE[1]);
       const slot = nextSlot(frames, w);
-      frames.push({ id: fid, page, ...(t ? { title: t } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
+      frames.push({ id: fid, page, ...(t ? { title: t } : {}), x: num(f.x) ?? slot.x, y: num(f.y) ?? slot.y, w, h, ...(states ? { states } : {}), ...(stack ? { stack } : {}), ...(originalPage ? { originalPage } : {}) });
     }
   }
   if (!legalPlacement(cur.frames, frames)) throw new Error("Frames cannot overlap");
@@ -224,7 +238,7 @@ export function flowText(f: Flow): string {
   const lines = [`${f.title} (${f.file})${f.description ? `\n${f.description}` : ""}`, "frames:"];
   for (const s of f.frames) {
     const stackNote = s.stack && s.stack.length > 1 ? ` [stack of ${s.stack.length}: ${s.stack.map((it) => it.page).join(", ")}]` : "";
-    lines.push(`  ▢ ${s.id}${s.title ? ` "${s.title}"` : ""}: ${s.page} at ${s.x},${s.y} size ${s.w}×${s.h}${stackNote}`);
+    lines.push(`  ▢ ${s.id}${s.title ? ` "${s.title}"` : ""}: ${s.page} at ${s.x},${s.y} size ${s.w}×${s.h}${stackNote}${s.states ? " states=" + JSON.stringify(s.states) : ""}`);
   }
   if (!f.frames.length) lines.push("  (none)");
   if (f.errors.length) lines.push("problems:", ...f.errors.map((e) => `  ${e}`));

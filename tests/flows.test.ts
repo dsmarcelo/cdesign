@@ -484,3 +484,17 @@ test("flow saver stops on an invalid correction and never corrects over another 
   expect(saver.state("nova-venda")?.status).toBe("conflict");
   expect(readFlow(root, "nova-venda").frames[0].x).toBe(-99);
 });
+
+test("frame states survive layout saves and must include the saved hash", () => {
+  const { root } = project();
+  const frames = readFlow(root, "nova-venda").frames;
+  const states = { "": "Padrão", "venda/cliente": "Cliente" };
+  frames[1].states = states;
+  updateFlow(root, "nova-venda", { frames });
+  const saved = readFlow(root, "nova-venda");
+  expect(saved.errors).toEqual([]);
+  expect(saved.frames[1].states).toEqual(states);
+  expect(flowText(saved)).toContain("Padrão");
+  frames[1].states = { "": "Default", error: "Error" };
+  expect(() => updateFlow(root, "nova-venda", { frames })).toThrow("saved state");
+});

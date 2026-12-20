@@ -290,6 +290,7 @@ export function Canvas({
   const picked = pickedBoxes.at(-1) ?? null;
   const [zoom, setZoom] = useState(1);
   const [zoomMenu, setZoomMenu] = useState(false);
+  const [stateChoices, setStateChoices] = useState<Record<string, string>>({});
   const [resetCounts, setResetCounts] = useState<Record<string, number>>({});
   const [invalidatedSelection, setInvalidatedSelection] = useState(false);
   const [pickNav, setPickNav] = useState<{ canParent: boolean; canChild: boolean }>({ canParent: false, canChild: false });
@@ -308,6 +309,7 @@ export function Canvas({
   const [frames, setFramesState] = useState<FlowFrame[]>(flow?.frames ?? []);
   const framesRef = useRef(frames);
   const flowId = flow?.id ?? null;
+  useEffect(() => setStateChoices({}), [flowId]);
   const cameraKey = `cd-cv-camera:${flowId}`;
   /** The server copy wins unless the user is mid-drag; our own saves come back identical. */
   useEffect(() => {
@@ -972,11 +974,18 @@ export function Canvas({
     save(next, list);
   };
 
+  const displayedPage = (f: FlowFrame) => {
+    const [file, saved] = splitState(f.page);
+    const choice = stateChoices[f.id];
+    const state = f.states && typeof choice === "string" && Object.hasOwn(f.states, choice) ? choice : saved;
+    return state ? file + "#" + state : file;
+  };
+
   const openSelected = () => {
     const f = framesRef.current.find((x) => x.id === (selected ?? picked?.frame));
     if (!f) return;
     if (f.originalPage || (f.stack && f.stack.length > 1)) setOpenStackId(f.id);
-    else onOpen(f.page);
+    else onOpen(displayedPage(f));
   };
 
   const iframeFor = (id: string) => viewportRef.current?.querySelector<HTMLIFrameElement>(
@@ -985,9 +994,11 @@ export function Canvas({
 
   /** Remounts the frame's iframe at its saved page + #state, clearing any in-preview navigation, inputs, and scroll. */
   const resetFrame = (id: string) => {
+    setStateChoices((choices) => { const next = { ...choices }; delete next[id]; return next; });
     setResetCounts((counts) => ({ ...counts, [id]: (counts[id] ?? 0) + 1 }));
   };
   const resetAllFrames = () => {
+    setStateChoices({});
     setResetCounts((counts) => {
       const next = { ...counts };
       for (const f of framesRef.current) next[f.id] = (next[f.id] ?? 0) + 1;
@@ -1423,12 +1434,14 @@ export function Canvas({
               <div className="cv-canvas" ref={canvasRef}>
                 {frames.map((f) => {
                   const sel = picks.some((p) => p.frameId === f.id && !p.elementId);
+                  const shown = displayedPage(f);
+                  const state = splitState(shown)[1];
                   const stacked = !!(f.stack && f.stack.length > 1);
                   return (
                     <div
                       key={f.id}
                       data-frame={f.id}
-                      data-screen={f.page}
+                      data-screen={shown}
                       className={`frame${blocked === f.id ? " blocked" : ""}${sel ? " sel" : ""}${stacked ? " stacked" : ""}${!interact && picked?.frame === f.id ? " pick" : ""}`}
                       style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
                     >
@@ -1474,8 +1487,24 @@ export function Canvas({
                             {sharedFiles.has(splitState(f.page)[0]) && <span className="frame-badge" title="Shares the same source file with another frame">Shared</span>}
                           </>
                         )}
+                        {f.states && renaming !== f.id && (
+                          <select
+                            className="frame-state"
+                            aria-label={`State of ${frameTitle(f)}`}
+                            value={state}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value;
+                              setStateChoices((choices) => ({ ...choices, [f.id]: value }));
+                              setResetCounts((counts) => ({ ...counts, [f.id]: (counts[f.id] ?? 0) + 1 }));
+                            }}
+                          >
+                            {Object.entries(f.states).map(([hash, label]) => <option key={hash} value={hash}>{label}</option>)}
+                          </select>
+                        )}
                         <span className="frame-acts">
-                          <button type="button" title={stacked ? "Open stack viewer" : f.originalPage ? "Compare with original" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked || f.originalPage ? setOpenStackId(f.id) : onOpen(f.page)}>
+                          <button type="button" title={stacked ? "Open stack viewer" : f.originalPage ? "Compare with original" : "Open full page (Enter)"} aria-label={`Open ${frameTitle(f)}`} onClick={() => stacked || f.originalPage ? setOpenStackId(f.id) : onOpen(shown)}>
                             <Icon d="M9.5 2.5h4v4m0-4L8.5 7.5M6.5 13.5h-4v-4m0 4 5-5" />
                           </button>
                           <button type="button" title="Reset to saved state" aria-label="Reset frame to saved state" onClick={() => resetFrame(f.id)}>
@@ -1497,12 +1526,12 @@ export function Canvas({
                         onPointerDown={!interact && mode !== "comment" ? startMove(f.id, true) : undefined}
                       >
                         <iframe
-                          key={`${f.page}:${resetCounts[f.id] ?? 0}`}
+                          key={`${shown}:${resetCounts[f.id] ?? 0}`}
                           ref={registerFrame}
                           title={frameTitle(f)}
                           tabIndex={interact ? 0 : -1}
-                          src={resetCounts[f.id] ? previewPath(f.page) : undefined}
-                          data-src={previewPath(f.page)}
+                          src={resetCounts[f.id] ? previewPath(shown) : undefined}
+                          data-src={previewPath(shown)}
                           data-file={splitState(f.page)[0]}
                           onLoad={(e) => frameLoaded(e.currentTarget)}
                         />

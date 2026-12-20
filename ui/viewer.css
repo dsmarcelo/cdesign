@@ -152,6 +152,10 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 /* Phone bottom bar: always black, even with a light preview, with lighter grey controls. */
 #mdock{grid-area:2/1;display:flex;align-items:center;gap:6px;min-width:0;padding:8px 14px max(10px,calc(env(safe-area-inset-bottom,0px) - 12px));background:#000;border-top:1px solid #1a1a1a}
 .md-b{position:relative;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:0;border-radius:var(--v-r);background:var(--v-line);color:var(--v-text-2);touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:transform .1s ease-out,background .1s}
+.md-state select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px}
+.md-state:focus-within{outline:2px solid var(--acc)}
+#mdock:has(.md-state) + #lside{--state-space:42px}
+@media(max-width:360px){#mdock:has(.md-state) + #lside{--state-space:40px}}
 .md-b:active{transform:scale(.95);background:#333}
 .md-b::after{content:"";position:absolute;inset:-4px -2px}
 .md-b svg{width:16px;height:16px}

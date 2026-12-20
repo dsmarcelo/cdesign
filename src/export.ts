@@ -1,3 +1,4 @@
+import type { FlowFrame } from "./flows";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -69,7 +70,45 @@ export function exportSource(source: string, file: string) {
   try { return ts.createPrinter().printFile(transformed.transformed[0] as ts.SourceFile); } finally { transformed.dispose(); }
 }
 
-export async function exportWebsite(root: string, options: WebsiteOptions, destination?: string) {
+/** A share has one route per file, so combine the choices of repeated frames in board order. */
+function sharedStatePicker(file: string, frames: FlowFrame[] = []) {
+  const choices = new Map<string, string>();
+  let initial: string | undefined;
+  for (const frame of frames) {
+    if (frame.page.split('#')[0] !== file || !frame.states) continue;
+    initial ??= frame.page.split('#')[1] ?? '';
+    for (const [hash,label] of Object.entries(frame.states)) if (!choices.has(hash)) choices.set(hash,label);
+  }
+  if (!choices.size) return '';
+  return `<script>(()=>{
+const choices=${safeJSON([...choices])},initial=${safeJSON(choices.has('') ? '' : initial)};
+if(initial&&!location.hash){
+  const url=new URL(location.href);
+  url.hash=initial;
+  history.replaceState(history.state,'',url);
+}
+addEventListener('DOMContentLoaded',()=>{
+  const picker=document.createElement('select');
+  picker.setAttribute('aria-label','Page state');
+  picker.style.cssText='position:fixed;z-index:2147483647;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:12px;max-width:45vw;height:38px;padding:0 10px;border:1px solid #555;border-radius:10px;background:#242424;color:white;font:16px system-ui;color-scheme:dark;box-shadow:0 2px 10px #0003';
+  for(const [hash,label] of choices)picker.add(new Option(label,hash));
+  const sync=()=>{
+    const url=new URL(location.href);
+    picker.selectedIndex=choices.findIndex(([hash])=>{url.hash=hash;return url.hash===location.hash;});
+  };
+  sync();addEventListener('hashchange',sync);
+  picker.onchange=()=>{
+    const url=new URL(location.href);
+    url.hash=picker.value;
+    history.replaceState(history.state,'',url);
+    location.reload();
+  };
+  document.body.append(picker);
+});
+})();</script>`;
+}
+
+export async function exportWebsite(root: string, options: WebsiteOptions, destination?: string, frames?: FlowFrame[]) {
   root = realpathSync(root); websiteName(options.name);
   const available = websitePages(root), pages = options.pages ?? available;
   if (!pages.length || new Set(pages).size !== pages.length || pages.some(p => !available.includes(p))) throw new Error("Select existing pages from design/pages (without duplicates)");
@@ -181,7 +220,7 @@ export async function exportWebsite(root: string, options: WebsiteOptions, desti
         for (const c of n.childNodes ?? []) await walk(c);
       };
       await walk(doc);
-      html = serialize(doc).replace('<head>', `<head>${options.unlisted ? '<meta name="robots" content="noindex,nofollow">' : ''}<script>${navigationRuntime(manifest, file)}</script>`);
+      html = serialize(doc).replace('<head>', `<head>${options.unlisted ? '<meta name="robots" content="noindex,nofollow">' : ''}<script>${navigationRuntime(manifest, file)}</script>${options.unlisted ? sharedStatePicker(file, frames) : ''}`);
       await put(routes[file] + 'index.html', html);
       if (file === options.start) await put(`/${options.name}/index.html`, html);
     }

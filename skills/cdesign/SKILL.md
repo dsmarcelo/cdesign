@@ -31,7 +31,7 @@ Group related pages by feature or screen type under design/pages/ (for example, 
 The viewer opens on a free canvas. Each tab across the top is one flow; its pages sit on the canvas as live frames the user drags, resizes and arranges freely. **Design** mode selects and comments on elements and moves frames; **Preview** (`P`) makes every frame interactive (scroll, click, type). Opening a frame shows the page by itself (full page); `Esc` returns to the canvas.
 
 **Files**
-- `design/pages/**`: the real screens. Put a page in a flow as a frame. For a dialog, sheet, drawer, filter overlay or other state of a page, show it on the page it opens from (see **Page states in the URL hash** below) and point the frame at `page.tsx#state`, e.g. `design/pages/vendas/nova-venda.tsx#venda/cliente`. Only when a component has no host page yet, use its `Preview` export or preview sidecar as the frame's `page`. The **Files** view holds the project-wide preview inventory.
+- `design/pages/**`: the real screens. Put a page in a flow as a frame. For a dialog, sheet, drawer, filter overlay or other state of a page, show it on the page it opens from (see **Page states in the URL hash** below) and offer it in the state selector or point a dedicated frame at `page.tsx#state`, e.g. `design/pages/vendas/nova-venda.tsx#venda/cliente`. Only when a component has no host page yet, use its `Preview` export or preview sidecar as the frame's `page`. The **Files** view holds the project-wide preview inventory.
 - `design/flows/<id>.json`: one file per tab. `id` = lowercase letters, digits, dashes. The viewer writes `x`, `y`, `w`, `h` when the user moves or resizes a frame, so read the file before editing it and keep positions you did not mean to change:
 ```json
 { "title": "Nova venda", "description": "Da lista de vendas à confirmação.",
@@ -45,6 +45,7 @@ The viewer opens on a free canvas. Each tab across the top is one flow; its page
 - Order frames in reading order (entry screen first, left to right). There are no arrows: the arrangement on the canvas is the flow.
 
 **Page states in the URL hash**
+- For meaningful variations of one screen (loading, empty results, validation errors or an open dialog), add a `states` field to the frame in `design/flows/<id>.json` after placing it. For example, `"states": {"": "Padrão", "enviando": "Enviando", "erro": "Código incorreto"}`. Use labels in the product language. Include at least two choices and the saved hash from `page`. Keys omit `#` and whitespace, and `""` means no hash. Render each choice from `location.hash` on load. The canvas shows a selector above that frame. On phones, tap the sliders between Play and chat. Shared flow links show a selector at the bottom of the page. Repeated frames share one published page, so use consistent labels for each hash. Update existing links to publish changes. Choosing a state reloads just that preview, and Reset restores the saved URL. Omit `states` on ordinary screens. Keep the selector out of the page source. Use separate frames when side-by-side review matters.
 - A frame's `page` may end in `#state`. cdesign validates the file before `#` and loads the frame with that URL hash; it does not open anything itself. The page must read `location.hash` on load (and on `hashchange`/`popstate`) and render the state, otherwise the frame silently shows the plain page and `flows check` still passes.
 - Make overlays hash-driven rather than local state: opening one writes the hash (`history.pushState`, so Back closes it), closing removes it. Use segments joined by `/`, innermost last, each `name` or `name=arg`: `#produto=p3/estoque=p3` is the stock dialog over the product sheet. Name states in the product's language, and let a missing arg mean "the first item" so frames need no real ids. Reuse the project's hash-route helper if it has one (look for `location.hash` in `design/components/shared/`); otherwise add one small shared hook and document its format in its header.
 - A state opened directly by link must show content: if it needs data the user would have entered first (items in a cart, a customer with addresses), fill sample data when the page opens on that hash with an empty draft. Never write to persistent demo data from a link.
@@ -58,7 +59,7 @@ Run `cdesign flows check`, then review the tab in the viewer. The user can selec
 |---|---|
 | Added a screen to a flow | `flows add <id> <page>`, `flows check` |
 | Added a variation to an existing frame | `flows stack <id> <frame-id> <page> [--title t]`, `flows check` |
-| Added a dialog/sheet state | make the page open it from its URL hash, `flows add <id> page.tsx#state`, `shot page.tsx#state` |
+| Added a dialog/sheet state | make the page open it from its URL hash, add it to the frame’s `states`, `shot page.tsx#state` |
 | Renamed or moved a page | update every frame that points to it, `flows check` |
 | Removed a screen | `flows rm <id> <frame>` |
 

@@ -342,3 +342,4 @@ html[data-theme=dark] .sv-thumb-inner{background:#111}
 .flow-save button{font:inherit;padding:2px 8px;border-radius:6px;border:1px solid currentColor;background:none;color:inherit;cursor:pointer}
 .conn-status{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:100;padding:6px 12px;border-radius:8px;font-size:12px;background:#c2410c;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;max-width:calc(100vw - 32px)}
 .flow-mark{margin-left:4px;color:#c2410c;font-weight:700}
+.frame-state{flex:0 1 auto;min-width:4em;max-width:45%;font:inherit;color:var(--v-text);background:var(--v-panel,#282828);border:1px solid var(--v-line,#555);border-radius:.45em;padding:.12em .35em;cursor:pointer;text-overflow:ellipsis}

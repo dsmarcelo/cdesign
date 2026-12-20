@@ -31,6 +31,14 @@ test.skipIf(!chrome)('browser: standalone navigation, hooks, storage isolation, 
   const ev=async(expression:string)=>{const r=await cmd('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description);return r.result.value;};
   const navigate=async(url:string,selector:string)=>{await cmd('Page.navigate',{url});await until(()=>ev(`document.readyState==='complete' && !!document.querySelector(${JSON.stringify(selector)}) && window.__cdReady!==false`));};
   await cmd('Page.enable');
+  const shared=await exportWebsite(root,{name:'shared',start:'design/pages/Home.tsx',unlisted:true},join(root,'.cdesign/shared'),
+    [{id:'home',page:'design/pages/Home.tsx',x:0,y:0,w:390,h:844,states:{'':'Default',empty:'Empty'}}]);
+  const preview=previewWebsite(shared.directory);
+  try{
+    await navigate('http://127.0.0.1:'+preview.port+'/shared/','select[aria-label="Page state"]');
+    await ev("document.querySelector('select').selectedIndex=1;document.querySelector('select').dispatchEvent(new Event('change'))");
+    await until(()=>ev("location.hash==='#empty' && document.readyState==='complete' && document.querySelector('select')?.value==='empty'"));
+  }finally{preview.stop(true);}
   await navigate(base+'/demo/','#count');
   expect(await ev("getComputedStyle(document.querySelector('#count')).padding")).toBe('16px');
   expect(await ev("document.querySelector('[data-cd-file]')===null")).toBe(true);

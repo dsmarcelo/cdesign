@@ -70,12 +70,17 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       const phonePage = (name: string) => `<style>body{margin:0}</style><main style="height:100vh;display:flex;flex-direction:column"><h1>${name}</h1><button id="cta" style="margin-top:auto;height:56px">Continue</button></main>`;
       for (const name of ["Cart", "Payment", "Edit"]) put(`design/pages/${name}.html`, phonePage(name));
       put("design/flows/other.json", JSON.stringify({title: "Other", frames: [{id: "cart", page: "design/pages/Cart.html", x: 0, y: 0, w: 402, h: 874}]}));
-      put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
+      put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), states: i ? undefined : {"": "Default", empty: "Empty"}, title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
       const saleFile = readFileSync(join(root, "design/flows/sale.json"), "utf8");
       // Touch canvas: tablets keep it (phones open pages full-screen, checked at the end).
       await cmd("Emulation.setDeviceMetricsOverride", {width: 768, height: 1024, deviceScaleFactor: 2, mobile: true});
       await cmd("Emulation.setTouchEmulationEnabled", {enabled: true, maxTouchPoints: 5});
       await navigate("/#flow:sale", "#map .frame iframe");
+      expect(await ev("document.querySelectorAll('.frame-state').length")).toBe(1);
+      await ev(`(() => { const s = document.querySelector('.frame-state'); s.value = 'empty'; s.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+      await until(() => ev(`document.querySelector('[data-frame="cart"] iframe').contentWindow.location.hash === '#empty'`));
+      await ev(`document.querySelector('[data-frame="cart"] [title="Reset to saved state"]').click()`);
+      await until(() => ev(`document.querySelector('.frame-state').value === '' && document.querySelector('[data-frame="cart"] iframe').contentWindow.location.hash === ''`));
       const key = (key: string, code: string, shiftKey = false) => ev(`window.dispatchEvent(new KeyboardEvent("keydown", ${JSON.stringify({key, code, shiftKey, cancelable: true})}))`);
       const scale = async () => Number(await ev(`document.querySelector('.cv-canvas').style.transform.match(/scale\\(([^)]+)\\)/)?.[1]`));
       const camera = () => ev("document.querySelector('.cv-position').style.translate");
@@ -175,7 +180,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
           const t = document.querySelector('.cv-toolbar'), r = t.getBoundingClientRect();
           const shown = [...t.querySelectorAll('button')].filter(b => b.offsetWidth).map(b => b.getAttribute('aria-label'));
           return {fits: t.scrollWidth <= t.clientWidth && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, shown};
-        })()`)).toEqual({fits: true, shown: ["Select", "Hand", "Comment", "Phone: iPhone 18 · 402×874", "Tablet: Tablet · 768×1024", "Desktop: Desktop · 1440×900", "Fit selected frame"]});
+        })()`)).toEqual({fits: true, shown: ["Select", "Hand", "Comment", "Phone: iPhone 18 · 402×874 (1)", "Tablet: Tablet · 768×1024 (2)", "Desktop: Desktop · 1440×900 (3)", "Undo layout", "Redo layout", "Remove selected frames", "Fit selected frame"]});
         // Fit needs a selected frame; a later frame is reached and fitted by name from the menu's More options.
         expect(await ev(`document.querySelector('.cv-toolbar [aria-label="Fit selected frame"]').disabled`)).toBe(true);
         await click('.cv-menu-btn');
@@ -223,6 +228,13 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       expect(await ev(`(() => { const d = document.querySelector('#mdock').getBoundingClientRect(), f = document.querySelector('#fr').getBoundingClientRect(), c = document.querySelector('#lside').getBoundingClientRect();
         return {bottom: Math.round(d.bottom) === innerHeight, above: f.bottom <= d.top + 1, wide: f.width >= 380, pill: c.top >= d.top && c.right <= innerWidth && c.left > 80, black: getComputedStyle(document.querySelector('#mdock')).backgroundColor}; })()`))
         .toEqual({bottom: true, above: true, wide: true, pill: true, black: "rgb(0, 0, 0)"});
+      expect(await ev(`(() => {
+        const mode = document.querySelector('#mdock-mode').getBoundingClientRect();
+        const picker = document.querySelector('#mdock select').getBoundingClientRect();
+        return mode.right <= picker.left && picker.right <= document.querySelector('#lside').getBoundingClientRect().left && picker.width >= 36;
+      })()`)).toBe(true);
+      await ev(`(() => { const s = document.querySelector('#mdock select'); s.value = 'empty'; s.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+      await until(() => ev(`document.querySelector('#fr').contentWindow.location.hash === '#empty'`));
       // The menu is a bottom sheet listing the flow's screens; a screen opens full-screen and closes the sheet.
       await click("#mdock-menu");
       await until(() => ev(`document.querySelector('#project-tools').matches(':popover-open')`));
@@ -231,6 +243,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
         .toEqual([["1Cart", "page"], ["2Payment", null], ["3Edit", null]]);
       await ev(`[...document.querySelectorAll('#project-tools .pt-screen')][1].click()`);
       await until(() => ev(`location.hash === "#design/pages/Payment.html" && !document.querySelector('#project-tools').matches(':popover-open') && document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent === "Payment"`));
+      expect(await ev("!!document.querySelector('#mdock select')")).toBe(false);
       // Another flow from the menu opens its first screen.
       await click("#mdock-menu");
       await ev(`[...document.querySelectorAll('#project-tools [role=menuitem]')].find(b => b.textContent.startsWith("Other")).click()`);

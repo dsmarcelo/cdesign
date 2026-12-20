@@ -98,7 +98,7 @@ test('shared flows publish only the flow pages, neutralize other page links and 
  a.put('design/pages/page.html','<a href="./Home.tsx">Home</a><a href="./Secret.tsx">Secret</a><h1>Plain</h1>');
  a.put('design/prototype/x.tsx','export default ()=> <h1>Proto</h1>');
  const frame=(page:string,x:number)=>({page,x,y:0,w:402,h:874});
- a.put('design/flows/checkout.json',JSON.stringify({title:'Checkout',frames:[frame('design/pages/Home.tsx',0),frame('design/pages/Other.tsx#sheet',500),frame('design/pages/Home.tsx#menu',1000),frame('design/pages/page.html',1500)]}));
+ a.put('design/flows/checkout.json',JSON.stringify({title:'Checkout',frames:[{...frame('design/pages/Home.tsx',0),states:{'':'Default',empty:'Empty cart'}},frame('design/pages/Other.tsx#sheet',500),{...frame('design/pages/Home.tsx#menu',1000),states:{menu:'Open menu',empty:'Duplicate label'}},frame('design/pages/page.html',1500)]}));
  a.put('design/flows/proto.json',JSON.stringify({title:'Proto',frames:[frame('design/prototype/x.tsx',0)]}));
  a.put('design/flows/empty.json',JSON.stringify({title:'Empty',frames:[]}));
  a.put('design/flows/broken.json','{');
@@ -112,6 +112,7 @@ test('shared flows publish only the flow pages, neutralize other page links and 
  expect(readFileSync(join(a.root,'design/cdesign.json'),'utf8')).toBe(config);
  const site=join(publisher.root,'sites',first.name);
  const html=readFileSync(join(site,'index.html'),'utf8');
+ expect(html).toContain('Empty cart');expect(html).toContain('Open menu');expect(html).not.toContain('Duplicate label');expect(readFileSync(join(site,'Other/index.html'),'utf8')).not.toContain('Empty cart');
  expect(html).toContain('noindex');expect(html).toContain('unlisted=true');expect(readFileSync(join(site,'Home/index.html'),'utf8')).toBe(html);
  expect(existsSync(join(site,'Other/index.html'))).toBe(true);expect(existsSync(join(site,'page/index.html'))).toBe(true);expect(existsSync(join(site,'Secret'))).toBe(false);
  const {projectFiles}=await import('../src/project');
