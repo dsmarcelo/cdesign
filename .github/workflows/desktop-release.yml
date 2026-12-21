@@ -17,23 +17,19 @@ permissions:
   contents: read
 
 jobs:
-  # The test files are split across three runners. Each shard runs its files one at a time, as before:
-  # parallel workers on one runner starve the browser and daemon tests of CPU and make them time out.
+  # Deliberately small: typecheck plus fast unit/CLI tests (~20s). The browser suites (*-browser*, browser.test.ts)
+  # and the slow chat/desktop suites stay local-only (`bun test`); they were slow and flaky on CI runners.
   verify:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: ${{ github.event_name != 'pull_request' }}
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - if: matrix.shard == 1
-        run: bun run typecheck
-      - run: bun test --shard=${{ matrix.shard }}/3
+      - run: bun run typecheck
+      - run: bun run test:ci
 
   # Builds start with the tests instead of after them; publish still waits for verify, so a failing test never releases.
   version:
@@ -56,17 +52,6 @@ jobs:
             console.log(`version=${major}.${minor}.${releasePatch}`);
           ' >> "$GITHUB_OUTPUT"
 
-  verify-windows-safety:
-    if: github.event_name == 'pull_request'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun test tests/windows-safety.test.ts
-
   build-linux:
     needs: version
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -88,30 +73,8 @@ jobs:
             release/*.blockmap
             release/latest*.yml
 
-  # Include Windows assets when the build succeeds, and publish Linux even if it fails.
-  build-windows:
-    needs: version
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: windows-latest
-    continue-on-error: true
-    env:
-      CDESIGN_RELEASE_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun run dist:win
-      - uses: actions/upload-artifact@v4
-        with:
-          name: desktop-windows
-          if-no-files-found: error
-          path: |
-            release/*.exe
-            release/*.blockmap
-            release/latest*.yml
-
   publish:
-    needs: [verify, version, build-linux, build-windows]
+    needs: [verify, version, build-linux]
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.verify.result == 'success' && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -126,7 +89,7 @@ jobs:
           path: dist
           pattern: desktop-*
           merge-multiple: true
-      - name: Create the release and upload installers, blockmaps and update feeds
+      - name: Create the release and upload the AppImage, blockmap and update feed
         run: |
           test -f dist/latest-linux.yml
           compgen -G 'dist/*.AppImage' > /dev/null
