@@ -38,6 +38,13 @@ export const FRAME_PRESETS: Record<string, [number, number]> = {
   "Desktop": [1440, 900],
 };
 
+/** Frame size toggle presets, smallest to largest; each entry names a FRAME_PRESETS key. */
+export const SIZE_BUTTONS = [
+  ["iPhone 18", "Phone", "M5 2h6v12H5zM7.5 12h1"],
+  ["Tablet", "Tablet", "M3.5 2h9v12h-9zM7.5 12h1"],
+  ["Desktop", "Desktop", "M2 3h12v8H2zM6 13.5h4"],
+] as const;
+
 export type ViewerMode = null | "select" | "comment";
 export type BoardElement = {
   page: string;
@@ -82,6 +89,32 @@ export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 
 export type StackItem = { page: string; title?: string; rationale?: string };
+export type ToastAction = { label: string; onClick: () => void };
+export type UndoState = {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undoId: string | null;
+  redoId: string | null;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  undoKind: string | null;
+  redoKind: string | null;
+};
+export const EMPTY_UNDO: UndoState = {
+  canUndo: false,
+  canRedo: false,
+  undoCount: 0,
+  redoCount: 0,
+  undoId: null,
+  redoId: null,
+  undoLabel: null,
+  redoLabel: null,
+  undoKind: null,
+  redoKind: null,
+};
+
 export type FlowFrame = { states?: Record<string, string>; id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 export type FlowsData = { flows: Flow[] };

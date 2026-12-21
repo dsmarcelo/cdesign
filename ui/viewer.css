@@ -72,8 +72,11 @@ select{background:var(--panel);color:inherit;border:1px solid var(--line);border
 body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-dialog):not(#setup-dialog){display:none}
 #pick h2{margin:0 0 8px;font-size:16px} #pick .f{border:1px solid var(--line);color:var(--v-text)} #pick small{color:var(--mut)}
 .tunnel-status{min-width:0;color:var(--mut);font-size:12px;overflow-wrap:anywhere} .tunnel-status a{color:inherit}
-#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;background:var(--v-text);color:#111;padding:8px 14px;border-radius:var(--v-r);opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;background:var(--v-text);color:#111;padding:8px 14px;border-radius:var(--v-r);opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw;display:flex;align-items:center;gap:10px}
 #toast.on{opacity:1}
+#toast.on.has-action{pointer-events:auto;padding-right:8px}
+#toast .toast-btn{flex:none;background:#111;color:var(--v-text);border:0;border-radius:calc(var(--v-r) - 2px);padding:4px 10px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;line-height:1.2}
+#toast .toast-btn:hover{opacity:.88}
 .update-app[hidden],.install-app[hidden]{display:none}
 .update-app,.install-app{flex:none;white-space:nowrap}
 .desktop-update-text{font-size:12px;color:var(--mut);max-width:42ch}.desktop-update-text[data-alert]{color:#f87171}

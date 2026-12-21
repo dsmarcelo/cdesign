@@ -11,6 +11,8 @@ export type Shortcut = { id: string; scope: Scope; label: string; keys: string[]
 export const SHORTCUTS: Shortcut[] = [
   { id: "palette.open", scope: "global", label: "Search and commands", keys: ["mod+k"] },
   { id: "palette.shortcuts", scope: "global", label: "Keyboard shortcuts", keys: ["?"] },
+  { id: "global.redo", scope: "global", label: "Redo last change", keys: ["mod+shift+z", "mod+y"] },
+  { id: "global.undo", scope: "global", label: "Undo last change", keys: ["mod+z"] },
   { id: "sidebar.toggle", scope: "global", label: "Hide or show the sidebar", keys: ["mod+b"] },
   { id: "map.toggle", scope: "global", label: "Switch between canvas and page", keys: ["m"] },
   { id: "page.comment", scope: "page", label: "Comment tool", keys: ["c"] },

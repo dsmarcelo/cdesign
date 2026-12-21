@@ -20,7 +20,8 @@ import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
 import { PREVIEW_EDIT_PROMPT, PREVIEW_TOO_LARGE, parsePreviewEdits, previewCopy, previewTurns, writePreviewEdits } from "./review-preview-edits";
 import { loadReviews, removeReview, saveReview } from "./review-store";
-import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
+import { sourceFramesCurrent, createReviewVariants, discardVariant, isolatedVariantSource, promoteVariant, sourceTagMapping, stagedVariantEntry, variantDir, variantFoldersInFrames, variantSourceTarget, variantTarget, takesPublished, takesInputsCurrent, type TakesRecipe } from "./review-variants";
+import { captureFiles, recordFileUndo, undoState } from "./undo";
 import { ALTERNATIVES_PROMPT, DEFAULT_ALTERNATIVES, IMPLEMENT_PROMPT, MAX_ALTERNATIVES, NOTE_SIZE, NOTES_PROMPT, previewPending, RESPONSIVE_NOTE, PROPOSAL_FIELDS, REFINE_PROMPT, REVIEW_CATEGORIES, versionPreviewPending, REVIEW_PROMPT, SUGGESTIONS_PROMPT, type ApplyPlan, type ApplyReport, type ReviewAction, type ReviewCategory, type ReviewProgress, type ReviewEvidence as CapturedFrame, type ReviewFinding, type ReviewFrame, type ReviewGenerated, type ReviewNote, type ReviewPreview, type ReviewProposal, type ReviewSession, type ReviewVersion } from "./review-contract";
 
 /** Each take gets its own direction, so the agent produces visibly different screens rather than five copies. */
@@ -1300,7 +1301,9 @@ export class DesignReview {
       // HTML component normalization changes columns as well. Use the renderer's source tags for rebasing.
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
+      const beforeFiles = captureFiles(this.root, plans.map((p) => p.file));
       const revisions = commitReviewEdits(this.root, plans, s.sources, inputs, this.ignore(s));
+      recordFileUndo(this.root, { label: `Applied ${accepted.length} review ${accepted.length === 1 ? "fix" : "fixes"}`, kind: "review", before: beforeFiles });
       const appliedIds = accepted.map((f) => f.id);
       const skippedIds = s.findings.filter((f) => f.decision === "accepted" && (!f.operation || f.refining)).map((f) => f.id);
       for (const f of accepted) f.decision = "applied";
@@ -1760,6 +1763,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const folders = [...new Set([frame.page, ...(frame.stack ?? []).map((s) => s.page)].map((p) => variantDir(baseFile(p))).filter((d): d is string => Boolean(d)))];
     if (!folders.length) throw bad("Only takes and duplicates can be discarded.");
     if (this.chat.busy) throw stale("Wait for the agent to finish before discarding a take.");
+    const before = captureFiles(this.root, [flow.file], folders);
     // Discard generated alternatives without removing the source or other board pages.
     const frames = flow.frames.filter(f => f !== frame);
     if (frame.originalPage && frame.stack?.some(item => item.page === frame.originalPage)) {
@@ -1772,7 +1776,9 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page })), ...(fr.originalPage ? [{ ...fr, page: fr.originalPage }] : [])]));
     for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
-    return { frames: next.frames };
+    const label = frame.title || baseFile(frame.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
+    recordFileUndo(this.root, { label: `Discarded stack "${label}"`, kind: "discard", before });
+    return { frames: next.frames, undo: undoState(this.root) };
   }
 
   /** Promote a chosen variant onto the original design files, collapse the stack, and delete unreferenced copies. */
@@ -1788,7 +1794,12 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (page === frame.originalPage || !variantDir(baseFile(page))) throw bad("Choose a generated variant to replace the original.");
     if (this.chat.busy) throw stale("Wait for the agent to finish before replacing the original.");
 
-    const updatedFiles = promoteVariant(this.root, page);
+    const before = captureFiles(this.root, [flow.file], variantFoldersInFrames(flow.frames));
+    const updatedFiles = promoteVariant(this.root, page, (target) => {
+      if (!before.has(target)) {
+        for (const [k, v] of captureFiles(this.root, [target])) before.set(k, v);
+      }
+    });
     const keep = frame.stack?.filter((item) => !variantDir(baseFile(item.page)) || item.page === frame.originalPage) ?? [];
     const replacement: FlowFrame = {
       ...frame,
@@ -1799,7 +1810,10 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const frames = flow.frames.map((f) => (f === frame ? replacement : f));
     const next = updateFlow(this.root, flowId, { frames, placementVersion: placementVersion(flow.frames) });
     this.matches.clear();
-    return { frames: next.frames, updatedFiles };
+    const chosen = frame.stack?.find((item) => item.page === page);
+    const chosenLabel = chosen?.title || baseFile(page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || "variant";
+    recordFileUndo(this.root, { label: `Replaced original with "${chosenLabel}"`, kind: "replace", before, extraAfterPaths: updatedFiles });
+    return { frames: next.frames, updatedFiles, undo: undoState(this.root) };
   }
 
   private mapVariantPick(frame: ReviewEvidence, pick: ReviewPick): ReviewPick {
@@ -1900,7 +1914,9 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       return { file: node.file, cdId: node.cdId, uses: node.uses, scope: hit.scope, changes: active.last.changes };
     });
     const plans = planReviewEdits(this.root, requests, active.check.source);
+    const beforeFiles = captureFiles(this.root, plans.map((p) => p.file));
     const changes = commitReviewEdits(this.root, plans, active.check.source, undefined, active.check.ignore);
+    recordFileUndo(this.root, { label: `Cross-applied change to ${requests.length} ${requests.length === 1 ? "site" : "sites"}`, kind: "review", before: beforeFiles });
     this.matches.clear();
     const exact = parseNodeId(active.last.nodeId)!;
     const identityFiles = [active.last.file, active.last.nodeFile, ...exact[2].map((u) => u.replace(/:\d+:\d+$/, ""))];
