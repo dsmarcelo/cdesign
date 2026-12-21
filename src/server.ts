@@ -15,9 +15,11 @@ import { applyTokenEdit, colorTokens, previewTokenEdit, queryTokens, sizeTokens,
 import { checkWebsite, clearPublishStage, publishStage, stagedPublisher } from "./readiness";
 import { applyEdit, editInfo } from "./edit";
 import { historyState, newHistory, record, step, type History } from "./history";
+import { captureFiles, recordBufferUndo, recordCommentUndo, recordFileUndo, stepUndo, undoState } from "./undo";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
 import { componentCatalog } from "./catalog";
-import { listFlows, createFlow, updateFlow, deleteFlow } from "./flows";
+import { listFlows, readFlow, createFlow, updateFlow, deleteFlow, FLOWS_DIR } from "./flows";
+import { variantFoldersInFrames } from "./review-variants";
 import { createStarterPage } from "./starter";
 import { diagnose } from "./diagnose";
 import { PREVIEW_HOST, siteResponse } from "./review-sites";
@@ -105,6 +107,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       }
     }
   };
+  const pushUndo = (p: Project) => push(p, "undo:" + JSON.stringify(undoState(p.root)));
   const drop = (p: Project, c: ReadableStreamDefaultController) => {
     p.clients.delete(c);
     const id = p.tabOf.get(c);
@@ -526,8 +529,13 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const { root } = project;
     if (p === "/__cd/diagnostics" && req.method === "GET") return json(await diagnose(root));
     if (p === "/__cd/starter" && req.method === "POST") {
-      try { return json(createStarterPage(root)); }
-      catch (e) { return json({ error: (e as Error).message }, 409); }
+      try {
+        const before = captureFiles(root, [], [FLOWS_DIR]);
+        const res = createStarterPage(root);
+        recordFileUndo(root, { label: `Created starter page ${basename(res.page)}`, kind: "starter", before, extraAfterPaths: [res.page], extraAfterDirs: [FLOWS_DIR] });
+        pushUndo(project);
+        return json(res);
+      } catch (e) { return json({ error: (e as Error).message }, 409); }
     }
     lastActive = Date.now();
     const tab = (id: string) => project!.tabs.get(id) ?? (project!.tabs.set(id, { file: null, at: 0, selection: null, selections: [] }), project!.tabs.get(id)!);
@@ -563,9 +571,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "options") return json({ actions: review.actions(id, body) });
           if (action === "rank") return json({ actions: await review.rankActions(id, body) });
           if (action === "action") return json(await review.action(origin, id, body));
-          if (action === "discard") return json(review.discard(id, body));
-          if (action === "replace") return json(review.replace(id, body));
-          if (action === "cross-apply") return json(await review.crossApply(origin, id, body?.targets, body?.liveStates));
+          if (action === "discard") { const res = review.discard(id, body); pushUndo(project); return json(res); }
+          if (action === "replace") { const res = review.replace(id, body); pushUndo(project); return json(res); }
+          if (action === "cross-apply") { const res = await review.crossApply(origin, id, body?.targets, body?.liveStates); pushUndo(project); return json(res); }
           if (action === "decide") return json(review.decide(id, body));
           if (action === "preview") return json(review.previewFinding(id, body));
           if (action === "close") {
@@ -577,7 +585,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "alternatives") return json(review.alternatives(id, body), 202);
           if (action === "select") return json(review.select(id, body));
           if (action === "refine") return json(review.refine(id, body), 202);
-          if (action === "apply") return json(await review.apply(origin, id, body));
+          if (action === "apply") { const res = await review.apply(origin, id, body); pushUndo(project); return json(res); }
         }
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : String(e) }, e instanceof ChatError ? e.status : 422);
@@ -730,7 +738,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       }
       const name = basename(b.file, ".tsx");
       try {
+        const before = captureFiles(root, [b.file]);
         const res = saveGeneratedPreview(root, b.file, name, cleanProps);
+        recordFileUndo(root, { label: `Updated preview for ${name}`, kind: "preview", before, extraAfterPaths: [res.previewFile] });
+        pushUndo(project);
         return json({ ok: true, ...res });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -743,9 +754,34 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const m = p.match(/^\/__cd\/flows(?:\/([a-z0-9-]+)(\/delete)?)?$/);
       if (!m) return json({ error: "not found" }, 404);
       try {
-        if (!m[1]) return json({ flow: createFlow(root, typeof b.title === "string" ? b.title : "Untitled") });
-        if (m[2]) { deleteFlow(root, m[1]); return json({ ok: true }); }
-        return json({ flow: updateFlow(root, m[1], b) });
+        if (!m[1]) {
+          const title = typeof b.title === "string" ? b.title : "Untitled";
+          const flow = createFlow(root, title);
+          recordFileUndo(root, { label: `Created tab "${flow.title}"`, kind: "flow", before: new Map(), extraAfterPaths: [flow.file] });
+          pushUndo(project);
+          return json({ flow });
+        }
+        if (m[2]) {
+          const cur = existsSync(join(root, FLOWS_DIR, `${m[1]}.json`)) ? readFlow(root, m[1]) : null;
+          const before = cur ? captureFiles(root, [cur.file], variantFoldersInFrames(cur.frames)) : new Map();
+          deleteFlow(root, m[1]);
+          if (cur) {
+            recordFileUndo(root, { label: `Deleted tab "${cur.title}"`, kind: "flow", before });
+            pushUndo(project);
+          }
+          return json({ ok: true });
+        }
+        const cur = existsSync(join(root, FLOWS_DIR, `${m[1]}.json`)) ? readFlow(root, m[1]) : null;
+        const before = cur ? captureFiles(root, [cur.file], variantFoldersInFrames(cur.frames)) : new Map();
+        const flow = updateFlow(root, m[1], b);
+        if (cur) {
+          const label = b.title !== undefined && b.frames === undefined
+            ? `Renamed tab to "${flow.title}"`
+            : "Updated canvas layout";
+          recordFileUndo(root, { label, kind: "flow", before });
+          pushUndo(project);
+        }
+        return json({ flow });
       } catch (e) { return json({ error: (e as Error).message, ...((e as { conflict?: boolean }).conflict ? { conflict: true } : {}) }, (e as { conflict?: boolean }).conflict ? 409 : 400); }
     }
     if (p === "/__cd/style-options") {
@@ -778,7 +814,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const body = await req.json().catch(() => null);
       if (!body || typeof body.section !== "string" || typeof body.name !== "string") return json({ ok: false, error: "Invalid token edit request" }, 400);
       return serialEdit(project, () => {
+        const before = captureFiles(root, ["design/tailwind.css", "design/tokens.json", "design/tokens.css"]);
         const r = applyTokenEdit(root, body);
+        if (r.ok) {
+          recordFileUndo(root, { label: `Edited token ${body.section}/${body.name}`, kind: "token", before });
+          pushUndo(project);
+        }
         return json(r, r.ok ? 200 : (r as { code?: string }).code === "conflict" ? 409 : 400);
       });
     }
@@ -793,6 +834,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         try { r = applyEdit(root, body); } catch (e) { r = { ok: false as const, reason: String((e as Error).message) }; }
         if (!r.ok) return json(r, r.code === "conflict" ? 409 : 422);
         const id = record(project.history, r.file, r.before, r.after);
+        recordBufferUndo(root, { label: `Edited ${basename(r.file)}`, kind: "edit", changes: [{ path: r.file, before: r.before, after: r.after }] });
+        pushUndo(project);
         return json({ ok: true, file: r.file, hash: r.hash, ...historyState(project.history), id });
       });
     }
@@ -803,6 +846,26 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const want = typeof body?.id === "string" ? body.id : null;
       return serialEdit(project, () => {
         const r = step(root, project.history, hist[1] as "undo" | "redo", want, !!hist[2]);
+        return json(r.body, r.status);
+      });
+    }
+    /** Unified project undo/redo for files, flows, stacks, tokens, edits and comments; see undo.ts. */
+    if (p === "/__cd/undo" && req.method === "GET") return json(undoState(root));
+    if ((p === "/__cd/undo" || p === "/__cd/redo") && req.method === "POST") {
+      const dir = p.endsWith("/undo") ? "undo" : "redo";
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; force?: unknown };
+      const id = typeof body?.id === "string" ? body.id : null;
+      const force = body?.force === true;
+      return serialEdit(project, () => {
+        const r = stepUndo(root, dir, { id, force });
+        if (r.flowsChanged) push(project, "flows");
+        if (r.commentsChanged) push(project, "comments");
+        if (r.filesChanged) {
+          invalidateReact(root);
+          project.rev++;
+          push(project, "reload:" + JSON.stringify({ rev: project.rev, keep: [] }));
+        }
+        pushUndo(project);
         return json(r.body, r.status);
       });
     }
@@ -841,7 +904,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           ctrl = c;
           pr.clients.add(c);
           if (tabId) pr.tabOf.set(c, tabId);
-          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\ndata: rev:${pr.rev}\n\n`));
+          c.enqueue(enc.encode(`: hi\n\ndata: instance:${instance}\n\ndata: rev:${pr.rev}\n\ndata: undo:${JSON.stringify(undoState(pr.root))}\n\n`));
         },
         cancel() {
           drop(pr, ctrl);
@@ -939,7 +1002,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         ...(typeof b.tag === "string" && b.tag.trim() ? { tag: b.tag.trim().slice(0, 80) } : {}),
         ...(typeof b.targetText === "string" && b.targetText.trim() ? { targetText: b.targetText.trim().slice(0, 120) } : {}),
       };
+      const beforeComments = readComments(root);
       update(root, (l) => l.push(c));
+      recordCommentUndo(root, "Added comment", beforeComments, readComments(root));
+      pushUndo(project);
       push(project, "comments");
       return json(c, 201);
     }
@@ -955,12 +1021,17 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       } catch { /* empty body: queue all unclaimed drafts */ }
       let n = 0;
       const claims = reviewOf(project).claims();
+      const beforeComments = readComments(root);
       update(root, (l) => l.forEach((c) => {
         if (c.status === "draft" && !claims.has(c.id) && (!ids || ids.has(c.id))) {
           c.status = "queued";
           n++;
         }
       }));
+      if (n > 0) {
+        recordCommentUndo(root, `Queued ${n} ${n === 1 ? "comment" : "comments"}`, beforeComments, readComments(root));
+        pushUndo(project);
+      }
       push(project, "comments");
       return json({ queued: n });
     }
@@ -977,6 +1048,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (!text) return json({ error: "Comment text is required" }, 400);
         let status = 200;
         let updated: Comment | null = null;
+        const beforeComments = readComments(root);
         update(root, (l) => {
           const c = l.find((x) => x.id === id);
           if (!c) { status = 404; return; }
@@ -986,6 +1058,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         });
         if (status === 404) return json({ error: "Comment not found" }, 404);
         if (status === 409) return json({ error: "Only draft or queued comments can be edited" }, 409);
+        recordCommentUndo(root, "Edited comment", beforeComments, readComments(root));
+        pushUndo(project);
         push(project, "comments");
         return json(updated);
       }
@@ -997,6 +1071,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       try { snippet = sourceSnippet(root, file, cdId); } catch {}
       if (!snippet) return json({ error: `No element found at ${file}:${cdId}` }, 400);
       let updated: Comment | null = null;
+      const beforeComments = readComments(root);
       update(root, (l) => {
         const c = l.find((x) => x.id === id);
         if (!c) return;
@@ -1016,6 +1091,8 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         updated = { ...c };
       });
       if (!updated) return json({ error: "Comment not found" }, 404);
+      recordCommentUndo(root, "Reattached comment", beforeComments, readComments(root));
+      pushUndo(project);
       push(project, "comments");
       return json(updated);
     }
@@ -1024,6 +1101,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (m && req.method === "POST") {
       const claims = reviewOf(project).claims();
       if (claims.has(m[1])) return json({ error: "Comment is claimed by an active review" }, 409);
+      const beforeComments = readComments(root);
       update(root, (l) => {
         const i = l.findIndex((c) => c.id === m[1]);
         if (i < 0) return;
@@ -1033,6 +1111,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (m[2] === "open") delete l[i].resolution;
         }
       });
+      const label = m[2] === "delete" ? "Deleted comment" : m[2] === "open" ? "Reopened comment" : "Resolved comment";
+      recordCommentUndo(root, label, beforeComments, readComments(root));
+      pushUndo(project);
       push(project, "comments");
       return json({ ok: true });
     }

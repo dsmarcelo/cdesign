@@ -24,6 +24,8 @@ import {
   type Flow,
   type FlowFrame,
   type StackItem,
+  type ToastAction,
+  type UndoState,
   type ViewerMode,
 } from "./lib";
 import { SHORTCUTS, shortcutId, useActions } from "./actions";
@@ -219,6 +221,9 @@ export function Canvas({
   onElementSelect,
   onOpen,
   onSave,
+  undoState,
+  onUndo,
+  onRedo,
   onToast,
   onFrameLoad,
   onNewTab,
@@ -242,7 +247,10 @@ export function Canvas({
   onElementSelect: (element: BoardElement | null) => void;
   onOpen: (page: string) => void;
   onSave: (flow: string, frames: FlowFrame[], previous: FlowFrame[]) => void;
-  onToast?: (msg: string) => void;
+  undoState?: UndoState;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onToast?: (msg: string, action?: ToastAction) => void;
   onFrameLoad: (f: HTMLIFrameElement) => void;
   onNewTab: () => void;
   picks: ReviewPick[];
@@ -820,10 +828,11 @@ export function Canvas({
     return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([file]) => file));
   }, [frames]);
 
-  const canUndo = !!flowId && historyRef.current.canUndo(flowId);
-  const canRedo = !!flowId && historyRef.current.canRedo(flowId);
+  const canUndo = undoState ? undoState.canUndo : !!flowId && historyRef.current.canUndo(flowId);
+  const canRedo = undoState ? undoState.canRedo : !!flowId && historyRef.current.canRedo(flowId);
 
   const undoLayout = () => {
+    if (onUndo) { onUndo(); return; }
     if (!flowId) return;
     const current = framesRef.current;
     const prev = historyRef.current.undo(flowId, current);
@@ -834,6 +843,7 @@ export function Canvas({
   };
 
   const redoLayout = () => {
+    if (onRedo) { onRedo(); return; }
     if (!flowId) return;
     const current = framesRef.current;
     const next = historyRef.current.redo(flowId, current);
@@ -951,11 +961,12 @@ export function Canvas({
       // A rejected take also loses its copied sources, so the server removes the frame and the files together.
       reviewAPI(`/${flowId}/discard`, { frameId: id }).then(({ frames }) => {
         setFrames(frames);
-        onToast?.(`Discarded alternatives for ${frameTitle(take)}.`);
+        onToast?.(`Discarded alternatives for ${frameTitle(take)}.`, onUndo ? { label: "Undo", onClick: onUndo } : undefined);
       }).catch((e: Error) => onToast?.(e.message));
     } else {
       setFrames(next);
       save(next, list);
+      if (take) onToast?.(`Removed "${frameTitle(take)}" from this tab.`, onUndo ? { label: "Undo", onClick: onUndo } : undefined);
     }
     onPicks(picks.filter((p) => p.frameId !== id));
   };
@@ -1066,8 +1077,6 @@ export function Canvas({
       "canvas.parent": [() => stepSelection("parent"), pickNav.canParent ? undefined : "Select an element with a parent first"],
       "canvas.child": [() => stepSelection("child"), pickNav.canChild ? undefined : "Select an element with a child first"],
       "canvas.resetFrame": [() => { const id = selected ?? picked?.frame; if (id) resetFrame(id); else resetAllFrames(); }, none],
-      "canvas.undo": [undoLayout, canUndo ? undefined : "Nothing to undo"],
-      "canvas.redo": [redoLayout, canRedo ? undefined : "Nothing to redo"],
       "canvas.duplicate": [duplicateSelected, selectedFrameIds.length ? undefined : "Select a frame first"],
       "canvas.open": [openSelected, unselected],
       "canvas.remove": [() => { if (selectedFrameIds.length) removeFrames(selectedFrameIds); }, selectedFrameIds.length ? undefined : "Select a frame first"],
@@ -1162,8 +1171,6 @@ export function Canvas({
       else if (id === "canvas.parent" && pickNav.canParent) stepSelection("parent");
       else if (id === "canvas.child" && pickNav.canChild) stepSelection("child");
       else if (id === "canvas.resetFrame" && framesRef.current.length) { const frame = selected ?? picked?.frame; if (frame) resetFrame(frame); else resetAllFrames(); }
-      else if (id === "canvas.undo" && canUndo) undoLayout();
-      else if (id === "canvas.redo" && canRedo) redoLayout();
       else if (id === "canvas.duplicate" && selectedFrameIds.length) duplicateSelected();
       else if (id === "canvas.remove" && selectedFrameIds.length) removeFrames(selectedFrameIds);
       else if (id === "canvas.open" && (selected || picked)) {
@@ -1677,14 +1684,14 @@ export function Canvas({
                   setFrames(next);
                   setOpenStackId(null);
                   requestAnimationFrame(() => reloadFrame(sf.id));
-                  onToast?.(`Replaced original with "${item.title || frameTitle(sf)}".`);
+                  onToast?.(`Replaced original with "${item.title || frameTitle(sf)}".`, onUndo ? { label: "Undo", onClick: onUndo } : undefined);
                 } : undefined}
                 onDiscardStack={flowId && isTake(sf) ? async () => {
                   const { frames: next } = await reviewAPI(`/${flowId}/discard`, { frameId: sf.id });
                   setFrames(next);
                   setOpenStackId(null);
                   onPicks(picks.filter((p) => p.frameId !== sf.id));
-                  onToast?.(`Discarded alternatives for ${frameTitle(sf)}.`);
+                  onToast?.(`Discarded alternatives for ${frameTitle(sf)}.`, onUndo ? { label: "Undo", onClick: onUndo } : undefined);
                 } : undefined}
                 onUnstack={sf.stack && sf.stack.length > 1 ? () => {
                   unstackFrame(sf.id);
@@ -1719,10 +1726,10 @@ export function Canvas({
                 })}
               </div>
               <span className="sep" />
-              <button type="button" aria-label="Undo layout" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undoLayout}>
+              <button type="button" aria-label="Undo layout" title={undoState?.undoLabel ? `Undo: ${undoState.undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"} disabled={!canUndo} onClick={undoLayout}>
                 <Icon d="M5 3.5 2.5 6 5 8.5M2.5 6h7a3.5 3.5 0 0 1 0 7H7" />
               </button>
-              <button type="button" aria-label="Redo layout" title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redoLayout}>
+              <button type="button" aria-label="Redo layout" title={undoState?.redoLabel ? `Redo: ${undoState.redoLabel} (Ctrl+Shift+Z)` : "Redo (Ctrl+Shift+Z)"} disabled={!canRedo} onClick={redoLayout}>
                 <Icon d="M11 3.5 13.5 6 11 8.5M13.5 6h-7a3.5 3.5 0 0 0 0 7H9" />
               </button>
               <button type="button" aria-label="Remove selected frames" disabled={interact || selectedFrameIds.length === 0}

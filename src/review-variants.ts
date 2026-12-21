@@ -325,7 +325,7 @@ function readVariantMeta(root: string, folder: string | undefined): Variant | nu
 }
 
 /** Copies modified and newly created files from a variant back onto their canonical design/ targets. */
-export function promoteVariant(root: string, variantPage: string): string[] {
+export function promoteVariant(root: string, variantPage: string, onBeforeWrite?: (target: string) => void): string[] {
   const file = baseFile(variantPage);
   const folder = variantDir(file);
   if (!folder || !insideProject(root, folder) || privatePreviewFolder(root, file)) throw new Error("Only generated variants can replace the original.");
@@ -373,6 +373,7 @@ export function promoteVariant(root: string, variantPage: string): string[] {
     const target = tracked ? canonicalTarget(f) : stripVariantPrefixes(f);
     if (!safeTarget(target)) continue;
     if (tracked && !modifiedInChain(f, bytes, target)) continue;
+    onBeforeWrite?.(target);
     mkdirSync(dirname(join(root, target)), { recursive: true });
     writeFileSync(join(root, target), bytes);
     updated.push(target);

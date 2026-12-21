@@ -12,6 +12,7 @@ import { ProjectSetup, type SetupRequest } from "./ProjectSetup";
 import { ShareDialog, TunnelDialog, UpdateDialog, WebsiteDialog } from "./Dialogs";
 import {
   DEVICES,
+  EMPTY_UNDO,
   flowOfHash,
   isMapHash,
   isComponentsHash,
@@ -32,7 +33,9 @@ import {
   type FlowsData,
   type ProjectInfo,
   type SidebarTab,
+  type ToastAction,
   type TunnelInfo,
+  type UndoState,
   type ViewerMode,
   openDialog,
 } from "./lib";
@@ -343,7 +346,11 @@ export function App() {
   const [dimText, setDimText] = useState(() => `${Math.round(rsRef.current.w)} × ${Math.round(rsRef.current.h)}`);
 
   const [toastText, setToastText] = useState("");
+  const [toastAction, setToastAction] = useState<ToastAction | null>(null);
   const [toastOn, setToastOn] = useState(false);
+  const [undoState, setUndoState] = useState<UndoState>(EMPTY_UNDO);
+  const undoStateRef = useRef(undoState);
+  undoStateRef.current = undoState;
   const [tunnel, setTunnel] = useState<TunnelInfo | null>(null);
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [tunnelBusyLabel, setTunnelBusyLabel] = useState("");
@@ -527,11 +534,12 @@ export function App() {
     };
   }, [inMap, reviewFocus]);
 
-  const toast = useCallback((t: string) => {
+  const toast = useCallback((t: string, action?: ToastAction) => {
     setToastText(t);
+    setToastAction(action ?? null);
     setToastOn(true);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToastOn(false), 4000);
+    toastTimerRef.current = setTimeout(() => { setToastOn(false); setToastAction(null); }, action ? 6500 : 4000);
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
@@ -704,6 +712,15 @@ export function App() {
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
+  const fetchUndo = useCallback(async () => {
+    try {
+      const r = await fetch("/__cd/undo", { cache: "no-store" });
+      if (!r.ok) return;
+      const st = await r.json() as Partial<UndoState>;
+      if (typeof st.canUndo === "boolean") setUndoState(st as UndoState);
+    } catch {}
+  }, []);
+
   const mapSeqRef = useRef({ sent: 0, applied: 0 });
   const fetchMap = useCallback(async (force = false) => {
     const seq = ++mapSeqRef.current.sent, since = flowSaver.stamp();
@@ -778,9 +795,50 @@ export function App() {
       const rest = flowsData.flows.filter((x) => x.id !== id);
       await fetchMap();
       if (flowOfHash(mapRouteRef.current) === id || !mapRouteRef.current) location.hash = rest[0] ? "flow:" + rest[0].id : "map:flows";
+      toast(`Deleted tab “${f.title}”`, { label: "Undo", onClick: () => void undoRef.current("undo") });
     },
-    [flowRequest, fetchMap, flowsData, flowSaver]
+    [flowRequest, fetchMap, flowsData, flowSaver, toast]
   );
+
+  const undoBusyRef = useRef(false);
+  const runUndo = useCallback(async (dir: "undo" | "redo") => {
+    if (undoBusyRef.current) return;
+    undoBusyRef.current = true;
+    try {
+      await flowSaver.waitIdle();
+      const r = await fetch(`/__cd/${dir}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const j = await r.json().catch(() => ({})) as Partial<UndoState> & { ok?: boolean; label?: string; reason?: string; flowsChanged?: boolean; commentsChanged?: boolean; filesChanged?: boolean };
+      if (typeof j.canUndo === "boolean") setUndoState(j as UndoState);
+      if (!r.ok || !j.ok) {
+        if (j.reason) toast(j.reason);
+        return;
+      }
+      if (j.flowsChanged) await fetchMap(true);
+      if (j.commentsChanged) {
+        void fetchComments();
+        sendToFrames({ cd: "pins" });
+      }
+      if (j.filesChanged) {
+        void fetchFiles();
+        setCatalogSeq((n) => n + 1);
+      }
+      dispatchEvent(new CustomEvent("cd-undo-applied", { detail: { dir, ...j } }));
+      const opp = dir === "undo" ? "redo" : "undo";
+      const oppLabel = dir === "undo" ? "Redo" : "Undo";
+      const past = dir === "undo" ? "Undone" : "Redone";
+      toast(`${past}: ${j.label || "change"}`, { label: oppLabel, onClick: () => void undoRef.current(opp) });
+    } catch {
+      toast(`Could not ${dir}.`);
+    } finally {
+      undoBusyRef.current = false;
+    }
+  }, [fetchComments, fetchFiles, fetchMap, flowSaver, sendToFrames, toast]);
+  const undoRef = useRef(runUndo);
+  undoRef.current = runUndo;
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => { if (flowSaver.pendingCount()) e.preventDefault(); };
@@ -1110,6 +1168,7 @@ export function App() {
         fetchComments();
         sendToFrames({ cd: "pins" });
         fetchAgent();
+        void fetchUndo();
         dispatchEvent(new Event("cd-reconnected"));
         await flowSaver.recover();
         if (!dropped && !restartingRef.current) setConn("connected");
@@ -1155,6 +1214,9 @@ export function App() {
           reloadSources(next ? new Set(keep) : null);
         }
         if (e.data === "flows") fetchMap();
+        if (e.data.startsWith("undo:")) {
+          try { setUndoState(JSON.parse(e.data.slice("undo:".length)) as UndoState); } catch {}
+        }
         if (e.data === "comments") {
           fetchComments();
           sendToFrames({ cd: "pins" });
@@ -1171,6 +1233,7 @@ export function App() {
       loadPreview(initialFile, viewRef.current, curFragmentRef.current);
       fetchComments();
       fetchAgent();
+      void fetchUndo();
       await fetchMap();
       const h = pageHash();
       if (isComponentsHash(h) && !react) location.replace("#map:flows"); // React projects only
@@ -1241,7 +1304,21 @@ export function App() {
         return;
       }
       // An open dialog or popover is the topmost surface: its keys stay its own.
-      if (document.querySelector(".sv-overlay, dialog[open], [popover]:popover-open, .tab-menu")) return;
+      if (document.querySelector("dialog[open], [popover]:popover-open, .tab-menu")) return;
+      const t = e.target as HTMLElement | null;
+      const inInput = !!(t?.isContentEditable || /^(input|textarea|select)$/i.test(t?.tagName || ""));
+      // Undo/redo work everywhere outside text fields, including inside the stack viewer.
+      if (!inInput && id === "global.undo") {
+        e.preventDefault();
+        void undoRef.current("undo");
+        return;
+      }
+      if (!inInput && id === "global.redo") {
+        e.preventDefault();
+        void undoRef.current("redo");
+        return;
+      }
+      if (document.querySelector(".sv-overlay")) return;
       if (e.key === "Escape" && matchMedia("(max-width:700px)").matches && document.querySelector("#lside.mchat:not(.minimized)")) {
         e.preventDefault();
         setMobHideLeft(true);
@@ -1253,8 +1330,7 @@ export function App() {
         setPalette("search");
         return;
       }
-      const t = e.target as HTMLElement | null;
-      if (t?.isContentEditable || /^(input|textarea|select)$/i.test(t?.tagName || "")) return;
+      if (inInput) return;
       if (id === "palette.shortcuts") {
         e.preventDefault();
         setPalette("shortcuts");
@@ -1527,6 +1603,8 @@ export function App() {
     const current = activeFlow;
     const noTab = current ? undefined : "There is no tab yet";
     const commands: PaletteItem[] = [
+      { id: "global.undo", label: undoState.undoLabel ? `Undo: ${undoState.undoLabel}` : "Undo last change", keys: ["mod+z"], disabled: undoState.canUndo ? undefined : "Nothing to undo", run: () => void runUndo("undo") },
+      { id: "global.redo", label: undoState.redoLabel ? `Redo: ${undoState.redoLabel}` : "Redo last change", keys: ["mod+shift+z", "mod+y"], disabled: undoState.canRedo ? undefined : "Nothing to redo", run: () => void runUndo("redo") },
       { id: "tab.new", label: "New tab", run: newTab },
       { id: "tab.rename", label: "Rename tab", disabled: noTab, run: () => { location.hash = "flow:" + current!.id; setRenamingTab(current!.id); } },
       { id: "tab.pin", label: current && tabPrefs.pinned.includes(current.id) ? "Unpin tab" : "Pin tab", disabled: noTab, run: () => togglePin(current!.id) },
@@ -1872,6 +1950,7 @@ export function App() {
             dispatchEvent(new CustomEvent("cd-open-conversation", { detail: { conversationId } }));
           }}
           onRefresh={fetchComments}
+          onToast={(msg) => toast(msg, { label: "Undo", onClick: () => void runUndo("undo") })}
         />
 
         <Review key={scopeKey} visible={!leftHidden && sideTab === "chat"} scopeKey={scopeKey}
@@ -1930,6 +2009,9 @@ export function App() {
           setCur(file);
         }}
         onSave={saveFrames}
+        undoState={undoState}
+        onUndo={() => void runUndo("undo")}
+        onRedo={() => void runUndo("redo")}
         onToast={toast}
         onFrameLoad={onFrameLoad}
         onNewTab={newTab}
@@ -2154,8 +2236,23 @@ export function App() {
         )}
       </div>
 
-      <div id="toast" className={toastOn ? "on" : undefined} role="status" aria-live="polite" aria-atomic="true">
-        {toastText}
+      <div id="toast" className={`${toastOn ? "on" : ""}${toastAction ? " has-action" : ""}`} role="status" aria-live="polite" aria-atomic="true">
+        <span>{toastText}</span>
+        {toastAction && (
+          <button
+            type="button"
+            className="toast-btn"
+            onClick={() => {
+              const fn = toastAction.onClick;
+              setToastOn(false);
+              setToastAction(null);
+              if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+              fn();
+            }}
+          >
+            {toastAction.label}
+          </button>
+        )}
       </div>
 
       <div id="project-tools" ref={toolsPopoverRef} popover="auto" role="menu" aria-label="Components, projects and tools">
@@ -2320,7 +2417,7 @@ export function App() {
       />
       <WebsiteDialog openSeq={websiteSeq} onToast={toast} />
       <ShareDialog openSeq={shareSeq} flow={corner ? activeFlow : null} onToast={toast} />
-      <TokensDialog request={tokensReq} onToast={toast} />
+      <TokensDialog request={tokensReq} onToast={(t, undoable) => toast(t, undoable ? { label: "Undo", onClick: () => void runUndo("undo") } : undefined)} />
     </>
   );
 }

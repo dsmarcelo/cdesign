@@ -14,7 +14,7 @@ function samplePx(value: string): number {
 }
 
 /** Searchable visual token browser with incremental loading, usage preview and safe confirmed edits (#47). */
-export function TokensDialog({ request, onToast }: { request: TokensRequest; onToast: (t: string) => void }) {
+export function TokensDialog({ request, onToast }: { request: TokensRequest; onToast: (t: string, undoable?: boolean) => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [section, setSection] = useState("");
@@ -150,7 +150,7 @@ export function TokensDialog({ request, onToast }: { request: TokensRequest; onT
         return;
       }
       setPreview(null);
-      onToast(j.message || "Token updated");
+      onToast(j.message || "Token updated", true);
       await load(query, section, 0, false);
     } catch (e) {
       setEditError(String((e as Error)?.message || e));

@@ -89,6 +89,32 @@ export const commentDraftKey = (file: string, cdId: string) => `cd-comment-draft
 export type ProjectInfo = { id: string; name: string; root: string; url: string };
 
 export type StackItem = { page: string; title?: string; rationale?: string };
+export type ToastAction = { label: string; onClick: () => void };
+export type UndoState = {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undoId: string | null;
+  redoId: string | null;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  undoKind: string | null;
+  redoKind: string | null;
+};
+export const EMPTY_UNDO: UndoState = {
+  canUndo: false,
+  canRedo: false,
+  undoCount: 0,
+  redoCount: 0,
+  undoId: null,
+  redoId: null,
+  undoLabel: null,
+  redoLabel: null,
+  undoKind: null,
+  redoKind: null,
+};
+
 export type FlowFrame = { states?: Record<string, string>; id: string; page: string; title?: string; x: number; y: number; w: number; h: number; stack?: StackItem[]; originalPage?: string };
 export type Flow = { id: string; title: string; description?: string; frames: FlowFrame[]; errors: string[] };
 export type FlowsData = { flows: Flow[] };

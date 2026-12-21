@@ -27,6 +27,7 @@ export function FeedbackPane({
   onJump,
   onOpenTurn,
   onRefresh,
+  onToast,
 }: {
   comments: CommentItem[];
   flows: Flow[];
@@ -37,6 +38,7 @@ export function FeedbackPane({
   onJump: (target: { file: string; cdId?: string; page?: string }) => void;
   onOpenTurn: (conversationId: string) => void;
   onRefresh: () => Promise<unknown>;
+  onToast?: (msg: string) => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [pageFilter, setPageFilter] = useState("");
@@ -91,8 +93,8 @@ export function FeedbackPane({
     });
   };
 
-  const act = async (fn: () => Promise<Response>) => {
-    if (busy) return;
+  const act = async (fn: () => Promise<Response>): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     setError("");
     try {
@@ -100,11 +102,14 @@ export function FeedbackPane({
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         setError(j.error || "Action failed");
+        return false;
       } else {
         await onRefresh();
+        return true;
       }
     } catch {
       setError("Could not reach cdesign");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -275,10 +280,10 @@ export function FeedbackPane({
                     <button type="button" onClick={() => { setEditingId(c.id); setEditText(c.text); }}>Edit</button>
                   )}
                   {canEdit && (
-                    <button type="button" disabled={busy} onClick={() => void act(() => fetch(`/__cd/comments/${encodeURIComponent(c.id)}/delete`, { method: "POST" }))}>Delete</button>
+                    <button type="button" disabled={busy} onClick={() => void act(() => fetch(`/__cd/comments/${encodeURIComponent(c.id)}/delete`, { method: "POST" })).then((ok) => ok && onToast?.("Deleted comment"))}>Delete</button>
                   )}
                   {c.status === "done" && !c.claim && (
-                    <button type="button" disabled={busy} onClick={() => void act(() => fetch(`/__cd/comments/${encodeURIComponent(c.id)}/open`, { method: "POST" }))}>Reopen</button>
+                    <button type="button" disabled={busy} onClick={() => void act(() => fetch(`/__cd/comments/${encodeURIComponent(c.id)}/open`, { method: "POST" })).then((ok) => ok && onToast?.("Reopened comment"))}>Reopen</button>
                   )}
                   {c.turn?.conversationId && (
                     <button type="button" onClick={() => onOpenTurn(c.turn!.conversationId)}>View turn</button>

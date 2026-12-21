@@ -146,6 +146,17 @@ export class FlowSaver {
     return [...this.flows.values()].filter((e) => e.pending).length;
   }
 
+  /** Resolves once no flow write is currently in flight (with a short safety cap so undo never hangs offline). */
+  async waitIdle(timeoutMs = 2000) {
+    const isBusy = () => [...this.flows.values()].some((e) => e.busy || (e.pending && e.status === "saving"));
+    if (!isBusy()) return;
+    await new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(timer); unsub(); resolve(); };
+      const timer = setTimeout(done, timeoutMs);
+      const unsub = this.subscribe(() => { if (!isBusy()) done(); });
+    });
+  }
+
   /** After an outage: retry every write whose outcome is unknown. Conflicts stay for the user. */
   async recover() {
     await Promise.all([...this.flows.keys()].map((id) => this.retry(id)));
