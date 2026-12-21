@@ -1664,6 +1664,7 @@ export function Canvas({
             const sf = frames.find((f) => f.id === openStackId);
             return sf ? (
               <StackViewer
+                key={sf.id}
                 frame={sf}
                 onIterate={async (page, reference, intent) => {
                   const result = await reviewAPI(`/${flowId}/action`, {

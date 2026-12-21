@@ -9,8 +9,8 @@ export const isReactComponent = (file: string) => /^design\/(components|features
   && !file.includes("/previews/") && !isPreview(file) && !file.split("/").pop()!.startsWith("_");
 
 /** Inline examples take precedence; existing sidecars remain valid entries. */
-export function componentPreview(root: string, file: string): { file: string; inline: boolean } | undefined {
-  if (tsxInfo(readFileSync(join(root, file), "utf8"), file).preview) return { file, inline: true };
+export function componentPreview(root: string, file: string, inlinePreview?: boolean): { file: string; inline: boolean } | undefined {
+  if (inlinePreview ?? tsxInfo(readFileSync(join(root, file), "utf8"), file).preview) return { file, inline: true };
   const sidecar = previewOf(file);
   if (existsSync(join(root, sidecar))) return { file: sidecar, inline: false };
 }
@@ -25,8 +25,8 @@ export function isGeneratedPreview(root: string, sidecar: string): boolean {
  * Saving temporary props is only allowed when it creates a new sidecar or updates a cdesign-generated one.
  * Hand-written inline `Preview` exports and hand-written sidecars are never overwritten.
  */
-export function previewSaveTarget(root: string, file: string): { file: string; kind: "create" | "update" } | { blocked: string } {
-  if (tsxInfo(readFileSync(join(root, file), "utf8"), file).preview) {
+export function previewSaveTarget(root: string, file: string, inlinePreview?: boolean): { file: string; kind: "create" | "update" } | { blocked: string } {
+  if (inlinePreview ?? tsxInfo(readFileSync(join(root, file), "utf8"), file).preview) {
     return { blocked: "Hand-written inline Preview — edit in source." };
   }
   const sidecar = previewOf(file);

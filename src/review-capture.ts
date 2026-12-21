@@ -24,9 +24,9 @@ const VARIANT_FOLDER = /^design\/prototype\/variants\/[a-f0-9-]{36}\//i;
  * whose metadata cannot be read counts as private (fail closed while a copy is being created). Only the
  * matching generated capture may read such a file; every other route, bundle and inspection refuses it.
  */
-export function privatePreviewFolder(root: string, file: string): string | undefined {
+export function privatePreviewFolder(root: string, file: string, realRoot?: string): string | undefined {
   const paths = [posix.normalize(file.split("\\").join("/")).replace(/^(?:\.\/)+/, "")];
-  try { paths.push(relative(realpathSync(root), realpathSync(resolve(root, file))).split(sep).join("/")); } catch { /* missing: the normalized path decides */ }
+  try { paths.push(relative(realRoot ?? realpathSync(root), realpathSync(resolve(root, file))).split(sep).join("/")); } catch { /* missing: the normalized path decides */ }
   for (const path of paths) {
     const folder = path.match(VARIANT_FOLDER)?.[0];
     if (!folder) continue;

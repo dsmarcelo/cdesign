@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { components, listPages, tsxInfo, directComponents } from "./modes";
+import { join, resolve } from "node:path";
+import { components, listPages, directComponents } from "./modes";
 import { readConfig } from "./project";
 import { componentPreview, previewSaveTarget } from "./previews";
 import { previewOf } from "./render";
-import { tsxPropFields, type PropField } from "./tsx";
+import { tsxAnalyze, type PropField } from "./tsx";
 
 export type CatalogUsage = { page: string; direct: boolean };
 export type CatalogComponent = {
@@ -32,10 +32,12 @@ const isPage = (f: string) => /^design\/(pages|prototype)\//.test(f) && f.endsWi
 export function componentCatalog(root: string): Catalog {
   if (readConfig(root).mode !== "react") return { mode: "html", groups: [] };
   const index = components(root);
+  const byAbsPath = new Map<string, string>();
+  for (const [name, path] of index) byAbsPath.set(resolve(root, path), name);
   /** One TypeScript parse per file: the dependency graph is built once and reversed for `usedIn`. */
   const deps = new Map<string, string[]>();
   const depsOf = (file: string) => {
-    if (!deps.has(file)) { try { deps.set(file, directComponents(root, file, index)); } catch { deps.set(file, []); } }
+    if (!deps.has(file)) { try { deps.set(file, directComponents(root, file, index, byAbsPath)); } catch { deps.set(file, []); } }
     return deps.get(file)!;
   };
   const usedIn = new Map<string, Map<string, boolean>>();
@@ -60,10 +62,11 @@ export function componentCatalog(root: string): Catalog {
     let saveBlockedReason: string | null = null;
     try {
       const source = readFileSync(join(root, file), "utf8");
-      info = tsxInfo(source, file);
-      propInfo = tsxPropFields(source, file);
-      preview = componentPreview(root, file);
-      const target = previewSaveTarget(root, file);
+      const analyzed = tsxAnalyze(source, file);
+      info = analyzed.info;
+      propInfo = analyzed.propFields;
+      preview = componentPreview(root, file, analyzed.info.preview);
+      const target = previewSaveTarget(root, file, analyzed.info.preview);
       if ("blocked" in target) saveBlockedReason = target.blocked;
       else saveTarget = target;
     } catch {}

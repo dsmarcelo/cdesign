@@ -2,23 +2,66 @@ import ts from "typescript";
 import { readFileSync } from "node:fs";
 import { dirname, resolve, relative, sep } from "node:path";
 
-const sourceFile = (source: string, file = "source.tsx") => ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-export function jsxSnippet(source: string, id: string, max = 600): string {
-  const sf = sourceFile(source);
-  let result = "";
-  const visit = (node: ts.Node) => {
-    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-      if (`${pos.line + 1}:${pos.character + 1}` === id) result = source.slice(node.getStart(sf), node.end);
-    }
-    if (!result) ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return result.length > max ? result.slice(0, max) + "…" : result;
+const CACHE_LIMIT = 500;
+type CacheEntry<T> = { source: string; value: T };
+
+function lruGet<T>(cache: Map<string, CacheEntry<T>>, key: string, source: string): T | undefined {
+  const entry = cache.get(key);
+  if (!entry || entry.source !== source) return undefined;
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
 }
 
-export function tsxInfo(source: string, file: string) {
-  const sf = sourceFile(source, file), imports: { name: string; from: string }[] = [], props: string[] = [], defaults: string[] = [];
+function lruSet<T>(cache: Map<string, CacheEntry<T>>, key: string, source: string, value: T): T {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, { source, value });
+  return value;
+}
+
+const cacheKey = (file: string, source: string) => `${file}\0${source.length}\0${Bun.hash(source)}`;
+const parsedCache = new Map<string, CacheEntry<ts.SourceFile>>();
+const analyzeCache = new Map<string, CacheEntry<TsxAnalysis>>();
+const instrumentCache = new Map<string, CacheEntry<string>>();
+
+/** Content-verified SourceFile cache shared across instrumentation, catalog analysis, and comment snippets. */
+const sourceFile = (source: string, file = "source.tsx"): ts.SourceFile => {
+  const key = cacheKey(file, source);
+  const hit = lruGet(parsedCache, key, source);
+  if (hit) return hit;
+  return lruSet(parsedCache, key, source, ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+};
+
+export function jsxSnippets(source: string, ids: ReadonlySet<string>, max = 600, file = "source.tsx"): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!ids.size) return out;
+  const sf = sourceFile(source, file);
+  const visit = (node: ts.Node) => {
+    if (out.size >= ids.size) return;
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+      const loc = `${pos.line + 1}:${pos.character + 1}`;
+      if (ids.has(loc) && !out.has(loc)) {
+        const result = source.slice(node.getStart(sf), node.end);
+        out.set(loc, result.length > max ? result.slice(0, max) + "…" : result);
+      }
+    }
+    if (out.size < ids.size) ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+export function jsxSnippet(source: string, id: string, max = 600, file = "source.tsx"): string {
+  return jsxSnippets(source, new Set([id]), max, file).get(id) ?? "";
+}
+
+function tsxInfoFromAst(sf: ts.SourceFile, source: string) {
+  const imports: { name: string; from: string }[] = [], props: string[] = [], defaults: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const c = node.importClause, from = node.moduleSpecifier.text;
@@ -81,8 +124,7 @@ function classifyPropType(node: ts.TypeNode | undefined, sf: ts.SourceFile): Pic
 }
 
 /** Extracts editable and unsupported prop metadata for a React component's default export. */
-export function tsxPropFields(source: string, file: string): { hasDefaultExport: boolean; fields: PropField[] } {
-  const sf = sourceFile(source, file);
+function tsxPropFieldsFromAst(sf: ts.SourceFile): { hasDefaultExport: boolean; fields: PropField[] } {
   const typeDecls = new Map<string, ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
   const varFns = new Map<string, ts.ArrowFunction | ts.FunctionExpression>();
   const fnDecls = new Map<string, ts.FunctionDeclaration>();
@@ -179,43 +221,73 @@ export function tsxPropFields(source: string, file: string): { hasDefaultExport:
   return { hasDefaultExport, fields: [...byName.values()] };
 }
 
-export function directComponents(root: string, file: string, index: Map<string, string>): string[] {
+export type TsxAnalysis = {
+  info: ReturnType<typeof tsxInfoFromAst>;
+  propFields: ReturnType<typeof tsxPropFieldsFromAst>;
+};
+
+export function tsxAnalyze(source: string, file: string): TsxAnalysis {
+  const key = cacheKey(file, source);
+  const hit = lruGet(analyzeCache, key, source);
+  if (hit) return hit;
+  const sf = sourceFile(source, file);
+  return lruSet(analyzeCache, key, source, {
+    info: tsxInfoFromAst(sf, source),
+    propFields: tsxPropFieldsFromAst(sf),
+  });
+}
+
+export const tsxInfo = (source: string, file: string) => tsxAnalyze(source, file).info;
+export const tsxPropFields = (source: string, file: string) => tsxAnalyze(source, file).propFields;
+
+export function directComponents(root: string, file: string, index: Map<string, string>, byAbsPath?: Map<string, string>): string[] {
   const info = tsxInfo(readFileSync(resolve(root, file), "utf8"), file);
   const found = new Set<string>();
   for (const dep of info.imports) {
     if (!dep.from.startsWith(".")) continue;
     const base = resolve(dirname(resolve(root, file)), dep.from);
-    for (const [name, path] of index) if ([base, base + ".tsx", resolve(base, "index.tsx")].includes(resolve(root, path))) found.add(name);
+    if (byAbsPath) {
+      const name = byAbsPath.get(base) ?? byAbsPath.get(base + ".tsx") ?? byAbsPath.get(resolve(base, "index.tsx"));
+      if (name) found.add(name);
+    } else {
+      for (const [name, path] of index) if ([base, base + ".tsx", resolve(base, "index.tsx")].includes(resolve(root, path))) found.add(name);
+    }
   }
   return [...found];
 }
 
-/** JSX locations come from the original AST, before any source transformation. */
+const RUNTIME_PREAMBLE = '/** @jsxRuntime classic */\n/** @jsx __cdCreateElement */\n/** @jsxFrag __cdFragment */\nimport {createElement as __cdCreateElement, Fragment as __cdFragment} from "cdesign:runtime";\n';
+
+/** JSX locations come from the original AST via direct source splicing so Bun handles TSX transpilation natively. */
 export function instrument(source: string, file: string): string {
+  const key = cacheKey(file, source);
+  const hit = lruGet(instrumentCache, key, source);
+  if (hit !== undefined) return hit;
   const sf = sourceFile(source, file);
-  const result = ts.transpileModule(source, {
-    fileName: file, reportDiagnostics: true,
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__cdCreateElement", jsxFragmentFactory: "__cdFragment", sourceMap: false },
-    transformers: { before: [ctx => input => {
-      const visit: ts.Visitor = node => {
-        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-          const pos = sf.getLineAndCharacterOfPosition(node.getStart(input));
-          const loc = `${pos.line + 1}:${pos.character + 1}`;
-          const tag = node.tagName.getText(input), intrinsic = /^[a-z]/.test(tag) && !tag.includes(".");
-          const extra = intrinsic ? { "data-cd-file": file, "data-cd-id": loc } : { __cdSource: `${file}:${loc}` };
-          const attrs = ctx.factory.updateJsxAttributes(node.attributes, [...node.attributes.properties,
-            ...Object.entries(extra).map(([key, val]) => ctx.factory.createJsxAttribute(ctx.factory.createIdentifier(key), ctx.factory.createStringLiteral(val)))]);
-          node = ts.isJsxOpeningElement(node) ? ctx.factory.updateJsxOpeningElement(node, node.tagName, node.typeArguments, attrs)
-            : ctx.factory.updateJsxSelfClosingElement(node, node.tagName, node.typeArguments, attrs);
-        }
-        return ts.visitEachChild(node, visit, ctx);
-      };
-      return ts.visitNode(input, visit) as ts.SourceFile;
-    }] },
-  });
-  const errors = (result.diagnostics ?? []).filter(d => d.category === ts.DiagnosticCategory.Error);
+  const parseDiagnostics = (sf as ts.SourceFile & { parseDiagnostics?: ts.DiagnosticWithLocation[] }).parseDiagnostics ?? [];
+  const errors = parseDiagnostics.filter(d => d.category === ts.DiagnosticCategory.Error);
   if (errors.length) throw new Error(ts.formatDiagnosticsWithColorAndContext(errors, { getCanonicalFileName: x => x, getCurrentDirectory: () => ".", getNewLine: () => "\n" }));
-  return 'import {createElement as __cdCreateElement, Fragment as __cdFragment} from "cdesign:runtime";\n' + result.outputText;
+  const edits: { pos: number; text: string }[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+      const loc = `${pos.line + 1}:${pos.character + 1}`;
+      const tag = node.tagName.getText(sf), intrinsic = /^[a-z]/.test(tag) && !tag.includes(".");
+      const text = intrinsic
+        ? ` data-cd-file=${JSON.stringify(file)} data-cd-id=${JSON.stringify(loc)}`
+        : ` __cdSource=${JSON.stringify(`${file}:${loc}`)}`;
+      edits.push({ pos: node.attributes.end, text });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  let out = source;
+  // Apply from end to start so nested JSX inside attribute expressions keeps valid offsets.
+  for (const edit of edits.sort((a, b) => b.pos - a.pos)) {
+    out = out.slice(0, edit.pos) + edit.text + out.slice(edit.pos);
+  }
+  if (out.startsWith("\uFEFF")) out = out.slice(1);
+  return lruSet(instrumentCache, key, source, RUNTIME_PREAMBLE + out);
 }
 
 /** Preserve relative module/asset references when check --fix moves a preview. */

@@ -207,14 +207,26 @@ export function renderPage(root: string, rel: string, output = false, index?: Ma
   return serialize(doc);
 }
 
-/** source text of the element starting at `id` ("line:col") in `file` */
-export function snippetFor(src: string, id: string, max = 600): string {
+/** source texts of elements starting at `ids` ("line:col") in `file`, parsed once per source. */
+export function snippetsFor(src: string, ids: ReadonlySet<string>, max = 600): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!ids.size) return out;
   const s = normalize(src);
   const tree = (isDoc(s) ? parse(s, { sourceCodeLocationInfo: true }) : parseFragment(s, { sourceCodeLocationInfo: true })) as N;
-  let out = "";
   walk(tree, (el) => {
+    if (out.size >= ids.size) return;
     const l = el.sourceCodeLocation;
-    if (!out && el.tagName && l?.startTag && `${l.startLine}:${l.startCol}` === id) out = s.slice(l.startOffset, l.endOffset);
+    if (!el.tagName || !l?.startTag) return;
+    const loc = `${l.startLine}:${l.startCol}`;
+    if (ids.has(loc) && !out.has(loc)) {
+      const text = s.slice(l.startOffset, l.endOffset);
+      out.set(loc, text.length > max ? text.slice(0, max) + "…" : text);
+    }
   });
-  return out.length > max ? out.slice(0, max) + "…" : out;
+  return out;
+}
+
+/** source text of the element starting at `id` ("line:col") in `file` */
+export function snippetFor(src: string, id: string, max = 600): string {
+  return snippetsFor(src, new Set([id]), max).get(id) ?? "";
 }

@@ -1,9 +1,9 @@
 import { watch, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
-import { adapter, listPages, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
+import { adapter, listPages, isPreviewPage, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
 import { readConfig, configure, type SetupOptions } from "./project";
-import { buildReact, invalidateReact, reactAsset } from "./react";
+import { buildReact, invalidateReact, reactAsset, tailwindCssWithHash } from "./react";
 import { isReactComponent, saveGeneratedPreview } from "./previews";
 import { forgetPreviewDeps, previewDeps } from "./deps";
 import { uiAsset } from "./ui";
@@ -17,7 +17,7 @@ import { applyEdit, editInfo } from "./edit";
 import { historyState, newHistory, record, step, type History } from "./history";
 import { captureFiles, recordBufferUndo, recordCommentUndo, recordFileUndo, stepUndo, undoState } from "./undo";
 import { contextChips, parsePicks, pickKey, tabPicks, type SheetPick } from "./chat-context";
-import { componentCatalog } from "./catalog";
+import { componentCatalog, type Catalog } from "./catalog";
 import { listFlows, readFlow, createFlow, updateFlow, deleteFlow, FLOWS_DIR } from "./flows";
 import { variantFoldersInFrames } from "./review-variants";
 import { createStarterPage } from "./starter";
@@ -27,7 +27,7 @@ import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, revie
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
 import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
-import { inspectCommentTarget } from "./comments";
+import { inspectCommentTargets } from "./comments";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
 import { MAX_IMAGE, imageFile } from "./chat-images";
@@ -35,6 +35,10 @@ const websitePreviews = new Map<string, ReturnType<typeof previewWebsite>>();
 const websiteJobs = new Set<string>();
 const UI = join(import.meta.dir, "..", "ui");
 const SKIP = new Set(["node_modules", ".git", ".cdesign", "dist"]);
+const overlayStamp = () => {
+  try { return String(Math.floor(statSync(join(UI, "overlay.js")).mtimeMs)); }
+  catch { return "0"; }
+};
 
 export function listHtml(root: string, dir = root, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -58,6 +62,9 @@ type Project = {
   on: boolean; // an agent is listening (cdesign wait)
   history: History; // direct style edits from the Select panel
   editLock: Promise<unknown>; // serializes edits, undos and redos so a step only moves the entry it verified
+  htmlCache: Map<string, string>;
+  catalogCache: Catalog | null;
+  commentsCache: { key: string; body: unknown[] } | null;
   watchers: FSWatcher[];
 };
 
@@ -123,7 +130,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve() };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve(), htmlCache: new Map(), catalogCache: null, commentsCache: null };
     ensureDataDir(root);
     moved.delete(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
@@ -131,8 +138,9 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     p.watchers.push(quiet(watch(dataDir(root), (_e, f) => {
       if (f === "agent.json") return presence(p);
       if (f !== "comments.json") return; // CLI edits (wait/resolve) reach the viewer too
+      p.commentsCache = null;
       clearTimeout(ct);
-      ct = setTimeout(() => push(p, "comments"), 50);
+      ct = setTimeout(() => { p.commentsCache = null; push(p, "comments"); }, 50);
     })));
     p.watchers.push(quiet(watch(root, { recursive: true }, (_e, f) => {
       if (!f || f.split(sep).some((s) => SKIP.has(s))) return;
@@ -146,7 +154,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       }
       const deps = previewDeps(root);
       if (!deps.change(root, f.split(sep).join("/"))) return;
-      invalidateReact(root, deps.current());
+      const current = deps.current();
+      const keepSet = new Set(current);
+      for (const key of p.htmlCache.keys()) if (!keepSet.has(key.slice(2))) p.htmlCache.delete(key);
+      p.catalogCache = null;
+      p.commentsCache = null;
+      invalidateReact(root, current);
       clearTimeout(t);
       // `keep` lists the previews this burst cannot have touched; the viewer reloads every other one.
       t = setTimeout(() => { p.rev++; push(p, "reload:" + JSON.stringify({ rev: p.rev, keep: deps.flush() })); }, 80);
@@ -409,7 +422,19 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (capture && (p === "/" || p === "/sw.js"))
       return captureFailure("Viewer shells and service workers cannot supply verifiable review evidence.");
 
-    if (p === "/__cd/overlay.js") return new Response(Bun.file(join(UI, "overlay.js")), { headers: { "cache-control": "no-store" } });
+    if (p === "/__cd/overlay.js") {
+      const stamp = overlayStamp();
+      const etag = `"overlay-${stamp}"`;
+      if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag } });
+      const immutable = url.searchParams.has("v") && url.searchParams.get("v") === stamp;
+      return new Response(Bun.file(join(UI, "overlay.js")), {
+        headers: {
+          "content-type": "text/javascript; charset=utf-8",
+          etag,
+          "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+        },
+      });
+    }
     if (p.startsWith("/__cd/app/")) {
       const asset = await uiAsset(UI, p.slice("/__cd/app/".length));
       if (!asset) return new Response("not found", { status: 404 });
@@ -565,6 +590,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (id === "inspect" && !action) return json(await review.inspect(origin, body));
           if (!id) {
             const started = review.start(origin, body);
+            project.commentsCache = null;
             push(project, "comments");
             return json(started, 202);
           }
@@ -578,6 +604,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           if (action === "preview") return json(review.previewFinding(id, body));
           if (action === "close") {
             const closed = review.close(id);
+            project.commentsCache = null;
             push(project, "comments");
             return json(closed);
           }
@@ -723,7 +750,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     }
     if (p === "/__cd/files") return json(listPages(root));
     if (p === "/__cd/config") return json(readConfig(root));
-    if (p === "/__cd/components" && req.method === "GET") return json(componentCatalog(root));
+    if (p === "/__cd/components" && req.method === "GET") {
+      if (!project.catalogCache) project.catalogCache = componentCatalog(root);
+      return json(project.catalogCache);
+    }
     if (p === "/__cd/components/preview" && req.method === "POST") {
       if (readConfig(root).mode !== "react") return json({ error: "Components previews require React mode." }, 400);
       const b = (await req.json().catch(() => ({}))) as { file?: unknown; props?: unknown };
@@ -741,6 +771,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         const before = captureFiles(root, [b.file]);
         const res = saveGeneratedPreview(root, b.file, name, cleanProps);
         recordFileUndo(root, { label: `Updated preview for ${name}`, kind: "preview", before, extraAfterPaths: [res.previewFile] });
+        project.catalogCache = null;
         pushUndo(project);
         return json({ ok: true, ...res });
       } catch (e) {
@@ -859,9 +890,12 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       return serialEdit(project, () => {
         const r = stepUndo(root, dir, { id, force });
         if (r.flowsChanged) push(project, "flows");
-        if (r.commentsChanged) push(project, "comments");
+        if (r.commentsChanged) { project.commentsCache = null; push(project, "comments"); }
         if (r.filesChanged) {
           invalidateReact(root);
+          project.htmlCache.clear();
+          project.catalogCache = null;
+          project.commentsCache = null;
           project.rev++;
           push(project, "reload:" + JSON.stringify({ rev: project.rev, keep: [] }));
         }
@@ -881,13 +915,19 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         } catch (e) { return captureFailure(e); }
       }
       const asset = await reactAsset(root, p);
-      return asset ? new Response(asset, { headers: { "cache-control": "no-store" } }) : new Response("not found", { status: 404 });
+      return asset ? new Response(asset, { headers: { "cache-control": "public, max-age=31536000, immutable" } }) : new Response("not found", { status: 404 });
     }
     if (p === "/__cd/tailwind.css") {
       try {
-        const css = await tailwindCss(root, [], "", false, capture?.readBundleInput, capture ? (capture.variantFolder ?? null) : undefined, capture?.generatedPreview);
-        capture?.generated(p, css);
-        return capture ? captureBody(css, "text/css") : new Response(css, { headers: { "content-type": "text/css", "cache-control": "no-store" } });
+        if (!capture) {
+          const tw = await tailwindCssWithHash(root);
+          const etag = `"tw-${tw.hash}"`;
+          if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
+          return new Response(tw.css, { headers: { "content-type": "text/css", etag, "cache-control": "no-cache" } });
+        }
+        const css = await tailwindCss(root, [], "", false, capture.readBundleInput, capture.variantFolder ?? null, capture.generatedPreview);
+        capture.generated(p, css);
+        return captureBody(css, "text/css");
       } catch (e) { return capture ? captureFailure(e) : new Response(String(e), { status: 500 }); }
     }
 
@@ -971,14 +1011,20 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
 
     if (p === "/__cd/comments" && req.method === "GET") {
       const claims = reviewOf(project).claims();
-      return json(readComments(root).map((c) => {
-        const check = inspectCommentTarget(root, c);
+      const key = [...claims.entries()].map(([id, c]) => `${id}:${c.key}`).sort().join("|");
+      if (project.commentsCache?.key === key) return json(project.commentsCache.body);
+      const list = readComments(root);
+      const checks = inspectCommentTargets(root, list);
+      const body = list.map((c, i) => {
+        const check = checks[i];
         return {
           ...c,
           ...(claims.has(c.id) ? { claim: claims.get(c.id)!.key } : {}),
           ...(check.detached ? { detached: true, detachedReason: check.reason } : { detached: false }),
         };
-      }));
+      });
+      project.commentsCache = { key, body };
+      return json(body);
     }
 
     if (p === "/__cd/comments" && req.method === "POST") {
@@ -1005,6 +1051,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       const beforeComments = readComments(root);
       update(root, (l) => l.push(c));
       recordCommentUndo(root, "Added comment", beforeComments, readComments(root));
+      project.commentsCache = null;
       pushUndo(project);
       push(project, "comments");
       return json(c, 201);
@@ -1032,6 +1079,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         recordCommentUndo(root, `Queued ${n} ${n === 1 ? "comment" : "comments"}`, beforeComments, readComments(root));
         pushUndo(project);
       }
+      project.commentsCache = null;
       push(project, "comments");
       return json({ queued: n });
     }
@@ -1059,6 +1107,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (status === 404) return json({ error: "Comment not found" }, 404);
         if (status === 409) return json({ error: "Only draft or queued comments can be edited" }, 409);
         recordCommentUndo(root, "Edited comment", beforeComments, readComments(root));
+        project.commentsCache = null;
         pushUndo(project);
         push(project, "comments");
         return json(updated);
@@ -1092,6 +1141,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       });
       if (!updated) return json({ error: "Comment not found" }, 404);
       recordCommentUndo(root, "Reattached comment", beforeComments, readComments(root));
+      project.commentsCache = null;
       pushUndo(project);
       push(project, "comments");
       return json(updated);
@@ -1113,6 +1163,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       });
       const label = m[2] === "delete" ? "Deleted comment" : m[2] === "open" ? "Reopened comment" : "Resolved comment";
       recordCommentUndo(root, label, beforeComments, readComments(root));
+      project.commentsCache = null;
       pushUndo(project);
       push(project, "comments");
       return json({ ok: true });
@@ -1138,7 +1189,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
     if (isPreview) {
-      if (capture?.stagedEntry !== rel && !(url.searchParams.has("raw") && stagedVariantEntry(root, rel)) && !listPages(root).includes(rel))
+      if (capture?.stagedEntry !== rel && !(url.searchParams.has("raw") && stagedVariantEntry(root, rel)) && !isPreviewPage(root, rel))
         return new Response("not a preview entry for this mode", { status: 404 });
       let html: string;
       try {
@@ -1147,13 +1198,20 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
         } else if (!capture && rel.endsWith(".html")) {
-          const reads = new Set<string>();
-          html = await adapter(root).render(root, rel, (file) => {
-            reads.add(file);
-            const path = join(root, file);
-            if (existsSync(path)) return readFileSync(path, "utf8");
-          });
-          previewDeps(root).record(rel, reads);
+          const htmlKey = `${readConfig(root).tailwind ? "1" : "0"}:${rel}`;
+          const cachedHtml = project.htmlCache.get(htmlKey);
+          if (cachedHtml !== undefined) {
+            html = cachedHtml;
+          } else {
+            const reads = new Set<string>();
+            html = await adapter(root).render(root, rel, (file) => {
+              reads.add(file);
+              const path = join(root, file);
+              if (existsSync(path)) return readFileSync(path, "utf8");
+            });
+            previewDeps(root).record(rel, reads);
+            project.htmlCache.set(htmlKey, html);
+          }
         } else html = await adapter(root).render(root, rel, capture?.readText);
       } catch (e) {
         if (capture) return captureFailure(e);
@@ -1187,8 +1245,10 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
                 (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
             } catch {}
           </script>`;
+        } else if (url.searchParams.get("thumb") === "1") {
+          tag = `<style>html,body{scrollbar-width:none}::-webkit-scrollbar{display:none}</style>`;
         } else {
-          tag = `<script src="/__cd/overlay.js"></script>`;
+          tag = `<script src="/__cd/overlay.js?v=${overlayStamp()}"></script>`;
         }
       }
       const captureTheme = url.searchParams.get("cd-capture");

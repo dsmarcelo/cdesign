@@ -161,6 +161,8 @@ export function Components({
   const [sizes, setSizes] = useState<Record<string, Size>>({});
   const [resizing, setResizing] = useState<string | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
+  const obsRef = useRef<IntersectionObserver | null>(null);
+  const framesRef = useRef(new Set<HTMLIFrameElement>());
   const stageVariantRef = useRef<HTMLIFrameElement>(null);
   const picksRef = useRef(picks);
   picksRef.current = picks;
@@ -208,6 +210,37 @@ export function Components({
     if (reloadSeq === firstSeq.current) return;
     void fetchCatalog();
   }, [reloadSeq, fetchCatalog]);
+
+  // Previews load as they come near the viewport, matching Canvas.tsx.
+  useEffect(() => {
+    if (!visible || !sheetRef.current) return;
+    const obs = new IntersectionObserver(
+      (es) => es.forEach((e) => {
+        const el = e.target as HTMLIFrameElement;
+        if (e.isIntersecting && !el.src && el.dataset.src) {
+          el.src = el.dataset.src;
+          obs.unobserve(el);
+        }
+      }),
+      { root: sheetRef.current, rootMargin: "300px" }
+    );
+    obsRef.current = obs;
+    for (const el of framesRef.current) if (!el.src && el.dataset.src) obs.observe(el);
+    return () => {
+      obs.disconnect();
+      obsRef.current = null;
+    };
+  }, [visible]);
+
+  const registerFrame = useCallback<React.RefCallback<HTMLIFrameElement>>((el) => {
+    if (!el) return;
+    framesRef.current.add(el);
+    if (obsRef.current && !el.src && el.dataset.src) obsRef.current.observe(el);
+    return () => {
+      obsRef.current?.unobserve(el);
+      framesRef.current.delete(el);
+    };
+  }, []);
 
   /** An event, not a prop: two changes batched into one render must not lose either list. */
   useEffect(() => {
@@ -384,6 +417,7 @@ export function Components({
   }, []);
 
   const loaded = (c: CatalogComponent, frame: HTMLIFrameElement) => {
+    if (!frame.getAttribute("src")) return;
     onFrameLoad(frame);
     applyTool(frame);
     decorate(frame);
@@ -391,8 +425,21 @@ export function Components({
     if (active) {
       try { frame.contentWindow?.postMessage({ cd: "cd-props", props: active }, "*"); } catch {}
     }
-    // React mounts the preview right after load; measure once it has painted.
-    if (!manual(c.file)) setTimeout(() => requestAnimationFrame(() => fit(c.file, frame)), 120);
+    // React mounts the preview right after load; poll __cdReady and measure once it has painted.
+    if (!manual(c.file)) {
+      let tries = 0;
+      const checkReady = () => {
+        if (!frame.isConnected || manual(c.file)) return;
+        let ready = true;
+        try { ready = (frame.contentWindow as (Window & { __cdReady?: boolean }) | null)?.__cdReady !== false; } catch {}
+        if (ready || ++tries >= 50) {
+          requestAnimationFrame(() => { if (frame.isConnected && !manual(c.file)) fit(c.file, frame); });
+        } else {
+          setTimeout(checkReady, 20);
+        }
+      };
+      checkReady();
+    }
   };
 
   const sizeOf = (file: string): Size => sizes[file] ?? storedSize(file) ?? { ...FALLBACK, manual: false };
@@ -690,7 +737,7 @@ export function Components({
                         <div className="cmp-frame" style={{ width: size.w, height: size.h }}
                           onPointerMove={(e) => { if (tool === "select" && e.pointerType === "mouse" && !e.buttons) hoverAt(e.currentTarget, e.clientX, e.clientY, e.ctrlKey || e.metaKey); }}
                           onClick={(e) => pickInside(c, e)}>
-                          <iframe src={previewPath(c.file)} title={`${c.name} preview`} loading="lazy"
+                          <iframe ref={registerFrame} data-src={previewPath(c.file)} title={`${c.name} preview`}
                             style={{ width: size.w, height: size.h }} onLoad={(e) => loaded(c, e.currentTarget)} />
                           <i className="cmp-rz e" onPointerDown={startResize(c.file, 1, 0)} onClick={(e) => e.stopPropagation()} />
                           <i className="cmp-rz s" onPointerDown={startResize(c.file, 0, 1)} onClick={(e) => e.stopPropagation()} />

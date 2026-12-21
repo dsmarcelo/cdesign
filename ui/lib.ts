@@ -22,6 +22,11 @@ export const previewPath = (file: string) => {
   const [base, state] = splitState(file);
   return "/p/" + pagePath(base) + (state ? "#" + state : "");
 };
+/** Thumbnail preview URL: omits overlay.js and hides scrollbars for stack thumbs and grid cards. */
+export const thumbPath = (file: string) => {
+  const [base, state] = splitState(file);
+  return "/p/" + pagePath(base) + "?thumb=1" + (state ? "#" + state : "");
+};
 export const baseName = (file: string) => file.split("/").pop()!.replace(/\.(tsx|html)$/, "");
 
 export const DEVICES: Record<string, [number, number]> = {

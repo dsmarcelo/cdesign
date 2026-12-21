@@ -761,8 +761,9 @@
     if (!e.defaultPrevented && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); parent.postMessage({ cd: "palette" }, "*"); }
   });
 
-  async function pins() {
-    const list = (await (await fetch("/__cd/comments")).json()).filter((c) => c.status !== "done" && !c.detached);
+  async function pins(provided) {
+    const raw = Array.isArray(provided) ? provided : await (await fetch("/__cd/comments")).json();
+    const list = raw.filter((c) => c.status !== "done" && !c.detached);
     document.querySelectorAll(".__cd-pin").forEach((p) => p.remove());
     const placed = [];
     let n = 0;
@@ -803,7 +804,7 @@
       if (mode !== "select") closeInsp();
     }
     if (e.data?.cd === "clear" && (picked || tab)) { unpick(); post(null); parent.postMessage({ cd: "review-clear" }, location.origin); }
-    if (e.data?.cd === "pins") { pins(); restore(); }
+    if (e.data?.cd === "pins") { pins(e.data.list); restore(); }
     if (e.data?.cd === "unpick") unpick();
     if (e.data?.cd === "focus") {
       const el = [...document.querySelectorAll(`[data-cd-id="${CSS.escape(String(e.data.cdId))}"]`)].find((n) => fileOf(n) === e.data.file);
@@ -816,7 +817,11 @@
       }
     }
   });
-  addEventListener("load", pins);
+  const inViewer = (() => {
+    try { return window.parent === window.top && window.parent !== window && typeof window.parent.__cdSelWrite === "function"; }
+    catch { return false; }
+  })();
+  if (!inViewer) addEventListener("load", () => pins());
   if (!onBoard) {
     addEventListener("hashchange", () => parent.postMessage({ cd: "hash", hash: location.hash }, "*"));
   }

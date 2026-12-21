@@ -293,6 +293,8 @@ export function App() {
   const [componentRequest, setComponentRequest] = useState<string | null>(null);
   const [components, setComponents] = useState<{ file: string; name: string; folder: string }[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  const commentsRef = useRef<CommentItem[]>([]);
+  const commentsLoadedRef = useRef(false);
   const [reattachingId, setReattachingId] = useState<string | null>(null);
   const reattachingIdRef = useRef<string | null>(null);
   reattachingIdRef.current = reattachingId;
@@ -543,13 +545,15 @@ export function App() {
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
-    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src]")];
+    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src], .sv-overlay iframe[src]")];
     return [fr1Ref.current, fr2Ref.current, ...mapFrames].filter(Boolean) as HTMLIFrameElement[];
   }, []);
 
   const sendToFrames = useCallback(
     (m: unknown) => {
-      allFrames().forEach((f) => f.contentWindow?.postMessage(m, "*"));
+      allFrames().forEach((f) => {
+        if (f.dataset.thumb !== "1") f.contentWindow?.postMessage(m, "*");
+      });
     },
     [allFrames]
   );
@@ -701,14 +705,16 @@ export function App() {
 
   const fetchComments = useCallback(async () => {
     const l: CommentItem[] = await (await fetch("/__cd/comments")).json();
+    commentsRef.current = l;
+    commentsLoadedRef.current = true;
     setComments(l);
     return l;
   }, []);
 
-  const fetchAgent = useCallback(async () => {
+  const fetchAgent = useCallback(async (knownComments?: CommentItem[]) => {
     const on = (await (await fetch("/__cd/agent")).json()).listening;
     if (on) return setAgentState("on");
-    const l: CommentItem[] = await (await fetch("/__cd/comments")).json();
+    const l: CommentItem[] = knownComments ?? (commentsLoadedRef.current ? commentsRef.current : await (await fetch("/__cd/comments")).json());
     setAgentState(l.some((c) => c.status === "sent") ? "working" : "");
   }, []);
 
@@ -1165,9 +1171,10 @@ export function App() {
         if (rev !== revRef.current) reloadSources(null);
         else { void fetchFiles(); void fetchMap(); }
         revRef.current = rev;
-        fetchComments();
-        sendToFrames({ cd: "pins" });
-        fetchAgent();
+        void fetchComments().then((list) => {
+          sendToFrames({ cd: "pins", list });
+          void fetchAgent(list);
+        });
         void fetchUndo();
         dispatchEvent(new Event("cd-reconnected"));
         await flowSaver.recover();
@@ -1218,23 +1225,26 @@ export function App() {
           try { setUndoState(JSON.parse(e.data.slice("undo:".length)) as UndoState); } catch {}
         }
         if (e.data === "comments") {
-          fetchComments();
-          sendToFrames({ cd: "pins" });
-          fetchAgent();
+          void fetchComments().then((list) => {
+            sendToFrames({ cd: "pins", list });
+            void fetchAgent(list);
+          });
         }
         if (e.data === "agent") fetchAgent();
       };
       openEvents();
 
-      const react = await fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false);
+      const [react, initialFile, bootComments] = await Promise.all([
+        fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false),
+        fetchFiles(),
+        fetchComments(),
+        fetchMap(),
+      ]);
       isReactRef.current = react;
       setIsReact(react);
-      const initialFile = await fetchFiles();
-      loadPreview(initialFile, viewRef.current, curFragmentRef.current);
-      fetchComments();
-      fetchAgent();
+      sendToFrames({ cd: "pins", list: bootComments });
+      void fetchAgent(bootComments);
       void fetchUndo();
-      await fetchMap();
       const h = pageHash();
       if (isComponentsHash(h) && !react) location.replace("#map:flows"); // React projects only
       else if (isComponentsHash(h)) {
@@ -1247,6 +1257,8 @@ export function App() {
         setMapRoute(h);
       } else if (openedWithoutHashRef.current && (!h || h === initialFile)) {
         location.replace("#" + (ssGet("cd-last-map") || "map:flows"));
+      } else {
+        loadPreview(initialFile, viewRef.current, curFragmentRef.current);
       }
       if (ssGet("cd-restore")) {
         ssSet("cd-restore", "");
@@ -1652,8 +1664,9 @@ export function App() {
   const onFrameLoad = useCallback(
     (f: HTMLIFrameElement) => {
       applyThemeToFrame(f, document.documentElement.dataset.theme || theme);
+      if (f.dataset.thumb === "1") return;
       setFrameMode(f);
-      f.contentWindow?.postMessage({ cd: "pins" }, "*");
+      if (commentsLoadedRef.current) f.contentWindow?.postMessage({ cd: "pins", list: commentsRef.current }, "*");
       if (f === fr1Ref.current && pendingFocusRef.current) {
         f.contentWindow?.postMessage({ cd: "focus", ...pendingFocusRef.current }, "*");
         pendingFocusRef.current = null;

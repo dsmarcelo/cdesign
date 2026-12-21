@@ -1,8 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FRAME_PRESETS, previewPath, SIZE_BUTTONS, type FlowFrame, type StackItem } from "./lib";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FRAME_PRESETS, previewPath, SIZE_BUTTONS, thumbPath, type FlowFrame, type StackItem } from "./lib";
+
+const STAGE_POOL_LIMIT = 12;
 
 const itemTitle = (item: StackItem, idx: number) =>
   item.title || item.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || `Take ${idx + 1}`;
+
+function addToStagePool(prev: string[], page: string, pin: Set<string>): string[] {
+  if (prev.includes(page)) return prev;
+  const next = [...prev, page];
+  while (next.length > STAGE_POOL_LIMIT) {
+    const evictIdx = next.findIndex((p) => !pin.has(p));
+    if (evictIdx < 0) break;
+    next.splice(evictIdx, 1);
+  }
+  return next;
+}
 
 export function StackViewer({
   frame,
@@ -24,15 +37,30 @@ export function StackViewer({
   onFrameLoad?: (iframe: HTMLIFrameElement) => void;
 }) {
   const items = frame.stack && frame.stack.length > 0 ? frame.stack : [{ page: frame.page, title: frame.title }];
+  const stagePages = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of items) {
+      if (!seen.has(item.page)) { seen.add(item.page); out.push(item.page); }
+    }
+    if (frame.originalPage && !seen.has(frame.originalPage)) out.push(frame.originalPage);
+    return out;
+  }, [items, frame.originalPage]);
+  const initialIndex = frame.originalPage ? items.length - 1 : 0;
+  const initialActiveRef = useRef(items[Math.min(initialIndex, items.length - 1)].page);
+
   const [editing, setEditing] = useState(false);
   const [reference, setReference] = useState("");
   const [intent, setIntent] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [index, setIndex] = useState(frame.originalPage ? items.length - 1 : 0);
+  const [index, setIndex] = useState(initialIndex);
   const [showDock, setShowDock] = useState(true);
   const [customSize, setCustomSize] = useState<[number, number] | null>(null);
   const [holdingOriginal, setHoldingOriginal] = useState(false);
+  const [mountedStage, setMountedStage] = useState<string[]>(() => [initialActiveRef.current]);
+  const [activeReady, setActiveReady] = useState(false);
+  const [loadedThumbCount, setLoadedThumbCount] = useState(0);
   const overlayRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -46,9 +74,10 @@ export function StackViewer({
     return () => { prev?.focus?.({ preventScroll: true }); };
   }, []);
 
-  const handleMainFrameLoad = (iframe: HTMLIFrameElement) => {
+  const handleMainFrameLoad = (iframe: HTMLIFrameElement, page: string) => {
     onFrameLoad?.(iframe);
     try { iframe.contentDocument?.documentElement.classList.add("__cd-live"); } catch {}
+    if (page === initialActiveRef.current) setActiveReady(true);
   };
 
   const safeIdx = Math.min(index, items.length - 1);
@@ -57,6 +86,56 @@ export function StackViewer({
   const activeLabel = itemTitle(active, safeIdx);
   const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
   const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && active.page.startsWith("design/prototype/variants/");
+  const visiblePage = holdingOriginal && canCompareOriginal ? frame.originalPage! : active.page;
+
+  const ensureStageMounted = useCallback((page: string) => {
+    const pin = new Set<string>([visiblePage]);
+    if (frame.originalPage) pin.add(frame.originalPage);
+    setMountedStage((prev) => addToStagePool(prev, page, pin));
+  }, [visiblePage, frame.originalPage]);
+
+  useEffect(() => {
+    ensureStageMounted(visiblePage);
+  }, [visiblePage, ensureStageMounted]);
+
+  // Fallback so a slow or failing initial preview never blocks thumbnail and neighbor warm-up forever.
+  useEffect(() => {
+    if (activeReady) return;
+    const timer = setTimeout(() => setActiveReady(true), 1500);
+    return () => clearTimeout(timer);
+  }, [activeReady]);
+
+  // Warm the dock thumbnails in small batches after the active frame settles.
+  useEffect(() => {
+    if (!activeReady || loadedThumbCount >= items.length) return;
+    const timer = setTimeout(() => setLoadedThumbCount((n) => Math.min(items.length, n + 3)), 50);
+    return () => clearTimeout(timer);
+  }, [activeReady, loadedThumbCount, items.length]);
+
+  // Warm neighboring stage iframes (and the original) one at a time up to STAGE_POOL_LIMIT.
+  useEffect(() => {
+    if (!activeReady) return;
+    const maxWarm = Math.min(stagePages.length, STAGE_POOL_LIMIT);
+    const activePool = mountedStage.filter((p) => stagePages.includes(p));
+    if (activePool.length >= maxWarm) return;
+    const priority: string[] = [];
+    if (frame.originalPage) priority.push(frame.originalPage);
+    for (let d = 1; d < items.length; d++) {
+      if (safeIdx - d >= 0) priority.push(items[safeIdx - d].page);
+      if (safeIdx + d < items.length) priority.push(items[safeIdx + d].page);
+    }
+    const nextPage = priority.find((p) => stagePages.includes(p) && !activePool.includes(p));
+    if (!nextPage) return;
+    const timer = setTimeout(() => ensureStageMounted(nextPage), 60);
+    return () => clearTimeout(timer);
+  }, [activeReady, stagePages, mountedStage, frame.originalPage, items, safeIdx, ensureStageMounted]);
+
+  const effectiveMounted = useMemo(() => {
+    const valid = mountedStage.filter((p) => stagePages.includes(p));
+    const pin = new Set<string>([visiblePage]);
+    if (frame.originalPage) pin.add(frame.originalPage);
+    return addToStagePool(valid, visiblePage, pin);
+  }, [mountedStage, stagePages, visiblePage, frame.originalPage]);
 
   const [viewW, viewH] = customSize ?? [frame.w, frame.h];
   const sizeKey = Object.keys(FRAME_PRESETS).find((k) => {
@@ -233,23 +312,34 @@ export function StackViewer({
           style={{ width: Math.round(viewW * fitZoom), height: Math.round(viewH * fitZoom) }}
         >
           {holdingOriginal && canCompareOriginal && <span className="sv-orig-badge">Original</span>}
-          <iframe
-            key={active.page}
-            src={previewPath(active.page)}
-            title={activeLabel}
-            className="sv-iframe"
-            style={{ width: viewW, height: viewH, transform: `scale(${fitZoom})`, display: holdingOriginal && canCompareOriginal ? "none" : "block" }}
-            onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
-          />
-          {canCompareOriginal && (
-            <iframe
-              src={previewPath(frame.originalPage!)}
-              title="Original"
-              className="sv-iframe"
-              style={{ width: viewW, height: viewH, transform: `scale(${fitZoom})`, display: holdingOriginal ? "block" : "none" }}
-              onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
-            />
-          )}
+          {effectiveMounted.map((page) => {
+            const isActive = page === visiblePage;
+            const idx = items.findIndex((item) => item.page === page);
+            const title = page === frame.originalPage && holdingOriginal && canCompareOriginal
+              ? "Original"
+              : idx >= 0 ? itemTitle(items[idx], idx) : page;
+            return (
+              <iframe
+                key={page}
+                src={previewPath(page)}
+                data-page={page}
+                data-active={isActive ? "true" : "false"}
+                aria-hidden={!isActive}
+                title={title}
+                tabIndex={isActive ? 0 : -1}
+                className="sv-iframe"
+                style={{
+                  width: viewW,
+                  height: viewH,
+                  transform: `scale(${fitZoom})`,
+                  visibility: isActive ? "visible" : "hidden",
+                  pointerEvents: isActive ? "auto" : "none",
+                  zIndex: isActive ? 1 : 0,
+                }}
+                onLoad={(e) => handleMainFrameLoad(e.currentTarget, page)}
+              />
+            );
+          })}
         </div>
       </div>
 
@@ -288,13 +378,17 @@ export function StackViewer({
                   onClick={() => setIndex(i)}
                 >
                   <span className="sv-thumb-inner" style={{ width: Math.round(viewW * thumbScale), height: Math.round(viewH * thumbScale) }}>
-                    <iframe
-                      src={previewPath(item.page)}
-                      title={label}
-                      tabIndex={-1}
-                      style={{ width: viewW, height: viewH, transform: `scale(${thumbScale})` }}
-                      onLoad={(e) => onFrameLoad?.(e.currentTarget)}
-                    />
+                    {i < loadedThumbCount && (
+                      <iframe
+                        src={thumbPath(item.page)}
+                        data-thumb="1"
+                        loading="lazy"
+                        title={label}
+                        tabIndex={-1}
+                        style={{ width: viewW, height: viewH, transform: `scale(${thumbScale})` }}
+                        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
+                      />
+                    )}
                   </span>
                 </button>
               );

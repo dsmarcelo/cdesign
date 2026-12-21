@@ -765,6 +765,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(await ev(`[...document.querySelectorAll(".frame")].slice(0,3).map(f=>parseInt(f.style.left))`)).toEqual([100, 630, 1200]);
     await mouse("mouseReleased", { x: anchor.x + 300 * zoom, y: anchor.y });
     await until(() => JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames[0].x === 100, "Last legal geometry was not saved");
+    await until(() => ev("!document.querySelector('.flow-save')"), "Flow save indicator did not clear");
     await ev("window.__beforeReviewReload = true");
     await reload();
     await until(() => ev(`!window.__beforeReviewReload && document.querySelectorAll(".frame.sel").length === 2 && parseInt(document.querySelector('[data-frame="html"]').style.left)===100`), "Geometry or multi-selection was not restored");
