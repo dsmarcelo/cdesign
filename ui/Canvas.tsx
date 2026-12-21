@@ -13,6 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   commentDraftKey,
   FRAME_PRESETS,
+  SIZE_BUTTONS,
   previewPath,
   splitState,
   lsGet,
@@ -32,12 +33,6 @@ const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const ZOOM_PRESETS = [0.5, 1, 1.5, 2] as const;
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
-/** The toolbar's frame size toggle, smallest to largest; each entry names a FRAME_PRESETS key. */
-const SIZE_BUTTONS = [
-  ["iPhone 18", "Phone", "M5 2h6v12H5zM7.5 12h1"],
-  ["Tablet", "Tablet", "M3.5 2h9v12h-9zM7.5 12h1"],
-  ["Desktop", "Desktop", "M2 3h12v8H2zM6 13.5h4"],
-] as const;
 
 /** An element's box in its frame's own CSS pixels (the iframe lays out unscaled inside the transformed canvas). */
 type Box = { frame: string; x: number; y: number; w: number; h: number; tag: string };

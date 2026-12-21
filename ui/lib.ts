@@ -38,6 +38,13 @@ export const FRAME_PRESETS: Record<string, [number, number]> = {
   "Desktop": [1440, 900],
 };
 
+/** Frame size toggle presets, smallest to largest; each entry names a FRAME_PRESETS key. */
+export const SIZE_BUTTONS = [
+  ["iPhone 18", "Phone", "M5 2h6v12H5zM7.5 12h1"],
+  ["Tablet", "Tablet", "M3.5 2h9v12h-9zM7.5 12h1"],
+  ["Desktop", "Desktop", "M2 3h12v8H2zM6 13.5h4"],
+] as const;
+
 export type ViewerMode = null | "select" | "comment";
 export type BoardElement = {
   page: string;

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { previewPath, type FlowFrame, type StackItem } from "./lib";
+import { FRAME_PRESETS, previewPath, SIZE_BUTTONS, type FlowFrame, type StackItem } from "./lib";
 
 const itemTitle = (item: StackItem, idx: number) =>
   item.title || item.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || `Take ${idx + 1}`;
@@ -30,12 +30,15 @@ export function StackViewer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [index, setIndex] = useState(frame.originalPage ? items.length - 1 : 0);
-  const [view, setView] = useState<"single" | "grid">("single");
+  const [showDock, setShowDock] = useState(true);
+  const [customSize, setCustomSize] = useState<[number, number] | null>(null);
   const [holdingOriginal, setHoldingOriginal] = useState(false);
   const overlayRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const [stageSize, setStageSize] = useState({ w: 1200, h: 720 });
+
+  useEffect(() => { setCustomSize(null); }, [frame.id]);
 
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -55,6 +58,12 @@ export function StackViewer({
   const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
   const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && active.page.startsWith("design/prototype/variants/");
 
+  const [viewW, viewH] = customSize ?? [frame.w, frame.h];
+  const sizeKey = Object.keys(FRAME_PRESETS).find((k) => {
+    const [pw, ph] = FRAME_PRESETS[k];
+    return pw === viewW && ph === viewH;
+  });
+
   useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -63,7 +72,7 @@ export function StackViewer({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [view]);
+  }, []);
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -87,16 +96,16 @@ export function StackViewer({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
-      } else if (e.key === "ArrowLeft" && view === "single" && safeIdx > 0) {
+      } else if (e.key === "ArrowLeft" && safeIdx > 0) {
         e.preventDefault();
         setIndex(safeIdx - 1);
-      } else if (e.key === "ArrowRight" && view === "single" && safeIdx + 1 < items.length) {
+      } else if (e.key === "ArrowRight" && safeIdx + 1 < items.length) {
         e.preventDefault();
         setIndex(safeIdx + 1);
-      } else if (e.key.toLowerCase() === "o" && canCompareOriginal && view === "single") {
+      } else if (e.key.toLowerCase() === "o" && canCompareOriginal) {
         e.preventDefault();
         setHoldingOriginal(true);
-      } else if (e.key === "Enter" && view === "single" && !e.repeat && !(t instanceof Element && t.closest("button,a"))) {
+      } else if (e.key === "Enter" && !e.repeat && !(t instanceof Element && t.closest("button,a"))) {
         e.preventDefault();
         onAddToBoard(active);
       }
@@ -113,14 +122,14 @@ export function StackViewer({
       removeEventListener("keyup", up);
       removeEventListener("blur", blur);
     };
-  }, [active, canCompareOriginal, items.length, onAddToBoard, onClose, safeIdx, view]);
+  }, [active, canCompareOriginal, items.length, onAddToBoard, onClose, safeIdx]);
 
   const padX = 64;
   const padY = 48;
-  const fitZoom = Math.min(1, Math.max(0.1, Math.min((stageSize.w - padX) / frame.w, (stageSize.h - padY) / frame.h)));
+  const fitZoom = Math.min(1, Math.max(0.1, Math.min((stageSize.w - padX) / viewW, (stageSize.h - padY) / viewH)));
   const thumbW = 54;
   const thumbH = 38;
-  const thumbScale = Math.min(thumbW / frame.w, thumbH / frame.h);
+  const thumbScale = Math.min(thumbW / viewW, thumbH / viewH);
 
   return (
     <div ref={overlayRef} className="sv-overlay" role="dialog" aria-modal="true" aria-label={stackTitle}>
@@ -151,7 +160,7 @@ export function StackViewer({
                 setBusy(true);
                 setError("");
                 try { await onDiscardStack(); }
-                catch (e) { setError((e as Error).message); }
+                catch (e) { setError((e as Error).message); setShowDock(true); }
                 finally { setBusy(false); }
               }}
             >
@@ -163,22 +172,44 @@ export function StackViewer({
               Unstack
             </button>
           )}
-          <div className="sv-mode" role="group" aria-label="Layout">
-            <button type="button" className={view === "single" ? "on" : undefined} aria-pressed={view === "single"} aria-label="Single view" title="Single view" onClick={() => setView("single")}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="3" y="3" width="10" height="10" rx="2" />
-              </svg>
-            </button>
-            <button type="button" className={view === "grid" ? "on" : undefined} aria-pressed={view === "grid"} aria-label="Grid view" title="Grid view" onClick={() => setView("grid")}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
-                <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-                <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-                <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-                <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
+          <div className="sv-mode">
+            <button
+              type="button"
+              className={showDock ? "on" : undefined}
+              aria-pressed={showDock}
+              aria-label={showDock ? "Hide bottom bar" : "Show bottom bar"}
+              title={showDock ? "Hide bottom bar" : "Show bottom bar"}
+              onClick={() => setShowDock((v) => !v)}
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <path d="M2 9.5h12" />
+                {showDock && <rect x="2.75" y="9.5" width="10.5" height="3.25" rx="0.5" fill="currentColor" stroke="none" />}
               </svg>
             </button>
           </div>
-          <span className="sv-dims">{frame.w} × {frame.h}</span>
+          <div className="sv-sizes" role="group" aria-label="Screen size">
+            {SIZE_BUTTONS.map(([key, name, d]) => {
+              const [w, h] = FRAME_PRESETS[key];
+              const label = `${key} · ${w}×${h}`;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-size={name.toLowerCase()}
+                  className={sizeKey === key ? "on" : undefined}
+                  aria-pressed={sizeKey === key}
+                  title={label}
+                  aria-label={`${name}: ${label}`}
+                  onClick={() => setCustomSize([w, h])}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={d} />
+                  </svg>
+                </button>
+              );
+            })}
+          </div>
           <span className="sv-zoom">{Math.round(fitZoom * 100)}%</span>
           <div className="sv-step">
             <button type="button" className="sv-ic" disabled={safeIdx === 0} aria-label="Previous design" title="Previous (←)" onClick={() => setIndex(safeIdx - 1)}>
@@ -196,66 +227,33 @@ export function StackViewer({
         </div>
       </header>
 
-      <div className={`sv-stage${view === "grid" ? " is-grid" : ""}`} ref={stageRef}>
-        {view === "single" ? (
-          <div
-            className="sv-frame-wrap"
-            style={{ width: Math.round(frame.w * fitZoom), height: Math.round(frame.h * fitZoom) }}
-          >
-            {holdingOriginal && canCompareOriginal && <span className="sv-orig-badge">Original</span>}
+      <div className="sv-stage" ref={stageRef}>
+        <div
+          className="sv-frame-wrap"
+          style={{ width: Math.round(viewW * fitZoom), height: Math.round(viewH * fitZoom) }}
+        >
+          {holdingOriginal && canCompareOriginal && <span className="sv-orig-badge">Original</span>}
+          <iframe
+            key={active.page}
+            src={previewPath(active.page)}
+            title={activeLabel}
+            className="sv-iframe"
+            style={{ width: viewW, height: viewH, transform: `scale(${fitZoom})`, display: holdingOriginal && canCompareOriginal ? "none" : "block" }}
+            onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
+          />
+          {canCompareOriginal && (
             <iframe
-              key={active.page}
-              src={previewPath(active.page)}
-              title={activeLabel}
+              src={previewPath(frame.originalPage!)}
+              title="Original"
               className="sv-iframe"
-              style={{ width: frame.w, height: frame.h, transform: `scale(${fitZoom})`, display: holdingOriginal && canCompareOriginal ? "none" : "block" }}
+              style={{ width: viewW, height: viewH, transform: `scale(${fitZoom})`, display: holdingOriginal ? "block" : "none" }}
               onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
             />
-            {canCompareOriginal && (
-              <iframe
-                src={previewPath(frame.originalPage!)}
-                title="Original"
-                className="sv-iframe"
-                style={{ width: frame.w, height: frame.h, transform: `scale(${fitZoom})`, display: holdingOriginal ? "block" : "none" }}
-                onLoad={(e) => handleMainFrameLoad(e.currentTarget)}
-              />
-            )}
-          </div>
-        ) : (
-          <div className="sv-grid">
-            {items.map((item, i) => {
-              const gw = Math.min(300, Math.max(180, stageSize.w - 64));
-              const gh = Math.min(360, Math.round(gw * (frame.h / frame.w)));
-              const gs = Math.min(gw / frame.w, gh / frame.h);
-              const label = itemTitle(item, i);
-              return (
-                <button
-                  key={item.page + i}
-                  type="button"
-                  className={`sv-grid-card${i === safeIdx ? " on" : ""}`}
-                  onClick={() => { setIndex(i); setView("single"); }}
-                >
-                  <span className="sv-grid-preview" style={{ width: Math.round(frame.w * gs), height: Math.round(frame.h * gs) }}>
-                    <iframe
-                      src={previewPath(item.page)}
-                      title={label}
-                      tabIndex={-1}
-                      style={{ width: frame.w, height: frame.h, transform: `scale(${gs})` }}
-                      onLoad={(e) => onFrameLoad?.(e.currentTarget)}
-                    />
-                  </span>
-                  <span className="sv-grid-label">
-                    <b>{i + 1}</b>
-                    <span>{label}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      <footer className="sv-dock">
+      {showDock && <footer className="sv-dock">
         {active.rationale && <div className="sv-rationale">{active.rationale}</div>}
         {editing && <form className="sv-iterate" onSubmit={async e => {
           e.preventDefault();
@@ -287,14 +285,14 @@ export function StackViewer({
                   aria-selected={i === safeIdx}
                   className={`sv-thumb${i === safeIdx ? " on" : ""}`}
                   title={label}
-                  onClick={() => { setIndex(i); setView("single"); }}
+                  onClick={() => setIndex(i)}
                 >
-                  <span className="sv-thumb-inner" style={{ width: Math.round(frame.w * thumbScale), height: Math.round(frame.h * thumbScale) }}>
+                  <span className="sv-thumb-inner" style={{ width: Math.round(viewW * thumbScale), height: Math.round(viewH * thumbScale) }}>
                     <iframe
                       src={previewPath(item.page)}
                       title={label}
                       tabIndex={-1}
-                      style={{ width: frame.w, height: frame.h, transform: `scale(${thumbScale})` }}
+                      style={{ width: viewW, height: viewH, transform: `scale(${thumbScale})` }}
                       onLoad={(e) => onFrameLoad?.(e.currentTarget)}
                     />
                   </span>
@@ -354,7 +352,7 @@ export function StackViewer({
           )}
           <span><kbd>↵</kbd> to add to the board</span>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 }

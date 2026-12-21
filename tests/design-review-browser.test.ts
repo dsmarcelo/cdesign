@@ -708,6 +708,25 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       await ev(`document.querySelector('[data-frame="${deck.id}"] [title="Open stack viewer"]').click()`);
       await ready("Iterate");
       expect(await ev("document.querySelector('.sv-rationale').textContent")).toContain("Simplify ordering");
+      // Screen size presets resize the stack preview without mutating the board frame.
+      expect(await ev(`[...document.querySelectorAll('.sv-sizes button')].map(b => b.dataset.size)`)).toEqual(["phone", "tablet", "desktop"]);
+      await ev(`document.querySelector('.sv-sizes [data-size="tablet"]').click()`);
+      expect(await ev(`document.querySelector('.sv-sizes [aria-pressed=true]')?.dataset.size`)).toBe("tablet");
+      expect(await ev(`document.querySelector('.sv-iframe').style.width`)).toBe("768px");
+      await ev(`document.querySelector('.sv-sizes [data-size="desktop"]').click()`);
+      expect(await ev(`document.querySelector('.sv-iframe').style.width`)).toBe("1440px");
+      await ev(`document.querySelector('.sv-sizes [data-size="phone"]').click()`);
+      expect(await ev(`document.querySelector('.sv-iframe').style.width`)).toBe("402px");
+      expect(await ev(`document.querySelector('.sv-iframe').style.height`)).toBe("874px");
+      // Bottom bar toggle hides the dock to give the stage more vertical space.
+      const stageBefore = await ev(`document.querySelector('.sv-stage').clientHeight`);
+      expect(await ev(`document.querySelector('.sv-mode button').getAttribute('aria-pressed')`)).toBe("true");
+      await ev(`document.querySelector('.sv-mode button').click()`);
+      expect(await ev(`!document.querySelector('.sv-dock')`)).toBe(true);
+      expect(await ev(`document.querySelector('.sv-mode button').getAttribute('aria-pressed')`)).toBe("false");
+      expect(await ev(`document.querySelector('.sv-stage').clientHeight`)).toBeGreaterThan(stageBefore);
+      await ev(`document.querySelector('.sv-mode button').click()`);
+      await ready("Iterate");
       put("takes-test-mode", "critique-fail");
       await click("Iterate");
       await ev(`{const s=document.querySelector('.sv-iterate select');s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}))}`);
