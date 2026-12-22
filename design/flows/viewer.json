@@ -16,6 +16,10 @@
     { "id": "new-empty", "title": "Proposed · empty flow", "page": "design/pages/viewer/proposed/canvas.tsx#empty", "x": 6080, "y": 1060, "w": 1440, "h": 900 },
     { "id": "new-page", "title": "Proposed · full page split", "page": "design/pages/viewer/proposed/full-page.tsx#split", "x": 7600, "y": 1060, "w": 1440, "h": 900 },
     { "id": "new-light", "title": "Proposed · light", "page": "design/pages/viewer/proposed/canvas.tsx#light", "x": 9120, "y": 1060, "w": 1440, "h": 900 },
-    { "id": "new-picker", "title": "Proposed · project picker", "page": "design/pages/viewer/proposed/project-picker.tsx", "x": 10640, "y": 1060, "w": 1440, "h": 900 }
+    { "id": "new-picker", "title": "Proposed · project picker", "page": "design/pages/viewer/proposed/project-picker.tsx", "x": 10640, "y": 1060, "w": 1440, "h": 900 },
+    { "id": "new-mobile-stack", "title": "Proposed · phone stack button", "page": "design/pages/viewer/proposed/mobile-stack.tsx", "x": 0, "y": 2120, "w": 402, "h": 874 },
+    { "id": "new-mobile-sheet", "title": "Proposed · phone stack sheet", "page": "design/pages/viewer/proposed/mobile-stack.tsx#stack", "x": 482, "y": 2120, "w": 402, "h": 874 },
+    { "id": "new-mobile-iterate", "title": "Proposed · phone stack iterate", "page": "design/pages/viewer/proposed/mobile-stack.tsx#stack/iterate", "x": 964, "y": 2120, "w": 402, "h": 874 },
+    { "id": "new-mobile-single", "title": "Proposed · phone, no stack", "page": "design/pages/viewer/proposed/mobile-stack.tsx#single", "x": 1446, "y": 2120, "w": 402, "h": 874 }
   ]
 }

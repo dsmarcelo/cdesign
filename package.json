@@ -31,7 +31,7 @@
   },
   "scripts": {
     "test": "bun test",
-    "test:ci": "bun test --timeout 20000 ./tests/actions.test.ts ./tests/board-layout.test.ts ./tests/context.test.ts ./tests/deps.test.ts ./tests/edit.test.ts ./tests/export.test.ts ./tests/flows.test.ts ./tests/components.test.ts ./tests/review-notes.test.ts ./tests/tailwind.test.ts ./tests/diagnose.test.ts",
+    "test:ci": "bun test --timeout 20000 ./tests/actions.test.ts ./tests/board-layout.test.ts ./tests/context.test.ts ./tests/deps.test.ts ./tests/edit.test.ts ./tests/export.test.ts ./tests/flows.test.ts ./tests/stack.test.ts ./tests/components.test.ts ./tests/review-notes.test.ts ./tests/tailwind.test.ts ./tests/diagnose.test.ts",
     "dev": "CDESIGN_IDLE_SECONDS=0 bun src/cli.ts serve",
     "dev:electron": "bun scripts/dev-electron.ts",
     "build:electron": "bun scripts/build-electron.ts",

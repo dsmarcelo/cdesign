@@ -109,7 +109,7 @@ body.nop #pick{display:grid} body.nop #root>:not(#pick):not(#toast):not(#update-
 .proj-av{width:18px;height:18px;flex:none;display:grid;place-items:center;border-radius:5px;background:#2a2a2a;color:#e5e5e5;font-size:10px;font-weight:700}
 .proj-menu .proj-av{background:linear-gradient(135deg,#7dd3fc,#a78bfa);color:#0a0a0a}
 #project-tools{position:fixed;inset:auto;margin:0;width:288px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 64px);overflow:auto;padding:4px;color:inherit}
-body:has(#project-tools:popover-open) iframe{pointer-events:none}
+body:has(:is(#project-tools,#stack-sheet):popover-open) iframe{pointer-events:none}
 .pt-sec{padding:4px 0;border-top:1px solid #232323}
 .pt-sec:first-child{border-top:0}
 .pt-lbl{padding:6px 10px 4px;color:var(--v-dim);font-size:11px;font-weight:500}
@@ -157,8 +157,14 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 .md-b{position:relative;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:0;border-radius:var(--v-r);background:var(--v-line);color:var(--v-text-2);touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:transform .1s ease-out,background .1s}
 .md-state select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px}
 .md-state:focus-within{outline:2px solid var(--acc)}
-#mdock:has(.md-state) + #lside{--state-space:42px}
-@media(max-width:360px){#mdock:has(.md-state) + #lside{--state-space:40px}}
+/* The chat pill starts after the optional buttons: page state, stack, or both. */
+#mdock:has(.md-state,#mdock-stack) + #lside{--state-space:42px}
+#mdock:has(.md-state):has(#mdock-stack) + #lside{--state-space:84px}
+@media(max-width:360px){
+  #mdock:has(.md-state,#mdock-stack) + #lside{--state-space:40px}
+  #mdock:has(.md-state):has(#mdock-stack) + #lside{--state-space:80px}
+}
+.md-count{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;display:grid;place-items:center;border-radius:8px;background:var(--v-text);color:#0a0a0a;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
 .md-b:active{transform:scale(.95);background:#333}
 .md-b::after{content:"";position:absolute;inset:-4px -2px}
 .md-b svg{width:16px;height:16px}
@@ -182,6 +188,41 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 @media (max-height:500px){
   #project-tools{max-height:calc(var(--vvh,100dvh) - 16px)}
 }
+/* Phone stack sheet. No backdrop tint: the page behind keeps its true colours while comparing. */
+#stack-sheet{position:fixed;inset:auto 0 calc(100dvh - var(--vvh,100dvh)) 0;margin:0;width:100%;max-width:none;max-height:min(80dvh,calc(var(--vvh,100dvh) - 24px));overflow:auto;overscroll-behavior:contain;padding:6px 16px calc(12px + env(safe-area-inset-bottom));color:var(--v-text);border-width:1px 0 0;border-color:var(--v-line-strong);border-radius:16px 16px 0 0;transition:opacity .12s}
+#stack-sheet::before{content:"";display:block;width:32px;height:4px;border-radius:2px;background:#3a3a3a;margin:2px auto 0}
+#stack-sheet::backdrop{background:none}
+#stack-sheet.peek{opacity:0}
+.ss-head{display:flex;align-items:center;gap:8px;margin-right:-12px}
+.ss-head h2{margin:0;min-width:0;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss-head span{flex:1;color:var(--v-mut);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ss-close{flex:none;width:44px;height:44px;padding:0;display:grid;place-items:center;border:0;background:none;color:var(--v-mut)}
+.ss-close svg,.ss-b svg{width:16px;height:16px;flex:none}
+.ss-items{display:flex;gap:12px;margin:0 -16px;padding:4px 16px;overflow-x:auto;scrollbar-width:none;scroll-padding:16px}
+.ss-items button{flex:none;padding:0;border:0;background:none;color:var(--v-mut);text-align:left}
+.ss-thumb{position:relative;display:block;overflow:hidden;border-radius:var(--v-r);background:#fff;opacity:.6}
+.ss-thumb iframe{position:absolute;top:0;left:0;border:0;transform-origin:0 0;pointer-events:none}
+.ss-name{display:block;margin-top:6px;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss-items [aria-checked=true]{color:var(--v-text)}
+.ss-items [aria-checked=true] .ss-thumb{opacity:1;box-shadow:0 0 0 2px var(--v-surface),0 0 0 4px var(--v-text)}
+.ss-why{margin:8px 0 0;color:var(--v-mut);font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.ss-error{margin:8px 0 0;color:var(--v-bad-text);font-size:13px;overflow-wrap:anywhere}
+.ss-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.ss-b{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:0;height:44px;padding:0 8px;border:1px solid var(--v-line-strong);border-radius:var(--v-r);background:var(--v-bar);color:var(--v-text);font-size:13px;font-weight:500;white-space:nowrap}
+.ss-b.main{border-color:var(--v-text);background:var(--v-text);color:#0a0a0a}
+.ss-b.quiet{border-color:transparent;background:none;color:var(--v-text-2)}
+.ss-b.bad{color:var(--v-bad-text)}
+.ss-hold{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.ss-foot{padding-top:8px;border-top:1px solid var(--v-line)}
+.ss-iterate{display:grid;gap:8px;margin-top:12px}
+.ss-iterate label{color:var(--v-mut);font-size:12px;font-weight:500}
+.ss-iterate textarea{width:100%;padding:8px 12px;resize:none;line-height:24px}
+.ss-iterate select{width:100%;max-width:none;height:44px;padding:0 12px}
+.ss-iterate .ss-grid{margin-top:0}
+#d1 .stack-original{position:absolute;inset:0;z-index:3;width:100%;height:100%;border:0;background:#fff;visibility:hidden}
+#d1 .stack-original.on{visibility:visible}
+/* The sheet is in the top layer, over the toast's usual place. */
+body:has(#stack-sheet:popover-open) #toast{top:calc(16px + env(safe-area-inset-top));bottom:auto}
 #setup-dialog form{display:grid;gap:12px}
 #setup-dialog p{margin:0;overflow-wrap:anywhere}
 #setup-dialog fieldset{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0;border:1px solid var(--v-line);border-radius:var(--v-r);padding:8px 12px}

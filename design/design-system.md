@@ -10,11 +10,12 @@ Tokens and type utilities live in `design/tailwind.css` (semantic names only: `b
 - `components/ui`: Icon, Button, Segmented, Badge/StatusDot.
 - `components/layout`: TopBar (project, flow tabs, agent pill, Share), Sidebar (Chat / Files / Comments).
 - `features/chat` ChatPanel, `features/comments` CommentsPanel, `features/files` FileTree, `features/canvas` CanvasBoard, MockScreen, ShareDialog.
+- `features/stack` MobileDock, StackSheet, StackTakeMock (phone stack switcher).
 Contracts are in each file's leading JSDoc, with an inline `Preview`.
 
 ## Pages
 - `pages/viewer/current/`: the shipped viewer copied from `ui/` as a baseline (`features/current/CurrentViewer.tsx`). It deliberately keeps the shipped CSS literals, so `cdesign check` warns about hardcoded colours there; don't restyle it, update it when `ui/` changes. `canvas.tsx` (selected, chat, comments, pick, preview, empty), `full-page.tsx` (phone, files, comments).
-- `pages/viewer/proposed/`: the redesign. `canvas.tsx` (files, comments, pick, preview, empty, collapsed, share, light), `full-page.tsx` (comments, split), `project-picker.tsx`.
+- `pages/viewer/proposed/`: the redesign. `canvas.tsx` (files, comments, pick, preview, empty, collapsed, share, light), `full-page.tsx` (comments, split), `project-picker.tsx`, `mobile-stack.tsx` (stack, stack/iterate, stack/original, single).
 The `viewer` flow puts current (top row) above proposed (bottom row). Hash format: `components/shared/useHashState.ts`.
 
 ## Proposed vs current

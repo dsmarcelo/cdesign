@@ -1,6 +1,6 @@
 /**
  * Purpose: every clickable control in the viewer chrome.
- * Props: variant "primary" | "secondary" | "ghost" (default) | "danger"; size "sm" (24px) | "md" (28px, default) | "lg" (32px, toolbar);
+ * Props: variant "primary" | "secondary" | "ghost" (default) | "danger"; size "sm" (24px) | "md" (28px, default) | "lg" (32px, toolbar) | "touch" (44px, phone sheets);
  *   icon (IconName), label (required for icon-only: becomes aria-label and title), pressed (toggle state), kbd (shortcut shown in title).
  * Slots: children = visible text; omit for an icon-only square button.
  * States: hover fill, pressed (aria-pressed) uses subtle fill + fg text, disabled 40% opacity, focus-visible ring from the root stylesheet.
@@ -10,7 +10,7 @@ import { Icon, type IconName } from "./Icon";
 
 export type ButtonProps = {
   variant?: "primary" | "secondary" | "ghost" | "danger";
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "touch";
   icon?: IconName;
   label?: string;
   kbd?: string;
@@ -27,8 +27,8 @@ const VARIANT = {
   ghost: "text-muted hover:bg-subtle hover:text-fg",
   danger: "bg-bad text-white hover:opacity-90",
 };
-const SIZE = { sm: "h-6 gap-1 px-2 type-caption", md: "h-7 gap-1.5 px-2.5 type-label", lg: "h-8 gap-1.5 px-2.5 type-label" };
-const SQUARE = { sm: "size-6", md: "size-7", lg: "size-8" };
+const SIZE = { sm: "h-6 gap-1 px-2 type-caption", md: "h-7 gap-1.5 px-2.5 type-label", lg: "h-8 gap-1.5 px-2.5 type-label", touch: "h-11 gap-2 px-3 type-body font-medium" };
+const SQUARE = { sm: "size-6", md: "size-7", lg: "size-8", touch: "size-11" };
 
 export function Button({ variant = "ghost", size = "md", icon, label, kbd, pressed, disabled, className = "", onClick, children }: ButtonProps) {
   const iconOnly = !children;
@@ -51,6 +51,7 @@ export function Preview() {
           <Button variant={v} size="sm">Small</Button>
           <Button variant={v}>Medium</Button>
           <Button variant={v} size="lg" icon="plus">With icon</Button>
+          <Button variant={v} size="touch">Touch</Button>
           <Button variant={v} icon="comment" label="Comment" kbd="C" />
           <Button variant={v} disabled>Disabled</Button>
         </div>
