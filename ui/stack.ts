@@ -73,16 +73,18 @@ export function stackIndex(items: StackItem[], route: string): number {
 }
 
 /**
- * The frame a phone's open page belongs to. `stackId` is the stack being browsed: a variant added to the
- * board is also a frame of its own, and must not take the page away from that stack.
+ * The frame a phone's open page belongs to. Frames often share a file, or even a page, so `openedId` (the frame
+ * last opened or browsed) decides between them; otherwise a variant added to the board would leave its stack.
+ * A route that is exactly another frame's page still belongs to that frame.
  */
-export function frameOfRoute(frames: FlowFrame[], route: string, stackId?: string | null): FlowFrame | undefined {
+export function frameOfRoute(frames: FlowFrame[], route: string, openedId?: string | null): FlowFrame | undefined {
   const [file, state] = splitState(route);
-  const inStack = (f: FlowFrame) => stackIndex(stackPages(f), route) >= 0;
+  const opened = frames.find((f) => f.id === openedId && stackIndex(stackPages(f), route) >= 0);
+  if (opened && (opened.page === route || stackPages(opened).some((item) => item.page === route))) return opened;
   const own = frames.filter((f) => splitState(f.page)[0] === file);
-  return frames.find((f) => f.id === stackId && stackPages(f).length > 1 && inStack(f))
-    ?? own.find((f) => f.page === route)
+  return own.find((f) => f.page === route)
+    ?? opened
     ?? own.find((f) => f.states && Object.hasOwn(f.states, state))
     ?? own[0]
-    ?? frames.find(inStack);
+    ?? frames.find((f) => stackIndex(stackPages(f), route) >= 0);
 }

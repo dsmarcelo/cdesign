@@ -430,8 +430,8 @@ export function App() {
   const sideTab: SidebarTab = inMap || mob ? "chat" : activeTab; // phones have no file tree: the menu switches screens
   /** Phones show one page at a time; the menu lists the screens of the flow the page belongs to (the last opened one first). */
   const curRoute = cur ? cur + (curFragment ? "#" + curFragment : "") : null;
-  /** The stack being browsed on a phone; its pages keep belonging to it even when one is also on the board. */
-  const [phoneStackId, setPhoneStackId] = useState<string | null>(null);
+  /** The frame last opened or browsed on a phone: frames may share a page, and a variant may also be on the board. */
+  const [phoneFrameId, setPhoneFrameId] = useState<string | null>(null);
   const [stackOpen, setStackOpen] = useState(false);
   const [stackPeek, setStackPeek] = useState(false);
   const phoneFlow = useMemo(() => {
@@ -441,7 +441,7 @@ export function App() {
     const last = flowOfHash(lastMapRef.current || ssGet("cd-last-map"));
     return flowsData.flows.find((f) => f.id === last && has(f)) ?? flowsData.flows.find(own) ?? flowsData.flows.find(has) ?? null;
   }, [mob, cur, curRoute, flowsData]);
-  const phoneFrame = curRoute && phoneFlow ? frameOfRoute(phoneFlow.frames, curRoute, phoneStackId) : undefined;
+  const phoneFrame = curRoute && phoneFlow ? frameOfRoute(phoneFlow.frames, curRoute, phoneFrameId) : undefined;
   const phoneStack = phoneFrame ? stackPages(phoneFrame) : [];
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
@@ -1462,8 +1462,8 @@ export function App() {
     location.replace("#" + pagePath(first));
   }, [mob, inMap, activeFlow, flowsData]);
 
-  const openFlowPage = (flowId: string, page: string) => {
-    setPhoneStackId(null);
+  const openFlowPage = (flowId: string, { id, page }: FlowFrame) => {
+    setPhoneFrameId(id);
     lastMapRef.current = "flow:" + flowId;
     ssSet("cd-last-map", lastMapRef.current);
     setCur(page);
@@ -1630,7 +1630,7 @@ export function App() {
         detail: `${f.title} · ${path}${state ? " #" + state : ""}`,
         // Phones have no canvas: a frame is its page.
         run: () => {
-          if (mob) return openFlowPage(f.id, fr.page);
+          if (mob) return openFlowPage(f.id, fr);
           setFrameRequest({ flow: f.id, frame: fr.id });
           location.hash = "flow:" + f.id;
         },
@@ -1917,7 +1917,7 @@ export function App() {
             </label>
           )}
           {phoneFrame && phoneStack.length > 1 && (
-            <button id="mdock-stack" type="button" className="md-b" popoverTarget="stack-sheet" aria-haspopup="dialog" aria-label={`Designs in this stack: ${phoneStack.length}`} title="Designs in this stack" onClick={() => setPhoneStackId(phoneFrame.id)}>
+            <button id="mdock-stack" type="button" className="md-b" popoverTarget="stack-sheet" aria-haspopup="dialog" aria-label={`Designs in this stack: ${phoneStack.length}`} title="Designs in this stack" onClick={() => setPhoneFrameId(phoneFrame.id)}>
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round"><path d="M8 2l6 3.3-6 3.3-6-3.3zM2 8.7L8 12l6-3.3M2 11.2l6 3.3 6-3.3" /></svg>
               <span className="md-count" aria-hidden="true">{phoneStack.length}</span>
             </button>
@@ -2346,7 +2346,7 @@ export function App() {
           <div className="pt-sec" role="group" aria-labelledby="pt-screens">
             <div className="pt-lbl" id="pt-screens">{phoneFlow.title}</div>
             {phoneFlow.frames.map((fr, i) => (
-              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr.page)}>
+              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr)}>
                 <span className="pt-num" aria-hidden="true">{i + 1}</span>
                 <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "")}</span>
               </button>
@@ -2357,7 +2357,7 @@ export function App() {
           <div className="pt-sec" role="group" aria-labelledby="pt-flows">
             <div className="pt-lbl" id="pt-flows">Flows</div>
             {flowsData.flows.filter((f) => f !== phoneFlow).map((f) => (
-              <button key={f.id} type="button" role="menuitem" disabled={!f.frames.length} onClick={() => openFlowPage(f.id, f.frames[0].page)}>
+              <button key={f.id} type="button" role="menuitem" disabled={!f.frames.length} onClick={() => openFlowPage(f.id, f.frames[0])}>
                 <span>{f.title}</span>
                 <small className="pt-count">{f.frames.length}</small>
               </button>

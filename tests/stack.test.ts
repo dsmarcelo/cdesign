@@ -38,3 +38,16 @@ test("unstack keeps the first frame's id and place, and newFrame follows the las
   expect(unstack([frame("home", "design/pages/Home.tsx")], "home")).toBeNull();
   expect(newFrame([deck], take(1), "Take 1")).toEqual({ id: "take-1", page: take(1), title: "Take 1", x: 482, y: 0, w: 402, h: 874 });
 });
+
+test("frames that share a page keep their own stacks", () => {
+  const cart = "design/pages/Cart.tsx";
+  const pay = frame("pay", cart + "#pay", { stack: [{ page: cart + "#pay" }, { page: take(2) }] });
+  const plain = frame("plain", cart);
+  const frames = [plain, deck, pay];
+  // Opening one from the menu says which; moving to another frame's exact page leaves it.
+  expect(frameOfRoute(frames, cart, "cart")?.id).toBe("cart");
+  expect(frameOfRoute(frames, cart, "plain")?.id).toBe("plain");
+  expect(frameOfRoute(frames, cart + "#pay", "cart")?.id).toBe("pay");
+  // A state no frame lists stays with the frame being browsed.
+  expect(frameOfRoute(frames, cart + "#error", "pay")?.id).toBe("pay");
+});
