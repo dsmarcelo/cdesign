@@ -99,6 +99,8 @@ function getVendorBundle(): Promise<VendorBundle> {
         name: "cdesign-vendor",
         setup(builder) {
           builder.onResolve({ filter: /^cdesign-vendor:/ }, args => ({ path: args.path, namespace: "cdesign-vendor" }));
+          // Virtual modules resolve from the process cwd, and the daemon runs in the home folder.
+          builder.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, args => ({ path: Bun.resolveSync(args.path, import.meta.dir) }));
           builder.onLoad({ filter: /.*/, namespace: "cdesign-vendor" }, args => {
             if (args.path === "cdesign-vendor:runtime") return { contents: runtime, loader: "js", resolveDir: import.meta.dir };
             const spec = specByEntry.get(args.path)!;

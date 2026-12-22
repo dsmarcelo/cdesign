@@ -201,3 +201,17 @@ test("broken inline previews are checked and recover after edits", async () => {
   put(file, "export const Preview = () => <span>Recovered</span>;");
   expect(await adapter(root).diagnostics(root)).toEqual([]);
 });
+
+// A subprocess, because the shared React bundle is cached per process and must build from the daemon's folder.
+test("pages render when the process runs in a folder without node_modules", () => {
+  const {root, put} = fixture(); configure(root, {tailwind: false});
+  put("design/pages/Home.tsx", "export default function Home(){return <main>Hi</main>}");
+  const script = `import { renderReact } from ${JSON.stringify(join(import.meta.dir, "../src/react.ts"))};
+    console.log((await renderReact(${JSON.stringify(root)}, "design/pages/Home.tsx")).html);`;
+  const result = Bun.spawnSync([process.execPath, "-e", script], { cwd: root });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const html = result.stdout.toString();
+  expect(html).toContain('<script type="importmap">');
+  expect(html).not.toContain('<pre id="__cd-error"');
+});
