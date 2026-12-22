@@ -197,8 +197,9 @@ button,a,[role=tab]{-webkit-tap-highlight-color:transparent}
 @media (max-height:500px){
   #project-tools{max-height:calc(var(--vvh,100dvh) - 16px)}
 }
-/* Phone stack sheet. No backdrop tint: the page behind keeps its true colours while comparing. */
-#stack-sheet{position:fixed;inset:auto 0 calc(100dvh - var(--vvh,100dvh)) 0;margin:0;width:100%;max-width:none;max-height:min(80dvh,calc(var(--vvh,100dvh) - 24px));overflow:auto;overscroll-behavior:contain;padding:6px 16px calc(12px + env(safe-area-inset-bottom));color:var(--v-text);border-width:1px 0 0;border-color:var(--v-line-strong);border-radius:16px 16px 0 0;transition:opacity .12s}
+/* Phone stack sheet. Its bottom border covers the bottom bar and stays empty while the sheet scrolls, so a second tap
+   on the stack button cannot hit an action. No backdrop tint: the page behind keeps its true colours while comparing. */
+#stack-sheet{position:fixed;inset:auto 0 calc(100dvh - var(--vvh,100dvh)) 0;margin:0;width:100%;max-width:none;max-height:min(80dvh,calc(var(--vvh,100dvh) - 24px));overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px 16px 8px;color:var(--v-text);border:solid var(--v-surface);border-width:1px 0 calc(45px + max(10px,calc(env(safe-area-inset-bottom,0px) - 12px)));border-top-color:var(--v-line-strong);border-radius:16px 16px 0 0;transition:opacity .12s}
 #stack-sheet::before{content:"";display:block;width:32px;height:4px;border-radius:2px;background:#3a3a3a;margin:2px auto 0}
 #stack-sheet::backdrop{background:none}
 #stack-sheet.peek{opacity:0}

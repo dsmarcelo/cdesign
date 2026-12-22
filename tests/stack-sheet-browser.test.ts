@@ -33,6 +33,10 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
   const isOpen = () => ev("!!document.querySelector('#stack-sheet')?.matches(':popover-open')");
   const open = async () => { await ev("document.querySelector('#mdock-stack').click()"); await until(isOpen, 5000, "sheet open"); };
   const button = (text: string) => `[...document.querySelectorAll('#stack-sheet .ss-b')].find((b) => b.textContent === ${JSON.stringify(text)})`;
+  /** What a second tap on the bar would hit: only the sheet itself, never one of its controls. */
+  const barIsEmpty = () => ev(`(() => { const d = document.querySelector('#mdock').getBoundingClientRect();
+    for (let y = d.top + 1; y < d.bottom; y += 6) for (let x = 4; x < innerWidth; x += 12) if (document.elementFromPoint(x, y)?.id !== 'stack-sheet') return false;
+    return true; })()`);
   const pick = (i: number) => ev(`document.querySelectorAll('#stack-sheet [role=radio]')[${i}].click()`);
   const undo = async () => { await until(() => ev("document.querySelector('#toast .toast-btn')?.textContent === 'Undo'"), 8000, "undo toast"); await ev("document.querySelector('#toast .toast-btn').click()"); };
   try {
@@ -51,6 +55,8 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
     expect(await ev("(() => { const r = document.querySelector('#stack-sheet').getBoundingClientRect(); return [r.left, r.right, Math.round(r.bottom), r.top > 200]; })()")).toEqual([0, 390, 844, true]);
     expect(await ev("[...document.querySelectorAll('#stack-sheet .ss-b')].every((b) => b.offsetHeight >= 44 && b.scrollWidth <= b.clientWidth)")).toBe(true);
     expect(await ev(`[${button("Hold for original")}.disabled, ${button("Replace original")}.disabled]`)).toEqual([true, true]);
+
+    expect(await barIsEmpty()).toBe(true);
 
     // Switching keeps the sheet open, and the page behind is a real navigation.
     await pick(1);
@@ -163,7 +169,12 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
     await b.viewport(320, 568, true);
     await open();
     expect(await ev("(() => { const s = document.querySelector('#stack-sheet'); return s.getBoundingClientRect().top >= 0 && s.scrollWidth <= s.clientWidth && document.documentElement.scrollWidth <= innerWidth; })()")).toBe(true);
-    if (process.env.SHOT_DIR) { await b.viewport(402, 874, true); await pick(1); await heading("First take"); await Bun.sleep(600); writeFileSync(join(process.env.SHOT_DIR, "real.png"), await b.screenshot()); }
+    await pick(1);
+    await heading("First take");
+    expect(await barIsEmpty()).toBe(true);
+    await ev("document.querySelector('#stack-sheet').scrollTo(0, 9999)");
+    expect(await barIsEmpty()).toBe(true);
+    if (process.env.SHOT_DIR) { await b.viewport(402, 874, true); await Bun.sleep(600); writeFileSync(join(process.env.SHOT_DIR, "real.png"), await b.screenshot()); }
     await ev("document.querySelector('.ss-close').click()");
     await until(async () => !(await isOpen()), 3000, "closed");
     // The fixture pages render unkeyed lists.
