@@ -41,7 +41,7 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     const ev = async (expression: string) => { const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
-    await until(() => ev("!!document.querySelector('#chat textarea') && document.querySelector('.cc-pick-name')?.textContent.startsWith('Claude')"));
+    await until(() => ev("!!document.querySelector('#chat textarea') && document.querySelector('.cc-pick-name')?.textContent === 'opus'"));
     const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
     const key = (k: string) => ev(`document.querySelector('#chat textarea').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true,cancelable:true}))`);
     const rows = () => ev("[...document.querySelectorAll('#cc-slash .cc-cmd')].map((r) => r.querySelector('b').textContent)");

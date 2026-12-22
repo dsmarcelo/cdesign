@@ -31,6 +31,7 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
   put(EMPTY, "export default function Empty() { return <p>empty</p> }\n");
   put("design/pages/Home.tsx", 'import Card from "../components/ui/Card";\nexport default function Home() { return <main><Card /></main> }\n');
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {
@@ -303,6 +304,7 @@ test.skipIf(!chrome)("browser: #46 discovery filters, layout density, temporary 
   ].join("\n"));
   put("design/pages/Home.tsx", 'import Badge from "../components/ui/Badge";\nexport default function Home() { return <main><Badge /></main>; }\n');
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {

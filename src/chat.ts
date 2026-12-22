@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, ensureDataDir, update } from "./store";
-import { type Capabilities, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnImage, type TurnSettings, type TurnStatus } from "./chat-providers";
+import { type Capabilities, type Provider, type SlashCommand, type ProviderEvent, type ProviderSession, type TurnImage, type TurnSettings, type TurnStatus } from "./chat-providers";
 import { componentEditRule, folderGuidance, prototypeRule } from "./context";
 import { PROVIDERS } from "./chat-registry";
 import { resolveContext, withContext, type ContextRef } from "./chat-context";
@@ -169,6 +169,14 @@ export function capabilitiesOf(id: string, fresh = false): Promise<Capabilities>
     }
   }
   return fetchCapabilities(id);
+}
+
+/** The provider's new-chat settings, or undefined when its discovered lists lack them. Unread lists (still loading) do not rule them out: the turn checks again. */
+export function defaultsFor(id: string, caps: Capabilities, loading = false): Provider["defaults"] {
+  const d = PROVIDERS[id].defaults;
+  if (!d || loading) return d;
+  const m = caps.models.find((x) => x.id === d.model);
+  return m && (m.efforts ?? caps.efforts).includes(d.effort) ? d : undefined;
 }
 
 /** Slash commands change rarely (installing a skill is the usual cause) but listing them starts the agent once, so they are cached briefly. A failed listing is not kept. */

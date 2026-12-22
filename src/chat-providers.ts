@@ -93,6 +93,8 @@ export interface Provider {
   isLocal?(text: string): boolean;
   /** True when model/effort can change on the next turn of a live session; otherwise the session is restarted (resumed) to apply them. */
   perTurn: boolean;
+  /** What a new chat starts with; new chats also prefer a ready provider that has this over one that does not. */
+  defaults?: Required<TurnSettings>;
   discover(): Promise<ProviderInfo>;
   capabilities(): Promise<Capabilities>;
   /** Optional in-app sign-in flow (runs the CLI's auth command). */
