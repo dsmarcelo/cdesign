@@ -121,6 +121,44 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
     await undo();
     await until(() => ev("!!document.querySelector('#mdock-stack')"), 8000, "replace undone");
 
+    // The button itself: a swipe switches designs on release, a hold shows the original, and neither opens the sheet.
+    await ev("location.hash = '#design/pages/Cart.tsx'");
+    await heading("Original cart");
+    const c = await ev("(() => { const r = document.querySelector('#mdock-stack').getBoundingClientRect(); return { x: r.x + 18, y: r.y + 18 }; })()");
+    const touch = (type: string, dx = 0) => b.cmd("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: c.x + dx, y: c.y }] });
+    const hint = () => ev("document.querySelector('.md-hint.on')?.textContent ?? ''");
+    await touch("touchStart");
+    await touch("touchMove", -15);
+    await touch("touchMove", -70);
+    await until(async () => (await hint()) === "Second3 of 3", 3000, "swipe hint");
+    expect(await ev("location.hash")).toBe("#design/pages/Cart.tsx");
+    await touch("touchMove", -30);
+    await until(async () => (await hint()) === "First2 of 3", 3000, "swipe back");
+    await touch("touchEnd");
+    await heading("First take");
+    expect(await isOpen()).toBe(false);
+    await until(async () => (await hint()) === "", 4000, "hint gone");
+    await until(() => ev("document.querySelector('.stack-original')?.contentDocument?.querySelector('h1')?.textContent === 'Original cart'"), 8000, "original preloaded");
+    await touch("touchStart");
+    await until(async () => (await hint()) === "Original", 3000, "hold");
+    await until(() => ev("getComputedStyle(document.querySelector('.stack-original')).visibility === 'visible'"), 3000, "original shown");
+    expect(await ev("[!!document.querySelector('#mdock-stack circle'), !!document.querySelector('.md-count')]")).toEqual([true, false]);
+    if (process.env.SHOT_DIR) { await Bun.sleep(300); writeFileSync(join(process.env.SHOT_DIR, "hold.png"), await b.screenshot()); }
+    await touch("touchEnd");
+    await until(async () => (await hint()) === "" && await ev("getComputedStyle(document.querySelector('.stack-original')).visibility === 'hidden'"), 3000, "hold end");
+    expect(await isOpen()).toBe(false);
+    await touch("touchStart");
+    await touch("touchMove", 40);
+    if (process.env.SHOT_DIR) { await Bun.sleep(300); writeFileSync(join(process.env.SHOT_DIR, "swipe.png"), await b.screenshot()); }
+    await touch("touchEnd");
+    await heading("Original cart");
+    // A tap still opens the sheet right after a gesture.
+    await touch("touchStart");
+    await touch("touchEnd");
+    await until(isOpen, 3000, "tap opens");
+    await ev("document.querySelector('.ss-close').click()");
+    await until(async () => !(await isOpen()), 3000, "sheet closed");
+
     // The sheet also fits the smallest phones.
     await b.viewport(320, 568, true);
     await open();

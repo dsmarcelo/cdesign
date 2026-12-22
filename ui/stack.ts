@@ -88,3 +88,9 @@ export function frameOfRoute(frames: FlowFrame[], route: string, openedId?: stri
     ?? own[0]
     ?? frames.find((f) => stackIndex(stackPages(f), route) >= 0);
 }
+
+/** The design a sideways drag of `dx` px lands on: left is next, one design per 40px after the first 20, stopping at the ends. */
+export const swipeTarget = (index: number, count: number, dx: number) => {
+  const steps = Math.floor((Math.abs(dx) + 20) / 40);
+  return Math.min(count - 1, Math.max(0, index + (dx < 0 ? steps : -steps)));
+};

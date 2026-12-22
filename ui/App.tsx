@@ -43,6 +43,7 @@ import { orderTabs, registeredActions, SHORTCUTS, shortcutId, type TabPrefs } fr
 import { Palette, type PaletteItem, type PaletteView } from "./Palette";
 import { Canvas } from "./Canvas";
 import { frameOfRoute, frameTitle, newFrame, stackPages, unstack } from "./stack";
+import { StackButton } from "./StackButton";
 import { StackSheet } from "./StackSheet";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
 
@@ -550,7 +551,7 @@ export function App() {
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
-    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src], .sv-overlay iframe[src]")];
+    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src], .sv-overlay iframe[src], .stack-original")];
     return [fr1Ref.current, fr2Ref.current, ...mapFrames].filter(Boolean) as HTMLIFrameElement[];
   }, []);
 
@@ -1153,6 +1154,7 @@ export function App() {
 
       const reloadSources = (keep: Keep) => {
           forgetChecks();
+          reloadStale(document.querySelectorAll<HTMLIFrameElement>(".stack-original"), keep);
           const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
           for (const frame of frames) {
             try {
@@ -1917,10 +1919,15 @@ export function App() {
             </label>
           )}
           {phoneFrame && phoneStack.length > 1 && (
-            <button id="mdock-stack" type="button" className="md-b" popoverTarget="stack-sheet" aria-haspopup="dialog" aria-label={`Designs in this stack: ${phoneStack.length}`} title="Designs in this stack" onClick={() => setPhoneFrameId(phoneFrame.id)}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round"><path d="M8 2l6 3.3-6 3.3-6-3.3zM2 8.7L8 12l6-3.3M2 11.2l6 3.3 6-3.3" /></svg>
-              <span className="md-count" aria-hidden="true">{phoneStack.length}</span>
-            </button>
+            <StackButton
+              key={phoneFrame.id}
+              frame={phoneFrame}
+              route={curRoute!}
+              peeking={stackPeek}
+              onPeek={setStackPeek}
+              onPick={(page) => { setPhoneFrameId(phoneFrame.id); showStackPage(page); }}
+              onTap={() => setPhoneFrameId(phoneFrame.id)}
+            />
           )}
         </nav>
       )}
@@ -2223,7 +2230,8 @@ export function App() {
         <div id="stage" ref={stageRef}>
           <div className="dev" id="d1" ref={d1Ref}>
             <iframe id="fr" ref={fr1Ref} onLoad={(e) => { pendingLoads.delete(e.currentTarget); onFrameLoad(e.currentTarget); }} />
-            {stackOpen && phoneFrame?.originalPage && (
+            {/* Loaded as soon as an alternative is open, so holding the stack button shows it at once. */}
+            {phoneFrame?.originalPage && phoneFrame.originalPage !== curRoute && phoneStack.length > 1 && (
               <iframe className={`stack-original${stackPeek ? " on" : ""}`} src={previewPath(phoneFrame.originalPage)} title="Original" tabIndex={-1} aria-hidden={!stackPeek} onLoad={(e) => onFrameLoad(e.currentTarget)} />
             )}
             {reviewFocus?.variantImage && !inMap && (

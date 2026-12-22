@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { FlowFrame } from "../ui/lib";
-import { frameOfRoute, newFrame, stackIndex, stackPages, unstack } from "../ui/stack";
+import { frameOfRoute, newFrame, stackIndex, stackPages, swipeTarget, unstack } from "../ui/stack";
 
 const frame = (id: string, page: string, more: Partial<FlowFrame> = {}): FlowFrame => ({ id, page, x: 0, y: 0, w: 402, h: 874, ...more });
 const take = (n: number) => `design/prototype/variants/v${n}/Cart.tsx`;
@@ -50,4 +50,9 @@ test("frames that share a page keep their own stacks", () => {
   expect(frameOfRoute(frames, cart + "#pay", "cart")?.id).toBe("pay");
   // A state no frame lists stays with the frame being browsed.
   expect(frameOfRoute(frames, cart + "#error", "pay")?.id).toBe("pay");
+});
+
+test("a swipe steps one design per 40px and stops at the ends", () => {
+  expect([-5, -20, -59, -60, -500].map((dx) => swipeTarget(1, 4, dx))).toEqual([1, 2, 2, 3, 3]);
+  expect([5, 20, 500].map((dx) => swipeTarget(1, 4, dx))).toEqual([1, 0, 0]);
 });
