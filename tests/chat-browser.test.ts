@@ -74,6 +74,10 @@ test.skipIf(!chrome)("browser: Chat/Files tabs, resize/collapse, Codex send with
     expect(await shown("#chat")).toBe(true);
     expect(await shown("#files")).toBe(false);
     expect(await ev("!document.querySelector('#ltabs') && !document.querySelector('[aria-label=\"Access mode\"]')")).toBe(true); // chat only, always Full access
+    await until(() => ev("document.querySelector('.cc-pick-name')?.textContent === 'opus'")); // a new chat prefers Claude; this test is about Codex
+    await ev("document.querySelector('.cc-pick').click()");
+    await ev("[...document.querySelectorAll('.cc-pmenu [role=tab]')].find(t=>t.textContent==='Codex').click()");
+    await ev("document.querySelector('.cc-pmenu .cc-opt').click()");
     await until(() => ev("document.querySelector('.cc-pick-name')?.textContent.startsWith('Codex')"));
     await ev("{const t=document.querySelector('#chat textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'draft stays');t.dispatchEvent(new Event('input', {bubbles: true}))}");
     await ev("document.querySelector('#files-toggle').click()");
@@ -208,6 +212,7 @@ test.skipIf(!chrome)("browser: saved chats (new, reopen, rename, delete), a seco
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome");
   mkdirSync(root); mkdirSync(home); mkdirSync(bin);
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   expect(Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode).toBe(0);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), "export default function Home(){return <main>Home</main>}");

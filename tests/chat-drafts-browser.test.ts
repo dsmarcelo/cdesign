@@ -19,6 +19,7 @@ test.skipIf(!chrome)("browser: pending text and images stay with the chat they w
   mkdirSync(root); mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
   writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</body></html>");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
   let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
   try {

@@ -26,7 +26,7 @@ import { PREVIEW_HOST, siteResponse } from "./review-sites";
 import { activeReviewCapture, privatePreviewFolder, REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 import { stagedVariantEntry } from "./review-variants";
 import { DesignReview } from "./design-review";
-import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf } from "./chat";
+import { ProjectChat, ChatError, MAX_BODY, capabilitiesOf, commandsOf, defaultsFor } from "./chat";
 import { inspectCommentTargets } from "./comments";
 import { Updater, runtimeFingerprint } from "./updater";
 import { PROVIDERS } from "./chat-registry";
@@ -629,17 +629,20 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (p === "/__cd/chat" && req.method === "GET") return json(chat.snapshot(url.searchParams.get("c")), 200);
         if (p === "/__cd/chat/providers" && req.method === "GET") {
           const fresh = url.searchParams.get("fresh") === "1";
-          const capWithBudget = (id: string) => {
-            const pending = capabilitiesOf(id, fresh);
+          const capWithBudget = async (id: string) => {
+            const pending = capabilitiesOf(id, fresh).then((capabilities) => ({ capabilities, defaults: defaultsFor(id, capabilities) }));
             if (fresh) return pending;
             return Promise.race([
               pending,
               new Promise<Awaited<typeof pending>>((r) =>
-                setTimeout(() => r({ source: "fallback", note: "Loading models in the background…", models: [], efforts: [], defaultLabel: "Default" }), 400)
+                setTimeout(() => {
+                  const capabilities: Awaited<typeof pending>["capabilities"] = { source: "fallback", note: "Loading models in the background…", models: [], efforts: [], defaultLabel: "Default" };
+                  r({ capabilities, defaults: defaultsFor(id, capabilities, true) });
+                }, 400)
               ),
             ]);
           };
-          return json({ root, providers: await Promise.all(Object.values(PROVIDERS).map(async (x) => ({ ...(await x.discover()), canLogin: Boolean(x.login), capabilities: await capWithBudget(x.id) }))) });
+          return json({ root, providers: await Promise.all(Object.values(PROVIDERS).map(async (x) => ({ ...(await x.discover()), canLogin: Boolean(x.login), ...(await capWithBudget(x.id)) }))) });
         }
         if (p === "/__cd/chat/login" && req.method === "POST") {
           if (via || remote) return json({ error: "Sign-in is available only in the local viewer" }, 403);

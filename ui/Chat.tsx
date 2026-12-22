@@ -5,7 +5,8 @@ import { lsGet, lsSet, retrySelection, selectionSettled, SELECTION_WRITE_EVENT, 
 
 type CapabilityModel = { id: string; label: string; efforts?: string[] };
 type Capabilities = { source: string; note: string; models: CapabilityModel[]; efforts: string[]; defaultLabel: string };
-type Provider = { id: string; label: string; state: string; message?: string; canLogin?: boolean; capabilities?: Capabilities };
+type Provider = { id: string; label: string; state: string; message?: string; canLogin?: boolean; capabilities?: Capabilities; defaults?: Settings };
+type Settings = { model: string | null; effort: string | null };
 type Conv = {
   id: string;
   title: string;
@@ -66,6 +67,11 @@ const deriveCtx = (c: AutoCtx, dismissed: Set<string>) => {
   const sheetPicks = (c.selections ?? []).length > 1 || c.selections?.some((p) => p.kind === "component") ? c.selections! : [];
   const selection = !sheetPicks.length && c.selection && !dismissed.has(selKey) ? c.selection : null;
   return { pageCtx, selKey, sheetPicks, selection };
+};
+/** The agent a new chat starts with: a ready one with its own new-chat settings, else the first ready one. */
+const newChatProvider = (list: Provider[]) => {
+  const ready = list.filter((p) => p.state === "ready");
+  return (ready.find((p) => p.defaults) ?? ready[0] ?? list[0])?.id ?? "";
 };
 const NONE_CAPS: Capabilities = { source: "fallback", note: "", models: [], efforts: [], defaultLabel: "Default" };
 
@@ -143,7 +149,9 @@ export function ChatPane({
   const [reattach, setReattach] = useState<Record<string, string>>({});
   const scopeConvRef = useRef<Map<string, string>>(new Map());
   const prevScopeRef = useRef<string | null>(null);
-  const [fresh, setFresh] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null });
+  /** What the user picked for the unsent chat; null means untouched, so the agent's new-chat settings apply. */
+  const [choice, setChoice] = useState<Settings | null>(null);
+  const fresh: Settings = choice ?? providers.find((p) => p.id === selectedProvider)?.defaults ?? { model: null, effort: null };
   useEffect(() => {
     onAgent?.(conv?.id ? { id: conv.id } : { id: selectedProvider || "codex", model: fresh.model, effort: fresh.effort });
   }, [conv?.id, selectedProvider, fresh.model, fresh.effort, onAgent]);
@@ -375,6 +383,8 @@ export function ChatPane({
     }
     /** Still behind (a busy stream): the events it predates must be replayed on top of it, or they are lost. */
     const behind = isBehind(s);
+    const left = !!st.conv && !nextConv;
+    if (left) resetChoice();
     st.seq = s.seq;
     st.epoch = s.epoch;
     st.loaded = true;
@@ -384,7 +394,7 @@ export function ChatPane({
     setConv(nextConv);
     if (behind && st.es) st.connect?.();
     if (nextConv) setSelectedProvider(nextConv.provider);
-    refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : st.selectedProvider, st.providers);
+    refreshNote(nextActive, nextConv, nextConv ? nextConv.provider : left ? newChatProvider(st.providers) : st.selectedProvider, st.providers);
   };
 
   /** Counts the user's own chat switches, which a send in flight must notice before React has the new conversation. */
@@ -403,6 +413,12 @@ export function ChatPane({
     return tracked;
   };
 
+  /** Leaving a chat for an empty one: back to the new-chat agent and settings, whatever the last chat used. */
+  const resetChoice = () => {
+    setChoice(null);
+    setSelectedProvider(newChatProvider(stateRef.current.providers));
+  };
+
   const newChat = () => {
     ++loadSeqRef.current;
     openingRef.current = null;
@@ -410,8 +426,8 @@ export function ChatPane({
     setOpenFailure(null);
     stateRef.current.draft = true;
     setConv(null);
-    setFresh({ model: null, effort: null });
-    refreshNote(stateRef.current.activeIds, null);
+    resetChoice();
+    refreshNote(stateRef.current.activeIds, null, newChatProvider(stateRef.current.providers));
     boxRef.current?.focus();
   };
 
@@ -433,7 +449,8 @@ export function ChatPane({
     } else {
       stateRef.current.draft = true;
       setConv(null);
-      refreshNote(stateRef.current.activeIds, null);
+      if (curConv) resetChoice();
+      refreshNote(stateRef.current.activeIds, null, curConv ? newChatProvider(stateRef.current.providers) : undefined);
     }
   }, [chatScope?.key]);
 
@@ -654,7 +671,7 @@ export function ChatPane({
         showNote("Could not look for installed agents", true);
       }
       setProviders(list);
-      const nextProv = st.conv ? st.conv.provider : list.find((p) => p.state === "ready")?.id ?? list[0]?.id ?? "";
+      const nextProv = st.conv ? st.conv.provider : newChatProvider(list);
       setSelectedProvider(nextProv);
       refreshNote(st.activeIds, st.conv, nextProv, list);
       if (nextProv) loadCommands(nextProv);
@@ -1031,7 +1048,7 @@ export function ChatPane({
       next.effort = null;
     }
     if (!conv) {
-      setFresh((f) => ({ ...f, ...next }));
+      setChoice(next);
       return;
     }
     const r = await post("/settings", { conversationId: conv.id, model: next.model, effort: next.effort }).catch(() => null);
@@ -1043,9 +1060,9 @@ export function ChatPane({
     if (pid === activeProvider) return chooseSetting({ model: model || null });
     const label = providers.find((p) => p.id === pid)?.label ?? pid;
     const from = !!conv;
-    setSelectedProvider(pid);
     if (conv) newChat();
-    setFresh((f) => ({ ...f, model: model || null, effort: null }));
+    setSelectedProvider(pid);
+    setChoice({ model: model || null, effort: null });
     if (from) showNote(`A chat keeps its agent, so this is a new chat with ${label}.`);
     loadCommands(pid);
   };
@@ -1067,6 +1084,7 @@ export function ChatPane({
     if (c.id === conv?.id) {
       stateRef.current.draft = false;
       setConv(null);
+      resetChoice();
       lsSet("cd-conv", "");
       ssSet(`cd-draft:${projectKey}:${c.id}`, "");
       stashRef.current.delete(`cd-draft:${projectKey}:${c.id}`);
@@ -1102,7 +1120,7 @@ export function ChatPane({
       if (found.root) setProjectRoot(found.root);
       const st = stateRef.current;
       const curProv = st.conv ? st.conv.provider : st.selectedProvider;
-      const nextProv = curProv && list.some((p) => p.id === curProv) ? curProv : list.find((p) => p.state === "ready")?.id ?? list[0]?.id ?? "";
+      const nextProv = curProv && list.some((p) => p.id === curProv) ? curProv : newChatProvider(list);
       setSelectedProvider(nextProv);
       refreshNote(st.activeIds, st.conv, nextProv, list);
       if (nextProv) loadCommands(nextProv);

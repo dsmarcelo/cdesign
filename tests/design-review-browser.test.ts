@@ -101,7 +101,8 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
   put(flowFile, JSON.stringify({ title: "Checkout", frames: scenario === "review" ? frames : frames.slice(0, 2) }));
   mkdirSync(bin);
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${process.execPath} ${claudeFixture} "$@"\n`, { mode: 0o755 });
+  // Not ready for the viewer, which would otherwise start new chats and reviews with it instead of the fake Codex; asking for it by id still works.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\n[ "$1" = --version ] && exit 1\nexec ${process.execPath} ${claudeFixture} "$@"\n`, { mode: 0o755 });
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: {
     ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", CDESIGN_CHAT_STOP_GRACE_MS: "200", FAKE_CODEX_LOG: log, FAKE_CLAUDE_LOG: join(dir, "claude.log"),
   }, stdout: "ignore", stderr: "pipe" });

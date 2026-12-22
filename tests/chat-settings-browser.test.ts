@@ -72,6 +72,12 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     const done = () => until(() => ev(`!(${working}) && !document.querySelector('.cc-msg.live') && !!document.querySelector('.cc-msg.message')`));
     const turns = () => readFileSync(codexLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.method === "turn/start");
 
+    // a new chat starts with Claude on opus at medium effort; Default stays selectable and is not overridden
+    await until(async () => (await shown()) === "opus|Medium");
+    await chooseModel("Claude", "Default");
+    expect(await shown()).toBe("Claude Default|Medium");
+    await chooseModel("Codex", "Default (Fake Big)");
+
     // only the selected provider’s models appear; a new chat is Full access with a clear empty state
     expect(await models("Codex")).toEqual(["Default (Fake Big)", "Fake Big", "Fake Mini"]);
     expect(await ev("[...document.querySelectorAll('.cc-pmenu [role=tab]')].map((g)=>g.textContent)")).toContain("Claude");
@@ -92,11 +98,11 @@ test.skipIf(!chrome)("browser: model/effort selectors persist per chat, hostile 
     expect(turns()[0].params).toMatchObject({ model: "fake-mini", effort: "low" });
     expect(await shown()).toBe("Fake Mini|Low");
 
-    // reopen: the chat restores its own settings; a new chat is back on defaults and Full access
+    // reopen: the chat restores its own settings; a new chat is back on Claude's new-chat settings, not the last chat's
     await open();
     await until(async () => (await shown()) === "Fake Mini|Low");
     await ev("document.querySelector('.cc-convs [aria-label=\"New chat\"]').click()");
-    expect(await shown()).toBe("Codex Default (Fake Big)|");
+    expect(await shown()).toBe("opus|Medium");
     await ev("document.querySelector('.cc-title').click()");
     await ev("[...document.querySelectorAll('.cc-row .cc-open')].find((o)=>o.textContent==='hello').click()");
     await until(async () => (await shown()) === "Fake Mini|Low");

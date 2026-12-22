@@ -344,6 +344,7 @@ export const claude: Provider = {
   id: "claude",
   label: "Claude",
   perTurn: false, // --model/--effort are process flags: a change resumes the saved session in a new process
+  defaults: { model: "opus", effort: "medium" }, // the alias, since only aliases are listed; Claude Code resolves it to the newest Opus
   isLocal: (text) => LOCAL.has(slashName(text) ?? ""),
   commands: listCommands,
   async login() {

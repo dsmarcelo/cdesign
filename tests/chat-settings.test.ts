@@ -56,12 +56,15 @@ test("capabilities: Codex lists what its app-server reports; Claude lists what -
   expect(claude.capabilities.source).toBe("fallback");
   expect(claude.capabilities.models.map((m: any) => m.id)).toEqual(["fable", "opus", "sonnet"]);
   expect(claude.capabilities.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  expect(claude.defaults).toEqual({ model: "opus", effort: "medium" });
+  expect(codex.defaults).toBeUndefined();
 
   const bad = await boot({ FAKE_CODEX_MODELS: "fail", FAKE_CLAUDE_HELP: "none" });
   const [c2, c3] = await providers(bad);
   expect(c2.capabilities).toMatchObject({ source: "fallback", models: [], efforts: [] });
   expect(c2.capabilities.note).toContain("only its default");
   expect(c3.capabilities).toMatchObject({ source: "fallback", models: [], efforts: [] });
+  expect(c3.defaults).toBeUndefined(); // never a model the installed Claude does not list
 }, 30000);
 
 test("parseClaudeHelp reads aliases and effort levels from wrapped help text", () => {
