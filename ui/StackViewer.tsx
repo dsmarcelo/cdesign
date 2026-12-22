@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FRAME_PRESETS, previewPath, SIZE_BUTTONS, thumbPath, type FlowFrame, type StackItem } from "./lib";
+import { isVariant, itemTitle } from "./stack";
 
 const STAGE_POOL_LIMIT = 12;
-
-const itemTitle = (item: StackItem, idx: number) =>
-  item.title || item.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || `Take ${idx + 1}`;
 
 function addToStagePool(prev: string[], page: string, pin: Set<string>): string[] {
   if (prev.includes(page)) return prev;
@@ -85,7 +83,7 @@ export function StackViewer({
   const stackTitle = frame.title || frame.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
   const activeLabel = itemTitle(active, safeIdx);
   const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
-  const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && active.page.startsWith("design/prototype/variants/");
+  const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && isVariant(active.page);
   const visiblePage = holdingOriginal && canCompareOriginal ? frame.originalPage! : active.page;
 
   const ensureStageMounted = useCallback((page: string) => {

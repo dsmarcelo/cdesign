@@ -30,11 +30,11 @@ import {
 } from "./lib";
 import { SHORTCUTS, shortcutId, useActions } from "./actions";
 import { StackViewer } from "./StackViewer";
+import { frameTitle, isTake, newFrame, nextSlot, uniqueId, unstack } from "./stack";
 
 const GAP = 80;
 const ZOOM_STEPS = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const ZOOM_PRESETS = [0.5, 1, 1.5, 2] as const;
-const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
 
 /** An element's box in its frame's own CSS pixels (the iframe lays out unscaled inside the transformed canvas). */
 type Box = { frame: string; x: number; y: number; w: number; h: number; tag: string };
@@ -57,25 +57,6 @@ export function elementAt(card: Element, clientX: number, clientY: number, up = 
   const hit = doc.elementFromPoint(x, y)?.closest("[data-cd-id]") ?? null;
   return (up && hit?.parentElement?.closest("[data-cd-id]")) || hit;
 }
-
-export const frameTitle = (f: FlowFrame) => {
-  if (f.title) return f.title;
-  const [file, state] = splitState(f.page);
-  const name = file.split("/").pop()!.replace(/\.(tsx|html)$/, "");
-  return state ? `${name} · ${state}` : name;
-};
-
-/** Takes and duplicates live in their own variant folder; removing one deletes that folder. */
-const isTake = (f: FlowFrame) =>
-  [f.page, ...(f.stack ?? []).map((s) => s.page)].some((p) => p.startsWith("design/prototype/variants/"));
-const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 56) || "frame";
-const uniqueId = (frames: FlowFrame[], base: string) => {
-  let id = slug(base), n = 2;
-  while (frames.some((f) => f.id === id)) id = `${slug(base)}-${n++}`;
-  return id;
-};
-const nextSlot = (frames: FlowFrame[]) =>
-  frames.length ? { x: Math.max(...frames.map((f) => f.x + f.w)) + GAP, y: Math.min(...frames.map((f) => f.y)) } : { x: 0, y: 0 };
 
 /** Asks the chat to apply one saved comment now (ChatPane sends it as its own turn; App opens the panel). */
 export const applyComment = (id: string, text: string, page?: string) =>
@@ -801,15 +782,7 @@ export function Canvas({
 
   const addFrame = (page: string, title?: string, size?: { w: number; h: number }) => {
     const list = framesRef.current;
-    const last = list.at(-1);
-    const f: FlowFrame = {
-      id: uniqueId(list, (title || page.split("/").pop()!.replace(/\.(tsx|html)(#.*)?$/, ""))),
-      page,
-      ...(title ? { title } : {}),
-      ...nextSlot(list),
-      w: size?.w ?? last?.w ?? DEFAULT_SIZE[0],
-      h: size?.h ?? last?.h ?? DEFAULT_SIZE[1],
-    };
+    const f = newFrame(list, page, title, size);
     const next = [...list, f];
     setFrames(next);
     save(next, list);
@@ -935,18 +908,9 @@ export function Canvas({
 
   const unstackFrame = (id: string) => {
     const list = framesRef.current;
-    const target = list.find((f) => f.id === id);
-    if (!target?.stack || target.stack.length < 2) return;
-    const others = list.filter((f) => f.id !== id);
-    const expanded: FlowFrame[] = [];
-    for (let i = 0; i < target.stack.length; i++) {
-      const item = target.stack[i];
-      const slot = i === 0 ? { x: target.x, y: target.y } : nextSlot([...others, ...expanded]);
-      const nextId = i === 0 ? target.id : uniqueId([...others, ...expanded], item.title || item.page.split("/").pop()!.replace(/\.(tsx|html)$/, ""));
-      const title = item.page === target.originalPage ? target.title : item.title;
-      expanded.push({ id: nextId, page: item.page, ...(title ? { title } : {}), x: slot.x, y: slot.y, w: target.w, h: target.h });
-    }
-    const next = [...others, ...expanded];
+    const split = unstack(list, id);
+    if (!split) return;
+    const { frames: next, expanded } = split;
     setFrames(next);
     save(next, list);
     onPicks(expanded.map((f) => ({ frameId: f.id, label: frameTitle(f) })));

@@ -3,7 +3,7 @@ import { ChatPane, type ChatScope } from "./Chat";
 import { FeedbackPane, type ReattachCandidate } from "./Feedback";
 import { FlowSaver, httpFlowTransport } from "./flow-save";
 import { forgetChecks, isCurrent, reloadPreview, reloadStale, RELOAD_EVENT, type Keep } from "./reload";
-import { matchReviewElements, Review, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
+import { matchReviewElements, Review, reviewAPI, ReviewVariant, showProposals, type ReviewFocus } from "./Review";
 import { reviewNodes, type ReviewPick } from "../src/review-dom";
 import { DesktopAbout, DesktopUpdate, InstallCliButton, useDesktopUpdate } from "./Desktop";
 import { Diagnostics } from "./Diagnostics";
@@ -41,7 +41,10 @@ import {
 } from "./lib";
 import { orderTabs, registeredActions, SHORTCUTS, shortcutId, type TabPrefs } from "./actions";
 import { Palette, type PaletteItem, type PaletteView } from "./Palette";
-import { Canvas, frameTitle } from "./Canvas";
+import { Canvas } from "./Canvas";
+import { frameOfRoute, frameTitle, newFrame, stackPages, unstack } from "./stack";
+import { StackButton } from "./StackButton";
+import { StackSheet } from "./StackSheet";
 import { CHAT_PREFILL_EVENT, Components, SHEET_PICKS_EVENT } from "./Components";
 
 type TreeNode = { dirs: Record<string, TreeNode>; files: { name: string; path: string }[] };
@@ -428,16 +431,19 @@ export function App() {
   const sideTab: SidebarTab = inMap || mob ? "chat" : activeTab; // phones have no file tree: the menu switches screens
   /** Phones show one page at a time; the menu lists the screens of the flow the page belongs to (the last opened one first). */
   const curRoute = cur ? cur + (curFragment ? "#" + curFragment : "") : null;
+  /** The frame last opened or browsed on a phone: frames may share a page, and a variant may also be on the board. */
+  const [phoneFrameId, setPhoneFrameId] = useState<string | null>(null);
+  const [stackOpen, setStackOpen] = useState(false);
+  const [stackPeek, setStackPeek] = useState(false);
   const phoneFlow = useMemo(() => {
-    if (!mob || !cur) return null;
-    const has = (f: FlowsData["flows"][number]) => f.frames.some((fr) => splitState(fr.page)[0] === cur);
+    if (!mob || !curRoute) return null;
+    const own = (f: FlowsData["flows"][number]) => f.frames.some((fr) => splitState(fr.page)[0] === cur);
+    const has = (f: FlowsData["flows"][number]) => !!frameOfRoute(f.frames, curRoute);
     const last = flowOfHash(lastMapRef.current || ssGet("cd-last-map"));
-    return flowsData.flows.find((f) => f.id === last && has(f)) ?? flowsData.flows.find(has) ?? null;
-  }, [mob, cur, flowsData]);
-  const phoneFrames = phoneFlow?.frames.filter((f) => splitState(f.page)[0] === cur);
-  const phoneFrame = phoneFrames?.find((f) => f.page === curRoute)
-    ?? phoneFrames?.find((f) => f.states && Object.hasOwn(f.states, curFragment))
-    ?? phoneFrames?.[0];
+    return flowsData.flows.find((f) => f.id === last && has(f)) ?? flowsData.flows.find(own) ?? flowsData.flows.find(has) ?? null;
+  }, [mob, cur, curRoute, flowsData]);
+  const phoneFrame = curRoute && phoneFlow ? frameOfRoute(phoneFlow.frames, curRoute, phoneFrameId) : undefined;
+  const phoneStack = phoneFrame ? stackPages(phoneFrame) : [];
   const [suggestSlot, setSuggestSlot] = useState<HTMLDivElement | null>(null);
   const [runningScopes, setRunningScopes] = useState<Set<string>>(() => new Set());
   const scopeKey = corner ? "flow:" + activeFlow.id : sheet ? "components" : "page:" + (cur ?? "") + "#" + curFragment;
@@ -545,7 +551,7 @@ export function App() {
   }, []);
 
   const allFrames = useCallback((): HTMLIFrameElement[] => {
-    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src], .sv-overlay iframe[src]")];
+    const mapFrames = [...document.querySelectorAll<HTMLIFrameElement>("#map iframe[src]:not([data-review-live]), #cmp iframe[src], .sv-overlay iframe[src], .stack-original")];
     return [fr1Ref.current, fr2Ref.current, ...mapFrames].filter(Boolean) as HTMLIFrameElement[];
   }, []);
 
@@ -1148,6 +1154,7 @@ export function App() {
 
       const reloadSources = (keep: Keep) => {
           forgetChecks();
+          reloadStale(document.querySelectorAll<HTMLIFrameElement>(".stack-original"), keep);
           const frames = viewRef.current === "split" ? [fr1Ref.current, fr2Ref.current] : [fr1Ref.current];
           for (const frame of frames) {
             try {
@@ -1457,11 +1464,30 @@ export function App() {
     location.replace("#" + pagePath(first));
   }, [mob, inMap, activeFlow, flowsData]);
 
-  const openFlowPage = (flowId: string, page: string) => {
+  const openFlowPage = (flowId: string, { id, page }: FlowFrame) => {
+    setPhoneFrameId(id);
     lastMapRef.current = "flow:" + flowId;
     ssSet("cd-last-map", lastMapRef.current);
     setCur(page);
   };
+
+  /** Shows another page of the open stack (or the page left after the stack is gone). */
+  const showStackPage = (page: string) => {
+    const reload = splitState(page)[0] === cur;
+    setCur(page);
+    // A hash-only navigation skips initialization in load-only prototypes.
+    if (reload) fr1Ref.current?.contentWindow?.location.reload();
+  };
+  /** Replace and discard change files as well as the flow, so the server does both; a queued layout save must land first. */
+  const stackAction = async (action: "replace" | "discard", flowId: string, frame: FlowFrame, page?: string) => {
+    await flowSaver.waitIdle();
+    const { frames } = await reviewAPI(`/${flowId}/${action}`, { frameId: frame.id, page }) as { frames: FlowFrame[] };
+    // Leave the variant first: its files are gone.
+    const next = frame.originalPage ?? frames.find((f) => f.id === frame.id)?.page ?? frames[0]?.page;
+    if (next) showStackPage(next);
+    await fetchMap(true);
+  };
+  const undoToast: ToastAction = { label: "Undo", onClick: () => void undoRef.current("undo") };
 
   const toggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -1606,7 +1632,7 @@ export function App() {
         detail: `${f.title} · ${path}${state ? " #" + state : ""}`,
         // Phones have no canvas: a frame is its page.
         run: () => {
-          if (mob) return openFlowPage(f.id, fr.page);
+          if (mob) return openFlowPage(f.id, fr);
           setFrameRequest({ flow: f.id, frame: fr.id });
           location.hash = "flow:" + f.id;
         },
@@ -1891,6 +1917,17 @@ export function App() {
                 {Object.entries(phoneFrame.states).map(([hash, label]) => <option key={hash} value={hash}>{label}</option>)}
               </select>
             </label>
+          )}
+          {phoneFrame && phoneStack.length > 1 && (
+            <StackButton
+              key={phoneFrame.id}
+              frame={phoneFrame}
+              route={curRoute!}
+              peeking={stackPeek}
+              onPeek={setStackPeek}
+              onPick={(page) => { setPhoneFrameId(phoneFrame.id); showStackPage(page); }}
+              onTap={() => setPhoneFrameId(phoneFrame.id)}
+            />
           )}
         </nav>
       )}
@@ -2193,6 +2230,10 @@ export function App() {
         <div id="stage" ref={stageRef}>
           <div className="dev" id="d1" ref={d1Ref}>
             <iframe id="fr" ref={fr1Ref} onLoad={(e) => { pendingLoads.delete(e.currentTarget); onFrameLoad(e.currentTarget); }} />
+            {/* Loaded as soon as an alternative is open, so holding the stack button shows it at once. */}
+            {phoneFrame?.originalPage && phoneFrame.originalPage !== curRoute && phoneStack.length > 1 && (
+              <iframe className={`stack-original${stackPeek ? " on" : ""}`} src={previewPath(phoneFrame.originalPage)} title="Original" tabIndex={-1} aria-hidden={!stackPeek} onLoad={(e) => onFrameLoad(e.currentTarget)} />
+            )}
             {reviewFocus?.variantImage && !inMap && (
               <ReviewVariant focus={reviewFocus} className="review-variant" title="Page with the suggested change" />
             )}
@@ -2268,12 +2309,52 @@ export function App() {
         )}
       </div>
 
+      {phoneFlow && phoneFrame && phoneStack.length > 1 && (
+        <StackSheet
+          key={phoneFlow.id + "/" + phoneFrame.id}
+          frame={phoneFrame}
+          route={curRoute!}
+          open={stackOpen}
+          onOpenChange={setStackOpen}
+          onPick={showStackPage}
+          onPeek={setStackPeek}
+          onThumbLoad={onFrameLoad}
+          onAdd={(item) => {
+            const f = newFrame(phoneFlow.frames, item.page, item.title, { w: phoneFrame.w, h: phoneFrame.h });
+            saveFrames(phoneFlow.id, [...phoneFlow.frames, f], phoneFlow.frames);
+            toast(`Added "${frameTitle(f)}" to the board.`);
+          }}
+          onUnstack={() => {
+            const split = unstack(phoneFlow.frames, phoneFrame.id);
+            if (!split) return;
+            saveFrames(phoneFlow.id, split.frames, phoneFlow.frames);
+            toast(`Unstacked ${split.expanded.length} pages.`, undoToast);
+          }}
+          onIterate={async (page, reference, intent) => {
+            await flowSaver.waitIdle();
+            const result = await reviewAPI(`/${phoneFlow.id}/action`, {
+              agent: reviewAgent, theme, actionId: "duplicate", generate: true, targetId: phoneFrame.id, intent,
+              picks: [{ frameId: phoneFrame.id, label: frameTitle(phoneFrame) }], iterate: { page, reference },
+            });
+            dispatchEvent(new CustomEvent("cd-open-chat", { detail: result.conversationId }));
+          }}
+          onReplace={async (item) => {
+            await stackAction("replace", phoneFlow.id, phoneFrame, item.page);
+            toast(`Replaced original with "${item.title || frameTitle(phoneFrame)}".`, undoToast);
+          }}
+          onDiscard={async () => {
+            await stackAction("discard", phoneFlow.id, phoneFrame);
+            toast(`Discarded alternatives for ${frameTitle(phoneFrame)}.`, undoToast);
+          }}
+        />
+      )}
+
       <div id="project-tools" ref={toolsPopoverRef} popover="auto" role="menu" aria-label="Components, projects and tools">
         {mob && phoneFlow && (
           <div className="pt-sec" role="group" aria-labelledby="pt-screens">
             <div className="pt-lbl" id="pt-screens">{phoneFlow.title}</div>
             {phoneFlow.frames.map((fr, i) => (
-              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr.page)}>
+              <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr)}>
                 <span className="pt-num" aria-hidden="true">{i + 1}</span>
                 <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "")}</span>
               </button>
@@ -2284,7 +2365,7 @@ export function App() {
           <div className="pt-sec" role="group" aria-labelledby="pt-flows">
             <div className="pt-lbl" id="pt-flows">Flows</div>
             {flowsData.flows.filter((f) => f !== phoneFlow).map((f) => (
-              <button key={f.id} type="button" role="menuitem" disabled={!f.frames.length} onClick={() => openFlowPage(f.id, f.frames[0].page)}>
+              <button key={f.id} type="button" role="menuitem" disabled={!f.frames.length} onClick={() => openFlowPage(f.id, f.frames[0])}>
                 <span>{f.title}</span>
                 <small className="pt-count">{f.frames.length}</small>
               </button>
