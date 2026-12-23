@@ -22,6 +22,10 @@ cdesign [command]
                                         screenshot a page or one element (headless Chrome) as a small image file;
                                         --inspect/--compare: fixed viewport plus layout findings with their source element (--nodes: every source tag);
                                         --responsive: ONE image with mobile (390), tablet portrait (768) and desktop (1280) side by side
+  act <page[#state]> <step>... [--width n] [--height n] [--theme light|dark] [--json]
+                                        use the page like a person, then screenshot it. Steps, in order:
+                                        click <target>, fill <field> <text>, press <key>, hover <target>, wait <ms|text>, expect <text>, gone <text>.
+                                        A target is the name it shows ("Buy now"), or a CSS selector starting with # . or [
   review                                print the comments the user sent from the viewer
   wait [dir] [--timeout s]                    run in the background: exits with the batch when the user presses Send
   resolve <id...>                       mark comments done
@@ -78,7 +82,7 @@ export function nearest(word: string, options: string[]): string | undefined {
 }
 
 /** Commands whose flags are all in the usage text. `tokens` takes one flag per value kind and checks them itself. */
-const CHECKED = new Set(["open", "page", "shot", "review", "wait", "resolve", "comments", "flows", "check", "context", "status", "close"]);
+const CHECKED = new Set(["open", "page", "shot", "act", "review", "wait", "resolve", "comments", "flows", "check", "context", "status", "close"]);
 
 /** Splits `--flag=value` and refuses unknown flags. Returns the arguments, or the problem to report. */
 export function checkFlags(cmd: string, args: string[]): { args: string[] } | { error: string } {

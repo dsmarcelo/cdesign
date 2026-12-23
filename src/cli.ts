@@ -8,6 +8,7 @@ import { Updater, runtimeFingerprint } from "./updater";
 import { serveDaemon, DEFAULT_PORT } from "./server";
 import { imageFile } from "./chat-images";
 import { contactSheets, findBrowser, screenshot } from "./shot";
+import { parseSteps } from "./act";
 import { renderFindings } from "./render-check";
 import { previewOf, sourceOfPreview } from "./render";
 import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
@@ -686,6 +687,31 @@ ${now}`);
     if (!out) for (const old of readdirSync(dir).sort().slice(0, -20)) rmSync(join(dir, old), { force: true }); // keep the last 20
     const info = { path, inspection, mime: shot!.mime, width: shot!.width, height: shot!.height, bytes: shot!.data.length, note: shot!.note, page: file, selector: sel ?? null, responsive };
     console.log(asJson ? JSON.stringify(info) : `${path}\n${info.width}x${info.height} ${info.mime}, ${(info.bytes / 1024).toFixed(1)} KB${info.note ? `\n${info.note}` : ""}`);
+    break;
+  }
+  case "act": {
+    const width = +(flag("--width") ?? 1280), height = +(flag("--height") ?? 900), theme = flag("--theme") as "light" | "dark" | undefined;
+    const asJson = rest.includes("--json") && !!rest.splice(rest.indexOf("--json"), 1);
+    if (theme && theme !== "light" && theme !== "dark") fail("--theme must be light or dark");
+    if (![width, height].every((n) => Number.isInteger(n) && n >= 200 && n <= 4000)) fail("--width and --height must be between 200 and 4000");
+    const root = findRoot(), page = rest[0] && projectPath(root, rest[0]);
+    if (!page || !existsSync(join(root, baseFile(page)))) fail(page ? `No such page: ${page}` : usageOf("act"));
+    let result;
+    try {
+      const steps = parseSteps(rest.slice(1));
+      const reg = await register(root);
+      const [base, ...state] = page.split("#");
+      result = await screenshot({ url: `http://${reg.id}.localhost:${reg.port}/p/${encodeURI(base)}?raw=1${state.length ? "#" + state.join("#") : ""}`,
+        width, height, theme, format: "webp", maxEdge: 1568, maxHeight: 0, y: 0, validate: true, steps, deadline: 90_000 });
+    } catch (e) { fail((e as Error).message); }
+    const dir = join(ensureDataDir(root), "shots"), path = join(dir, `${Date.now()}.webp`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path, result!.data);
+    for (const old of readdirSync(dir).sort().slice(0, -20)) rmSync(join(dir, old), { force: true });
+    const { act, issues, mime } = result!;
+    const note = [...act!.trace, ...(act!.failed ? [`FAILED ${act!.failed}`] : []), ...(issues!.length ? [`Findings at the end: ${issues!.join(", ")}`] : [])].join("\n");
+    console.log(asJson ? JSON.stringify({ path, mime, note, failed: !!act!.failed }) : `${note}\n${path}`);
+    process.exitCode = act!.failed ? 1 : 0;
     break;
   }
   case "flows": {

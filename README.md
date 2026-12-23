@@ -61,6 +61,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `shot <page> --inspect [--width n] [--height n] [--theme light\|dark] [--nodes] [--json]` | Inspect a page, hash state or active staged variant at a fixed viewport (default 1280 × 900). Returns WebP and layout warnings. Each finding names its source element; `--nodes` adds every source tag and visible text to the JSON. |
 | `shot --flow <id> [--theme light\|dark] [--json]` | Every frame and state of a flow at its own size on numbered contact sheets (six phones or four wider screens each), with layout findings per screen. |
 | `shot --compare <page> <page> ... [--width n] [--height n] [--theme light\|dark] [--json]` | Compare two to eight pages in a numbered sheet in argument order, with the same viewport and checks as inspection. |
+| `act <page[#state]> <step>... [--width n] [--height n] [--theme light\|dark] [--json]` | Use a page like a person and screenshot where it ended: `cdesign act design/pages/shop.tsx click "Buy now" fill "E-mail" "a@b.co" press Enter expect "Thank you"`. Steps: `click`, `fill`, `press`, `hover`, `wait`, `expect`, `gone`. Targets are the name a control shows, or a CSS selector starting with `#`, `.` or `[`. Every run starts from a fresh page; it stops at the first step that cannot be done and exits 1 |
 | `page` | Print the page open in the viewer (most recently active tab) and the element selected with the pointer button (`S`), or the components and elements picked in the Components space |
 | `review` | Print the batch the user sent from the viewer (run when asked to apply comments) |
 | `wait [dir] [--timeout s]` | Run in the background: exits with the next batch of queued comments, which wakes the agent (the viewer no longer queues comments; its Send delivers them through the chat) |
@@ -217,7 +218,7 @@ Comment flow: `draft` (in the viewer) → `sent` (Send in the chat, or `queued` 
 
 Register the MCP server once, user-wide, and any agent that starts in any project knows what cdesign is and calls `open` when you mention it (the server's instructions are loaded into the agent). `open` scaffolds `design/` if needed, starts the viewer and returns compact retrieval directions.
 
-`install.sh` does this for you; to redo it, run `cdesign install-mcp`. For other agents, use the command `bun <install dir>/src/cli.ts mcp` in their MCP config. Tools: `open`, `context` (list/find/get/for, with query and offset), `page`, `screenshot` (returns the image directly), `review`, `resolve`, and `run` (any other command, such as `tokens search`; `run "shot …"` also returns the image). A command that fails is returned as a tool error. The server uses the working directory the agent was started in as the project.
+`install.sh` does this for you; to redo it, run `cdesign install-mcp`. For other agents, use the command `bun <install dir>/src/cli.ts mcp` in their MCP config. Tools: `open`, `context` (list/find/get/for, with query and offset), `page`, `screenshot` (returns the image directly), `act` (clicks and types on a page, then returns the image), `review`, `resolve`, and `run` (any other command, such as `tokens search`; `run "shot …"` also returns the image). A command that fails is returned as a tool error. The server uses the working directory the agent was started in as the project.
 
 ## One viewer for all projects
 

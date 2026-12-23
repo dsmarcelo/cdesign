@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
+import { ARITY } from "./act";
 
 const CLI = join(import.meta.dir, "cli.ts");
 
@@ -23,6 +24,15 @@ async function run(args: string[]) {
   return { text: (out + (err ? `\n${err}` : "")).trim() || "(no output)", failed };
 }
 const cli = async (args: string[]) => (await run(args)).text;
+
+/** `cdesign act`: a failed step is an error that still shows the page it failed on. */
+async function act(args: string[]) {
+  const { text } = await run(["act", ...args.filter((a) => a !== "--json"), "--json"]);
+  try {
+    const { path, mime, note, failed } = JSON.parse(text);
+    return { content: [{ type: "image", data: readFileSync(path).toString("base64"), mimeType: mime }, { type: "text", text: note }], ...(failed ? { isError: true } : {}) };
+  } catch { return { content: [{ type: "text", text }], isError: true }; }
+}
 
 /** Images a flow returns at once; the rest are named by path. */
 const MAX_SHEETS = 4;
@@ -116,6 +126,23 @@ const tools = [
     },
   },
   {
+    name: "act",
+    description: "Use a prototype like a person: click, type and check what it shows, with real mouse and keyboard input, then get a screenshot of where it ended. Use it to verify interactions and multi-step flows instead of another browser. Every call starts from a fresh page with empty storage and stops at the first step that cannot be done, listing the controls that are there.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        page: { type: "string", description: "Project-relative page, optionally with #state." },
+        steps: { type: "array", minItems: 1, items: { type: "object", required: ["action", "target"], properties: {
+          action: { type: "string", enum: Object.keys(ARITY) },
+          target: { type: "string", description: "click/hover/fill: the name the control shows, or a CSS selector starting with # . or [. press: a key such as Enter. wait: milliseconds or a text to appear. expect/gone: a text the page must show or no longer show." },
+          value: { type: "string", description: "fill: the text to enter (an option for a select)." },
+        } } },
+        width: viewport.width, height: viewport.height, theme: viewport.theme,
+      },
+      required: ["page", "steps"],
+    },
+  },
+  {
     name: "review",
     description: "Return the batch of comments the user sent from the viewer (Send button). Apply every one, then call resolve with all the ids.",
     inputSchema: { type: "object", properties: {} },
@@ -156,7 +183,7 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; flow?: string; size?: string; at?: string; states?: Record<string, string>; to?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
+  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; steps?: { action: string; target: string; value?: string }[]; flow?: string; size?: string; at?: string; states?: Record<string, string>; to?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
   let text = "", failed = false;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
@@ -204,6 +231,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       if (a.full) args.push("--full");
       return shot(args);
     }
+    case "act": return act([a.page ?? "", ...(a.steps ?? []).flatMap((s) => [s.action, s.target, ...(s.action === "fill" ? [s.value ?? ""] : [])]),
+      "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), ...(a.theme ? ["--theme", a.theme] : [])]);
     case "review": text = await cli(["review"]); break;
     case "flows": {
       const action = a.action ?? "list";
@@ -230,6 +259,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     case "run": {
       const args = split(a.args ?? "");
       if (args[0] === "shot" && !args.includes("--help")) return shot(args.slice(1));
+      if (args[0] === "act" && !args.includes("--help")) return act(args.slice(1));
       ({ text, failed } = await run(args));
       break;
     }

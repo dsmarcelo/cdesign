@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { runSteps, type ActResult, type Step } from "./act";
 import { pageIssues, type IssueElement } from "./page-checks";
 import { REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 
@@ -22,6 +23,8 @@ export type ShotOpts = {
   stateCheck?: boolean;
   /** Only the findings are wanted: no image, unless comparing a state needs one. */
   findingsOnly?: boolean;
+  /** Clicks and typing to do before the capture, which then shows the viewport as it ended. */
+  steps?: Step[];
   /** Stops the capture: Chrome is killed and its profile removed. */
   signal?: AbortSignal;
   /** Hard limit in ms for the whole capture, Chrome start included. */
@@ -34,7 +37,7 @@ export const RESPONSIVE_SIZES = [
   { label: "Tablet (portrait)", width: 768, height: 1024 },
   { label: "Desktop", width: 1280, height: 800 },
 ] as const;
-export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[]; elements?: IssueElement[]; dom?: string };
+export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[]; elements?: IssueElement[]; dom?: string; act?: ActResult };
 
 /** Read lazily so a test or caller can set CDESIGN_CHROME after this module loads. */
 const candidates = () => [
@@ -317,6 +320,13 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
       if (inFlight.size) throw new Error("Preview requests did not finish before review evidence could be verified.");
     }
 
+    let act: ActResult | undefined;
+    if (o.steps) {
+      // an open alert() would hold every command after it
+      events.push((m) => { if (m.sessionId === sessionId && m.method === "Page.javascriptDialogOpening") void cmd("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); });
+      act = await runSteps(o.steps, cmd, ev);
+    }
+
     let x = 0, y = 0, w: number, h: number, note = "";
     if (o.validate) {
       const found = await ev(`(${pageIssues.toString()})(document)`) as ReturnType<typeof pageIssues>;
@@ -330,7 +340,8 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
     }
     const review = o.captureReview ? await ev(o.captureReview.inspect) : undefined;
     if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues, elements };
-    if (o.captureReview) { w = o.width; h = height; }
+    if (o.steps) { w = o.width; h = height; y = await ev("scrollY"); }
+    else if (o.captureReview) { w = o.width; h = height; }
     else if (o.selector) {
       const r = await ev(`(() => {
         const el = document.querySelector(${JSON.stringify(o.selector)});
@@ -362,7 +373,7 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
     const { data } = await cmd("Page.captureScreenshot", params);
     if (scale < 1 && !note) note = `scaled to ${Math.round(scale * 100)}% to fit ${o.maxEdge}px`;
     send("Target.closeTarget", { targetId }).catch(() => {});
-    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues, elements, dom };
+    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues, elements, dom, act };
   };
 
   /** Pages without their state, kept so several states of one page load it once. */
