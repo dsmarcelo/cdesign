@@ -78,17 +78,19 @@ test.skipIf(!chrome)("MCP inspects a rendered state, checks layout, compares pag
     };
     const state = await inspect("inspect_frame", { page: page + "#checkout" });
     expect(state).toContain("Horizontal overflow");
-    expect(state).toContain('"text":"#checkout"');
+    expect(state).toContain('"issue":"Horizontal overflow","file":"design/pages/order.html"');
+    expect(state).not.toContain('"nodes"');
+    expect(await inspect("inspect_frame", { page: page + "#checkout", nodes: true })).toContain('"text":"#checkout"');
     expect(await inspect("compare_frames", { pages: [page, page + "#paid"] })).toContain("#paid");
     expect(await inspect("inspect_component", { query: "buy" })).toContain('"usedIn":["design/pages/order.html"]');
-    expect(await inspect("preview_variant", { page: entry })).toContain("Alternate layout");
+    expect(await inspect("preview_variant", { page: entry, nodes: true })).toContain("Alternate layout");
     // Staged variants (even outside an active generation) remain renderable via preview_variant.
     const stagedFolder = "design/prototype/variants/22222222-2222-4222-8222-222222222222";
     const stagedEntry = stagedFolder + "/staged.html";
     mkdirSync(join(root, stagedFolder), { recursive: true });
     writeFileSync(join(root, stagedFolder, "_variant.json"), JSON.stringify({ staged: true, owner: "paused", entry: stagedEntry, files: {} }));
     writeFileSync(join(root, stagedEntry), "<main>Staged recovery view<button>Continue</button></main>");
-    expect(await inspect("preview_variant", { page: stagedEntry })).toContain("Staged recovery view");
+    expect(await inspect("preview_variant", { page: stagedEntry, nodes: true })).toContain("Staged recovery view");
     const warnings = await inspect("validate_frame", { page: "design/pages/issues.html" });
     expect(warnings).toContain("Runtime error");
     expect(warnings).toContain("Broken image");

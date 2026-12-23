@@ -700,7 +700,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       expect(designTurn).toHaveLength(2);
       expect(designTurn[0].text).not.toContain("Always make changes in the shared component itself");
       expect(prompts.find(input => input[0].text.startsWith("Compare rendered designs"))).toHaveLength(8);
-      const inspect = await api("/inspect", { pages: [first, deck.stack![1].page], w: 430, h: 700 });
+      const inspect = await api("/inspect", { pages: [first, deck.stack![1].page], w: 430, h: 700, nodes: true });
       expect(inspect.frames[0].nodes.some((n: any) => n.tag === "button")).toBe(true);
       expect(inspect.width).toBeGreaterThan(430);
       await api("/inspect", { pages: ["../private.html"], w: 430, h: 700 }, 400);

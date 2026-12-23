@@ -44,6 +44,8 @@ src/
   tokens.ts     tokens.json / Tailwind `@theme` tokens: search, show, set, rm, build, export
   context.ts    compact `open` directions and `context` list/find/get/for retrieval
   usage.ts      the CLI help text, per-command usage (`cdesign shot --help`) and the flags each agent-facing command accepts (a new flag must appear in its usage line, or it is refused)
+  render-check.ts  `check --render`: which pages and states to open, and what is reported
+  page-checks.ts   layout heuristics evaluated inside the page (`pageIssues`), shared by inspect, generation and `check --render`
   shot.ts       headless-Chrome screenshots (talks to Chrome over DevTools; `--responsive` = 390/768/1280px)
   export.ts     standalone website export;  publish.ts: deploys an export to a Vercel project (needs `vercel link` and an HTTPS publisher origin)
   store.ts      per-project `.cdesign/` state (comments.json, agent.json heartbeat) and `~/.cdesign` daemon/tunnel files

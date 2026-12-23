@@ -14,6 +14,7 @@ import { MAX_NOTES, noteOnNode, noteTiers } from "./review-notes";
 import { readComments, update as updateComments, type Comment } from "./store";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { pruneSites, saveSite, siteCode, type SiteFiles } from "./review-sites";
+import type { IssueElement } from "./page-checks";
 import { RESPONSIVE_SIZES, screenshot } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
@@ -65,7 +66,7 @@ const urlOf = (origin: string, page: string, theme: string) => {
   return `${origin}/p/${file.split("/").map(encodeURIComponent).join("/")}?raw&cd-capture=${theme}${hash.length ? "#" + hash.join("#") : ""}`;
 };
 
-type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; inputs?: EvidenceInputs; outputs?: Map<string, string>;
+type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; elements?: IssueElement[]; inputs?: EvidenceInputs; outputs?: Map<string, string>;
   /** The same frame at the standard screen widths other than its own. */
   sizes?: ReviewEvidence[]; served?: SiteFiles };
 
@@ -648,14 +649,17 @@ export class DesignReview {
       ![w, h].every(n => Number.isInteger(n) && n >= 200 && n <= 4000)) throw bad("Invalid preview or viewport.");
     const frames: ReviewEvidence[] = [];
     for (const page of pages) {
-      const frame = await this.capture(origin, { id: String(frames.length + 1), page, w, h, theme: body.theme === "dark" ? "dark" : "light" }, false, true);
+      const frame = await this.capture(origin, { id: String(frames.length + 1), page, w, h, theme: body.theme === "dark" ? "dark" : "light" }, false, true, undefined, true);
       if (!frame.image || frame.error) throw bad(frame.error || "Missing screenshot.");
       frames.push(frame);
     }
     const { image, width, height } = frames.length === 1
       ? { image: frames[0].image, ...frames[0].dimensions } : await this.contactSheet(frames);
-    return { image, width, height, frames: frames.map(({ page, issues, nodes }) => ({
-      page, issues, nodes: nodes.slice(0, frames.length === 1 ? 60 : 8).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 60) })),
+    return { image, width, height, frames: frames.map(({ page, issues, elements, nodes }) => ({
+      page, issues, ...(elements?.length ? { elements } : {}),
+      // Source tags of the whole page cost far more than the findings, so they are opt-in. Icon internals say nothing.
+      ...(body.nodes ? { nodes: nodes.filter((n) => !/^(path|use|g|circle|rect|line|polyline|polygon|ellipse|defs)$/.test(n.tag))
+        .slice(0, frames.length === 1 ? 60 : 8).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 60) })) } : {}),
     })) };
   }
 
@@ -672,11 +676,11 @@ export class DesignReview {
 
   /** `generated` renders a review preview copy: abortable, under a hard deadline, reading only `allow`ed design files. */
   private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false,
-    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, stateCheck = false): Promise<ReviewEvidence> {
     const variant = variantDir(frame.page);
     const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow);
     try {
-      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate,
+      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate, stateCheck,
         ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : { deadline: 45_000 }),
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
@@ -684,7 +688,7 @@ export class DesignReview {
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
       const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...imagesOf(s.evidence), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
-      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, served: capture.served, nodes: result.review as ReviewEvidence["nodes"] };
+      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, ...(stateCheck ? { elements: result.elements } : {}), inputs: capture.inputs, outputs: capture.outputs, served: capture.served, nodes: result.review as ReviewEvidence["nodes"] };
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
     } finally { close(); }

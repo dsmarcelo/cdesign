@@ -7,7 +7,8 @@ import { configurePublisher, publishWebsite } from "./publish";
 import { Updater, runtimeFingerprint } from "./updater";
 import { serveDaemon, DEFAULT_PORT } from "./server";
 import { imageFile } from "./chat-images";
-import { screenshot } from "./shot";
+import { findBrowser, screenshot } from "./shot";
+import { renderFindings } from "./render-check";
 import { previewOf, sourceOfPreview } from "./render";
 import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
 import { relocateImports } from "./tsx";
@@ -594,7 +595,7 @@ ${now}`);
   case "shot": {
     // cdesign shot [page.html] [--selector css | --selected] [--responsive | --width 1280] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
     const bool = (n: string) => { const i = rest.indexOf(n); if (i >= 0) rest.splice(i, 1); return i >= 0; };
-    const inspect = bool("--inspect"), compare = bool("--compare"), height = +(flag("--height") ?? 900);
+    const inspect = bool("--inspect"), compare = bool("--compare"), nodes = bool("--nodes"), height = +(flag("--height") ?? 900);
     const selected = bool("--selected"), full = bool("--full"), asJson = bool("--json"), responsive = bool("--responsive");
     const selector = flag("--selector"), width = +(flag("--width") ?? 1280), theme = flag("--theme") as "light" | "dark" | undefined;
     const y = +(flag("--y") ?? 0), out = flag("--out");
@@ -636,16 +637,17 @@ ${now}`);
         if (compare && rest.length < 2) fail("Pass two to eight pages to compare.");
         const response = await fetch(`http://127.0.0.1:${reg.port}/__cd/design-review/inspect?project=${reg.id}`, {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ pages: compare ? rest : [file], w: width, h: height, theme }),
+          body: JSON.stringify({ pages: compare ? rest : [file], w: width, h: height, theme, nodes }),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Inspection failed.");
         const image = imageFile(root, result.image);
         if (!image) throw new Error("Inspection image is missing.");
         inspection = { width, height, theme: theme ?? "light", frames: result.frames };
-        const note = result.frames.map((f: any, i: number) => `${i+1}. ${f.page} — ${f.issues.join(", ") || "no detected layout issues"}`).join("\n");
+        const note = result.frames.map((f: any, i: number) => [`${i+1}. ${f.page} — ${f.issues.join(", ") || "no detected layout issues"}`,
+          ...(f.elements ?? []).map((e: any) => `   ${e.issue}: <${e.tag}>${e.text ? ` "${e.text}"` : ""} ${e.file} data-cd-id="${e.cdId}"`)].join("\n")).join("\n");
         shot = { data: readFileSync(image.path), mime: image.mime, width: result.width, height: result.height, note };
-      } else shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive, height });
+      } else shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive, height, stateCheck: !responsive });
     } catch (e) { fail((e as Error).message); }
     const dir = join(ensureDataDir(root), "shots");
     mkdirSync(dir, { recursive: true });
@@ -773,7 +775,7 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
   case "check": {
     const fix = rest.includes("--fix");
     const target = rest.find((a) => !a.startsWith("--"))?.split("#")[0];
-    // a file is relative to here or to the project; it limits the report, never the checks behind it
+    // a file is relative to here or to the project; it limits the report
     const asFile = target && [resolve(target), join(findRoot(), target)].find((f) => statSync(f, { throwIfNoEntry: false })?.isFile());
     if (target && !asFile && !existsSync(resolve(target))) fail(`No such file or folder: ${target}`);
     const root = asFile ? findRoot(dirname(asFile)) : rootOf(target);
@@ -788,8 +790,16 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
         renameSync(join(root, f), join(root, to));
         console[rest.includes("--json") ? "error" : "log"](`moved   ${f} -> ${to}`);
       }
-    const report = await diagnose(root, only);
+    let rendered: Awaited<ReturnType<typeof renderFindings>> | undefined;
+    if (rest.includes("--render")) {
+      const reg = await register(root);
+      try { rendered = await renderFindings(root, `http://${reg.id}.localhost:${reg.port}`, only); }
+      catch (e) { fail((e as Error).message); }
+    }
+    const report = await diagnose(root, only, rendered);
     console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : reportText(report, only));
+    if (rendered && !rest.includes("--json")) console.log(`rendered ${rendered.count} page${rendered.count === 1 ? "" : "s"} and states`);
+    else if (!rest.includes("--json") && findBrowser()) console.log("Not rendered: `cdesign check --render` also opens every page and flow state.");
     process.exitCode = report.ok ? 0 : 1;
     break;
   }

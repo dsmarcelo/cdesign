@@ -24,11 +24,11 @@ function project() {
 test("check and context work from any folder of the project and on one file", () => {
   const { root, run } = project();
   const inside = join(root, "design/pages/shop");
-  expect(run(["check"], inside)).toMatchObject({ code: 0, out: "design system in sync\n" });
+  expect(run(["check"], inside)).toMatchObject({ code: 0, out: expect.stringContaining("design system in sync\n") });
   writeFileSync(join(inside, "Broken.tsx"), 'import { Nope } from "./Nope";\nexport default () => <Nope />;\n');
   expect(run(["check"], inside).code).toBe(1);
   for (const [file, cwd] of [["design/pages/shop/Home.tsx", root], ["Home.tsx", inside], ["design/pages/shop/Home.tsx#open", inside]])
-    expect(run(["check", file], cwd)).toMatchObject({ code: 0, out: "design/pages/shop/Home.tsx: no problems found\n" });
+    expect(run(["check", file], cwd)).toMatchObject({ code: 0, out: expect.stringContaining("design/pages/shop/Home.tsx: no problems found\n") });
   const broken = run(["check", "Broken.tsx"], inside);
   expect(broken.code).toBe(1);
   expect(broken.out).toContain("design/pages/shop/Broken.tsx");

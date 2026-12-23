@@ -29,8 +29,11 @@ function report(all: Diagnostic[], only?: string): Report {
   return { ok: !errors && !warnings, errors, warnings, items, omitted: found.length - items.length };
 }
 
-/** `only` limits the report to findings about one project-relative file. */
-export async function diagnose(root: string, only?: string): Promise<Report> {
+/**
+ * `only` limits the report to findings about one project-relative file. `rendered` holds what running the pages
+ * showed, build failures included, so those pages are not built a second time here.
+ */
+export async function diagnose(root: string, only?: string, rendered?: { pages: string[]; found: Diagnostic[] }): Promise<Report> {
   const found: Diagnostic[] = [];
   const add = (severity: Severity, message: string, fix: string, path?: string) => found.push({ severity, message, fix, ...(path ? { path } : {}) });
   const failed = (e: unknown, fix: string, path?: string) => add("error", `${path ? `${path}: ` : ""}${(e as Error).message}`, fix, path);
@@ -50,9 +53,12 @@ export async function diagnose(root: string, only?: string): Promise<Report> {
   if (!md) add("error", "design/design-system.md is missing", "Run `cdesign init` in the project folder.", "design/design-system.md");
 
   try {
-    for (const problem of await adapter(root).diagnostics(root))
+    const pages = listPages(root), ran = new Set(rendered?.pages);
+    // one page needs only its own build; a shared file can break any page
+    const build = (only && pages.includes(only) ? [only] : pages).filter((p) => !ran.has(p));
+    for (const problem of await adapter(root).diagnostics(root, build))
       add("error", problem, "Open the file and fix the reported import or syntax; `cdesign shot <page>` confirms it renders.", /^(design\/[^\s:]+)/.exec(problem)?.[1]);
-    if (existsSync(dir) && !listPages(root).length) add("info", "no pages yet", "Ask your agent to design one, or use Create a first page in the viewer.");
+    if (existsSync(dir) && !pages.length) add("info", "no pages yet", "Ask your agent to design one, or use Create a first page in the viewer.");
   } catch (e) { failed(e, "Fix the reported file, then run the check again."); }
 
   try {
@@ -109,6 +115,9 @@ export async function diagnose(root: string, only?: string): Promise<Report> {
       }
     }
   } catch (e) { failed(e, "Fix the reported file, then run the check again."); }
+
+  const unbuilt = new Set(found.filter((d) => d.severity === "error").map((d) => d.path));
+  found.push(...(rendered?.found ?? []).filter((d) => !unbuilt.has(d.path)));
 
   if (!findBrowser()) add("info", "no Chrome or Chromium found: screenshots and design review are unavailable", "Install Chromium or set CDESIGN_CHROME.");
   if (!["claude", "codex", "agy"].some((bin) => Bun.which(bin, { PATH: process.env.PATH ?? "" })))

@@ -43,12 +43,13 @@ const viewport = {
   width: { type: "integer", minimum: 200, maximum: 4000 },
   height: { type: "integer", minimum: 200, maximum: 4000 },
   theme: { type: "string", enum: ["light", "dark"] },
+  nodes: { type: "boolean", description: "Also list the page's source tags (file, data-cd-id, text). Long; findings already name their element." },
 };
 const tools = [
   ...[
-    ["inspect_frame", "Inspect a prototype page including its #state, screenshot, source tags, layout warnings and related design context."],
+    ["inspect_frame", "Inspect a prototype page including its #state, screenshot, layout findings with their source element and related design context."],
     ["preview_variant", "Render a staged or published variant page in its own viewport without adding it to the canvas."],
-    ["validate_frame", "Check a rendered page for runtime errors, overflow, broken images, clipping and action visibility. Returns heuristics and a screenshot."],
+    ["validate_frame", "Check a rendered page for runtime errors, overflow, broken images, clipping, action visibility and a #state the page ignores. Returns heuristics with the source element behind each, and a screenshot."],
   ].map(([name, description]) => ({
     name, description, inputSchema: { type: "object", properties: { page: { type: "string" }, ...viewport }, required: ["page"] },
   })),
@@ -142,7 +143,7 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
+  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
   let text = "", failed = false;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
@@ -174,7 +175,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         !["light", "dark"].includes(a.theme ?? "light")) throw new Error("Invalid preview or dimensions.");
       if (req.params.name === "inspect_frame") text = await cli(["context", "for", pages[0]!.split("#")[0]]);
       return shot([pages.length > 1 ? "--compare" : "--inspect", ...pages as string[],
-        "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light"], text);
+        "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light", ...(a.nodes ? ["--nodes"] : [])], text);
     }
     case "screenshot": {
       const args: string[] = [];

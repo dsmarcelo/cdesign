@@ -1,7 +1,8 @@
 // Screenshots of a page or one element for coding agents: headless Chrome driven over the DevTools protocol (no dependency).
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pageIssues, type IssueElement } from "./page-checks";
 import { REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 
 export type ShotOpts = {
@@ -17,6 +18,10 @@ export type ShotOpts = {
   captureReview?: { height: number; inspect: string; inspectOnly?: boolean; token: string };
   comparison?: { label: string; width: number; shot: ShotResult }[];
   validate?: boolean;
+  /** For a `#state` URL: report when it renders exactly like the page without it. */
+  stateCheck?: boolean;
+  /** Only the findings are wanted: no image, unless comparing a state needs one. */
+  findingsOnly?: boolean;
   /** Stops the capture: Chrome is killed and its profile removed. */
   signal?: AbortSignal;
   /** Hard limit in ms for the whole capture, Chrome start included. */
@@ -29,7 +34,7 @@ export const RESPONSIVE_SIZES = [
   { label: "Tablet (portrait)", width: 768, height: 1024 },
   { label: "Desktop", width: 1280, height: 800 },
 ] as const;
-export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[] };
+export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[]; elements?: IssueElement[]; dom?: string };
 
 /** Read lazily so a test or caller can set CDESIGN_CHROME after this module loads. */
 const candidates = () => [
@@ -57,7 +62,41 @@ function findChrome() {
   throw new Error("Chrome/Chromium not found. Install Google Chrome or Chromium, or set CDESIGN_CHROME to its executable.");
 }
 
-export async function screenshot(o: ShotOpts): Promise<ShotResult> {
+export const IGNORED_STATE = "State looks ignored";
+export const ignoredState = (hash: string) => `${IGNORED_STATE}: ${hash} renders exactly like the page without it. If it should open something, read location.hash on load.`;
+
+export const screenshot = (o: ShotOpts) => launch(o, (ws, stop) => capture(ws, o, stop));
+
+export type RenderTarget = { url: string; width: number; height: number };
+export type RenderOutcome = { issues: string[]; elements: IssueElement[]; error?: string };
+
+/** Renders many pages in one Chrome, a few tabs at a time; one page that fails or hangs never stops the others. */
+export function renderPages(targets: RenderTarget[], tabs = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))): Promise<RenderOutcome[]> {
+  return launch({}, async (ws, stop) => {
+    const browser = await connect(ws, stop);
+    const out: RenderOutcome[] = [];
+    let next = 0;
+    const work = async () => {
+      while (next < targets.length) {
+        const i = next++, t = targets[i];
+        const o: ShotOpts = { url: t.url, width: t.width, format: "jpeg", maxEdge: 800, maxHeight: t.height, y: 0, validate: true, stateCheck: true, findingsOnly: true };
+        let timer: Timer | undefined;
+        const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("The page did not finish rendering within 45s.")), 45_000); });
+        try {
+          const shot = await Promise.race([browser.shoot(o, t.height), late]);
+          out[i] = { issues: shot.issues ?? [], elements: shot.elements ?? [] };
+        } catch (e) { out[i] = { issues: [], elements: [], error: (e as Error).message }; }
+        finally { clearTimeout(timer); }
+      }
+    };
+    try { await Promise.all(Array.from({ length: Math.min(tabs, targets.length) }, work)); }
+    finally { browser.close(); }
+    return out;
+  });
+}
+
+/** Runs `use` against a throwaway headless Chrome, which is always killed and its profile removed. */
+async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (ws: string, stop?: AbortSignal) => Promise<T>): Promise<T> {
   o.signal?.throwIfAborted();
   const stops = [...(o.signal ? [o.signal] : []), ...(o.deadline ? [AbortSignal.timeout(o.deadline)] : [])];
   const stop = stops.length ? AbortSignal.any(stops) : undefined;
@@ -76,6 +115,8 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
   try {
     proc = Bun.spawn(
       [chromePath, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--disable-extensions",
+        // several tabs render at once: hidden ones must keep their timers and frames
+        "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
         "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
       { stdout: "ignore", stderr: "pipe", stdin: "ignore" },
     );
@@ -97,7 +138,7 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
         }
       })().catch(() => {});
     })]);
-    return await Promise.race([stopped, capture(ws, o, stop)]);
+    return await Promise.race([stopped, use(ws, stop)]);
   } finally {
     try { proc.kill(); } catch { /* gone */ }
     await Promise.race([proc.exited, Bun.sleep(2000)]);
@@ -114,7 +155,8 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
   }
 }
 
-async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {
+/** One DevTools connection, able to load and capture pages in their own tabs. */
+async function connect(wsUrl: string, stop?: AbortSignal) {
   const sock = new WebSocket(wsUrl);
   // A stopped capture closes the connection, which fails every pending command so this function settles too.
   const onStop = () => sock.close();
@@ -148,7 +190,7 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
   });
 
   // One page load + capture at a given viewport, in its own tab.
-  const shoot = async (o: ShotOpts, height: number): Promise<ShotResult> => {
+  const load = async (o: ShotOpts, height: number): Promise<ShotResult> => {
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const cmd = (method: string, params: object = {}) => send(method, params, sessionId);
@@ -159,7 +201,9 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     };
 
     await cmd("Page.enable");
+    await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
     const issues: string[] = [];
+    let elements: IssueElement[] = [];
     if (o.validate) {
       events.push((m) => {
         if (m.sessionId === sessionId && m.method === "Runtime.exceptionThrown" && issues.length < 5)
@@ -233,23 +277,18 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     }
 
     let x = 0, y = 0, w: number, h: number, note = "";
-    if (o.validate) issues.push(...await ev(`(() => {
-      const issues = [];
-      if (!document.body.innerText.trim() && !document.querySelector("img,canvas,svg,video")) issues.push("Empty page");
-      if (document.documentElement.scrollWidth > innerWidth + 2) issues.push("Horizontal overflow");
-      if ([...document.images].some(i => i.complete && i.currentSrc && !i.naturalWidth)) issues.push("Broken image");
-      const controls = [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')]
-        .filter(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
-      if (!controls.some(el => el.getBoundingClientRect().top < innerHeight)) issues.push("No action above fold");
-      if (controls.some(el => el.scrollWidth > el.clientWidth + 2 && el.clientWidth && getComputedStyle(el).overflowX === "hidden")) issues.push("Clipped control");
-      if (controls.some(el => {
-        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-        return x > 0 && x < innerWidth && y > 0 && y < innerHeight && !el.contains(document.elementFromPoint(x,y));
-      })) issues.push("Possibly obscured control");
-      return issues;
-    })()`));
+    if (o.validate) {
+      const found = await ev(`(${pageIssues.toString()})(document)`) as ReturnType<typeof pageIssues>;
+      issues.push(...found.issues);
+      elements = found.elements;
+    }
+    const dom = o.stateCheck ? await ev("document.body.innerHTML") as string : undefined;
+    if (o.findingsOnly) {
+      send("Target.closeTarget", { targetId }).catch(() => {});
+      return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", issues, elements, dom };
+    }
     const review = o.captureReview ? await ev(o.captureReview.inspect) : undefined;
-    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues };
+    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues, elements };
     if (o.captureReview) { w = o.width; h = height; }
     else if (o.selector) {
       const r = await ev(`(() => {
@@ -282,8 +321,35 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     const { data } = await cmd("Page.captureScreenshot", params);
     if (scale < 1 && !note) note = `scaled to ${Math.round(scale * 100)}% to fit ${o.maxEdge}px`;
     send("Target.closeTarget", { targetId }).catch(() => {});
-    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues };
+    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues, elements, dom };
   };
+
+  /** Pages without their state, kept so several states of one page load it once. */
+  const plain = new Map<string, Promise<ShotResult | null>>();
+  const shoot = async (o: ShotOpts, height: number): Promise<ShotResult> => {
+    const shot = await load(o, height);
+    const [url, hash] = [o.url.split("#")[0], new URL(o.url).hash];
+    if (!o.stateCheck || hash.length < 2) return shot;
+    const without = (findingsOnly?: boolean) => {
+      const key = JSON.stringify([url, o.width, height, o.theme, o.selector, o.format, findingsOnly]);
+      if (!plain.has(key)) plain.set(key, load({ ...o, url, validate: false, findingsOnly }, height).catch(() => null)); // e.g. the selector exists only in the state
+      return plain.get(key)!;
+    };
+    // both must match: a CSS :target changes only the pixels, and content below the crop only the document
+    let base = await without(o.findingsOnly), image: ShotResult | null = shot;
+    if (base?.dom !== shot.dom) return shot;
+    if (o.findingsOnly) [base, image] = await Promise.all([without(), load({ ...o, validate: false, findingsOnly: false }, height)]);
+    if (base && image && base.data.equals(image.data)) {
+      shot.issues?.push(ignoredState(hash));
+      if (!o.validate) shot.note = [shot.note, ignoredState(hash)].filter(Boolean).join("\n");
+    }
+    return shot;
+  };
+  return { send, shoot, close: () => { stop?.removeEventListener("abort", onStop); sock.close(); } };
+}
+
+async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {
+  const { send, shoot, close } = await connect(wsUrl, stop);
 
   try {
     if (o.comparison) return await compose(send, o.comparison, o);
@@ -293,10 +359,7 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     for (const d of RESPONSIVE_SIZES)
       parts.push({ label: d.label, width: d.width, shot: await shoot({ ...o, width: d.width, format: "png", maxEdge: Infinity }, d.height) });
     return await compose(send, parts, o);
-  } finally {
-    stop?.removeEventListener("abort", onStop);
-    sock.close();
-  }
+  } finally { close(); }
 }
 
 type Send = (method: string, params?: object, sessionId?: string) => Promise<any>;

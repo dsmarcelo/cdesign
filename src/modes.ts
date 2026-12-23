@@ -61,7 +61,8 @@ export type RenderAdapter = {
   components(root: string, duplicates?: string[]): Map<string, string>;
   render(root: string, file: string, readSource?: HtmlSource): Promise<string>;
   snippet(source: string, id: string): string;
-  diagnostics(root: string): Promise<string[]>;
+  /** Builds every page, or only `pages`. */
+  diagnostics(root: string, pages?: string[]): Promise<string[]>;
 };
 const html: RenderAdapter = {
   pages: root => projectFiles(root, join(root, "design")).filter(f => visibleVariantEntry(root, f) && f.endsWith(".html") && !f.split("/").pop()!.startsWith("_")),
@@ -72,9 +73,9 @@ const html: RenderAdapter = {
     return content;
   },
   snippet: snippetFor,
-  async diagnostics(root) {
+  async diagnostics(root, pages = html.pages(root)) {
     const errors: string[] = [];
-    for (const file of html.pages(root)) try { renderPage(root, file); } catch (e) { errors.push(`${file}: ${e}`); }
+    for (const file of pages) try { renderPage(root, file); } catch (e) { errors.push(`${file}: ${e}`); }
     return errors;
   },
 };
@@ -92,10 +93,10 @@ const react: RenderAdapter = {
   },
   async render(root, file) { return (await renderReact(root, file)).html; },
   snippet: jsxSnippet,
-  async diagnostics(root) {
+  async diagnostics(root, pages = react.pages(root)) {
     const errors = projectFiles(root, join(root, "design")).filter(f => f.endsWith(".jsx")).map(f => `${f}: React mode supports TSX only`);
     const checked = new Set<string>();
-    for (const file of react.pages(root)) {
+    for (const file of pages) {
       const entry = isReactComponent(file) ? componentPreview(root, file)?.file : file;
       if (!entry || checked.has(entry)) continue;
       checked.add(entry);

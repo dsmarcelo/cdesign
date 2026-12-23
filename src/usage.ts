@@ -17,8 +17,9 @@ cdesign [command]
                                         use a fixed domain; tunnel show | tunnel unset
   close [dir] [--all]                   close the project in the viewer; --all stops the viewer for every project
   page                                  what the user has open in the viewer (page + selected element)
-  shot [page[#state]] [--inspect | --compare more-pages...] [--selected|--selector css] [--responsive|--width n] [--height n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
+  shot [page[#state]] [--inspect | --compare more-pages...] [--nodes] [--selected|--selector css] [--responsive|--width n] [--height n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
                                         screenshot a page or one element (headless Chrome) as a small image file;
+                                        --inspect/--compare: fixed viewport plus layout findings with their source element (--nodes: every source tag);
                                         --responsive: ONE image with mobile (390), tablet portrait (768) and desktop (1280) side by side
   review                                print the comments the user sent from the viewer
   wait [dir] [--timeout s]                    run in the background: exits with the batch when the user presses Send
@@ -27,7 +28,8 @@ cdesign [command]
   flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>] [--rationale text]
                                         canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
   init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
-  check [dir|file] [--fix] [--json]     diagnose config, pages, builds, flows, previews and tokens; a file limits the report to it
+  check [dir|file] [--render] [--fix] [--json]  diagnose config, pages, builds, flows, previews and tokens; a file limits the report to it;
+                                        --render also opens every page and flow state in Chrome: runtime errors, empty pages, overflow, ignored #states
   tokens <sub>                          query/change design/tokens.json, export css or tailwind (run: cdesign tokens)
   mcp                                   MCP server (stdio): tells agents how to use cdesign
   install-mcp [claude|codex|agy|all]    register the MCP server with agents found on this machine
