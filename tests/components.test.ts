@@ -8,15 +8,15 @@ import { GENERATED_PREVIEW_MARKER, saveGeneratedPreview } from "../src/previews"
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const cli = join(import.meta.dir, "../src/cli.ts");
-function project(mode: "react" | "html") {
+function project() {
   const root = mkdtempSync(join(tmpdir(), "cdesign-catalog-")); roots.push(root);
-  expect(Bun.spawnSync([process.execPath, cli, "init", "--mode", mode, "--no-tailwind"], { cwd: root }).exitCode).toBe(0);
+  expect(Bun.spawnSync([process.execPath, cli, "init", "--no-tailwind"], { cwd: root }).exitCode).toBe(0);
   const put = (file: string, body: string) => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), body); };
   return { root, put };
 }
 
 test("the catalog groups React components by folder with preview kind, contract, props and transitive page usage", () => {
-  const { root, put } = project("react");
+  const { root, put } = project();
   put("design/components/ui/Badge.tsx", '/** Purpose: Small status label. */\ntype BadgeProps = { tone?: "ok" | "bad" };\nexport default function Badge({ tone = "ok" }: BadgeProps) { return <span>{tone}</span> }\nexport function Preview() { return <Badge /> }');
   put("design/components/ui/Card.tsx", 'import Badge from "./Badge";\nexport default function Card() { return <div><Badge /></div> }');
   put("design/components/ui/previews/Card.preview.tsx", 'import Card from "../Card"; export default function Preview() { return <Card /> }');
@@ -26,7 +26,6 @@ test("the catalog groups React components by folder with preview kind, contract,
   put("design/pages/Bills.tsx", 'import Invoice from "../features/billing/Invoice"; import Badge from "../components/ui/Badge"; export default function Bills() { return <main><Invoice /><Badge /></main> }');
 
   const catalog = componentCatalog(root);
-  expect(catalog.mode).toBe("react");
   expect(catalog.groups.map((g) => g.folder)).toEqual(["components/ui", "features/billing"]);
   const all = Object.fromEntries(catalog.groups.flatMap((g) => g.components).map((c) => [c.name, c]));
   expect(Object.keys(all).sort()).toEqual(["Badge", "Card", "Invoice"]); // `_` files and sidecars are not components
@@ -41,14 +40,8 @@ test("the catalog groups React components by folder with preview kind, contract,
   expect(all.Invoice.usedIn).toEqual(["design/pages/Bills.tsx"]);
 });
 
-test("HTML projects get an empty catalog, not an error", () => {
-  const { root, put } = project("html");
-  put("design/components/card.html", "<div>card</div>");
-  expect(componentCatalog(root)).toEqual({ mode: "html", groups: [] });
-});
-
 test("catalog extracts boolean, enum, text and unsupported prop metadata, usages and safe save targets", () => {
-  const { root, put } = project("react");
+  const { root, put } = project();
   put("design/components/forms/Field.tsx", [
     "/** Purpose: Text input with status. */",
     'type FieldProps = { label?: string; disabled?: boolean; tone?: "ok" | "warn" | "bad"; onChange?: () => void; count?: number; items?: { id: string }[] };',

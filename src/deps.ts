@@ -34,7 +34,7 @@ export class PreviewDeps {
     try { directory = statSync(join(root, path)).isDirectory(); } catch { deleted = true; }
     if (directory || GLOBAL.test(path) || !this.known.has(path)) for (const entry of this.entries.keys()) this.drop(entry);
     else for (const [entry, inputs] of this.entries) if (inputs.has(path)) this.drop(entry);
-    // Recreating it may change what a page resolves to (a missing-component placeholder), so it becomes unknown.
+    // Recreating it may change what a page resolves to, so it becomes unknown.
     if (deleted) this.known.delete(path);
     return true;
   }

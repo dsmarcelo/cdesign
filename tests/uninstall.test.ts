@@ -61,7 +61,7 @@ esac
   writeFileSync(join(bin, "claude"), "#!/bin/sh\necho 'No MCP server found' >&2\nexit 1\n", { mode: 0o755 });
   writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'NAME TYPE STATUS COMMAND/URL'\n", { mode: 0o755 });
   put(join(state, "projects.json"), "[]");
-  put(join(project, "design/pages/page.html"), "<p>project</p>");
+  put(join(project, "design/pages/page.tsx"), "<p>project</p>");
   put(join(project, ".cdesign/comments.json"), "[]");
   put(join(home, ".bun/bin/bun"), "keep bun");
   const env = { ...process.env, HOME: home, USERPROFILE: home, CDESIGN_HOME: state,
@@ -108,7 +108,7 @@ test.skipIf(!linux)("script uninstall plans without mutations, stops only its da
   expect(result.out).toContain("Stopped the script daemon");
   expect(await daemon.exited).toBe(0);
   for (const path of [f.launch, f.install, f.desktop, f.codex]) expect(existsSync(path)).toBe(false);
-  for (const path of [join(f.state, "projects.json"), join(f.project, "design/pages/page.html"),
+  for (const path of [join(f.state, "projects.json"), join(f.project, "design/pages/page.tsx"),
     join(f.project, ".cdesign/comments.json"), join(f.home, ".bun/bin/bun")]) expect(existsSync(path)).toBe(true);
   expect(readFileSync(f.mcpLog, "utf8")).toContain("mcp remove cdesign");
   expect((await f.run(["--yes"])).out).toContain("No script installation found");
@@ -118,7 +118,7 @@ test.skipIf(!linux)("source invocation unlinks a linked dev installation without
   const f = fixture();
   const checkout = join(f.tmp, "checkout");
   f.put(join(checkout, "src/cli.ts"), "// checkout");
-  f.put(join(checkout, "design/pages/page.html"), "<main>preserve this</main>");
+  f.put(join(checkout, "design/pages/page.tsx"), "<main>preserve this</main>");
   mkdirSync(dirname(f.install), { recursive: true });
   symlinkSync(checkout, f.install, "dir");
   f.launcher(f.install, true);
@@ -128,7 +128,7 @@ test.skipIf(!linux)("source invocation unlinks a linked dev installation without
   expect(existsSync(f.install)).toBe(false);
   expect(existsSync(f.launch)).toBe(false);
   expect(existsSync(f.codex)).toBe(true);
-  expect(readFileSync(join(checkout, "design/pages/page.html"), "utf8")).toContain("preserve this");
+  expect(readFileSync(join(checkout, "design/pages/page.tsx"), "utf8")).toContain("preserve this");
   expect(existsSync(cli)).toBe(true);
 });
 
@@ -168,7 +168,7 @@ test.skipIf(!linux)("both project registries protect a project nested in the arc
   f.archive(); f.launcher();
   const nested = join(f.install, "customer-project");
   const override = join(f.tmp, "override-state");
-  f.put(join(nested, "design", "page.html"), "<p>preserve project</p>");
+  f.put(join(nested, "design", "page.tsx"), "<p>preserve project</p>");
   f.put(join(f.state, "projects.json"), JSON.stringify([nested]));
   f.put(join(override, "projects.json"), "[]");
   const dry = await f.run(["--dry-run"], { CDESIGN_HOME: override });
@@ -179,7 +179,7 @@ test.skipIf(!linux)("both project registries protect a project nested in the arc
   const apply = await f.run(["--yes"], { CDESIGN_HOME: override });
   expect(apply.code).toBe(1);
   expect(apply.err).toContain(nested);
-  expect(existsSync(join(nested, "design", "page.html"))).toBe(true);
+  expect(existsSync(join(nested, "design", "page.tsx"))).toBe(true);
   expect(existsSync(f.mcpLog)).toBe(false);
 });
 

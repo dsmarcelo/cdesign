@@ -359,8 +359,8 @@ test("an interrupted staged generation with unknown provider state stays unpubli
   const w = world();
   const cid = "stage42";
   const folder = "design/prototype/variants/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-  const page = folder + "/Page.html";
-  const frame = { id: "original", page: "design/pages/Page.html", x: 0, y: 0, w: 400, h: 600 };
+  const page = folder + "/Page.tsx";
+  const frame = { id: "original", page: "design/pages/Page.tsx", x: 0, y: 0, w: 400, h: 600 };
   mkdirSync(join(w.root, folder), { recursive: true });
   mkdirSync(join(w.root, ".cdesign", "chats"), { recursive: true });
   writeFileSync(join(w.root, page), "<h1>Unconfirmed staged output</h1>");

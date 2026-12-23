@@ -1,9 +1,9 @@
 /**
- * Opt-in work counter for the canvas at 5/25/75 frames, React and HTML: preview navigations, builds and requests for
+ * Opt-in work counter for the canvas at 5/25/75 frames: preview navigations, builds and requests for
  * one leaf-page edit, a shared-component edit, idle polling (visible and hidden), and listeners/heap across repeated
  * flow switches. Counts, so unlike scripts/viewer-baseline.ts it does not depend much on machine load.
  *
- *   bun scripts/viewer-profile.ts [--sizes 5,25,75] [--modes react,html] [--out FILE]
+ *   bun scripts/viewer-profile.ts [--sizes 5,25,75] [--out FILE]
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -12,14 +12,13 @@ import { chromePath, launchBrowser, makeFixture, MISSING_CHROME, startDaemon, un
 const argv = process.argv.slice(2);
 const opt = (n: string, d: string) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : d);
 const sizes = opt("--sizes", "5,25,75").split(",").map(Number);
-const modes = opt("--modes", "react,html").split(",") as ("react" | "html")[];
 const out = resolve(opt("--out", join("build", "viewer-profile.json")));
 const chrome = chromePath();
 if (!chrome) { console.error(MISSING_CHROME); process.exit(2); }
 
 const results: Record<string, unknown>[] = [];
-for (const mode of modes) for (const n of sizes) {
-  const f = makeFixture({ mode, frames: n });
+for (const n of sizes) {
+  const f = makeFixture({ frames: n });
   const d = await startDaemon(f);
   const b = await launchBrowser(chrome, f.profile);
   try {
@@ -52,10 +51,8 @@ for (const mode of modes) for (const n of sizes) {
         builds: new Set(paths.filter((p) => p.startsWith("/__cd/react/") && p.endsWith("/page.js"))).size,
       };
     };
-    const leaf = mode === "react"
-      ? await edit("design/pages/List.tsx", /<ul[^>]*>/, '<ul data-rev="1">')
-      : await edit("design/list.html", /<ul[^>]*>/, '<ul data-rev="1">');
-    const shared = mode === "react" ? await edit("design/components/Badge.tsx", /background:"#eef"/, 'background:"#fee"') : null;
+    const leaf = await edit("design/pages/List.tsx", /<ul[^>]*>/, '<ul data-rev="1">');
+    const shared = await edit("design/components/Badge.tsx", /background:"#eef"/, 'background:"#fee"');
 
     const idle = async (hidden: boolean) => {
       await b.ev(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} })`);
@@ -84,7 +81,7 @@ for (const mode of modes) for (const n of sizes) {
       return metrics();
     };
     const after2 = await switches(2), after8 = await switches(6);
-    results.push({ mode, frames: n, leaf, shared, idle12s: { visible: idleVisible, hidden: idleHidden }, flowSwitches: { after2, after8 } });
+    results.push({ frames: n, leaf, shared, idle12s: { visible: idleVisible, hidden: idleHidden }, flowSwitches: { after2, after8 } });
     console.log(JSON.stringify(results.at(-1)));
   } finally { b.close(); await d.stop(); f.cleanup(); }
   mkdirSync(dirname(out), { recursive: true });

@@ -7,15 +7,16 @@ import { ARITY } from "./act";
 
 const CLI = join(import.meta.dir, "cli.ts");
 
-const INSTRUCTIONS = `cdesign is a local viewer for React (TSX) and HTML UI prototypes inside \`design/\`, with element-level comments from the user.
+const INSTRUCTIONS = `cdesign is a local viewer for React (TSX) UI prototypes inside \`design/\`, with element-level comments from the user.
 Use it whenever the user mentions cdesign, asks to design, prototype or mock up UI, or asks you to apply design comments.
 Work only inside \`design/\`: never edit the real app, and do not run its tests, linters, typechecks, builds or dev servers. cdesign compiles and live-reloads \`design/\` itself.
+Pages and components are always React TSX, never HTML.
 1. Start with \`open\`: it scaffolds design/ if missing and returns directions and the current page. It reuses one viewer for all projects, so never ask for a localhost link.
 2. For "this page", "here" or "this button", call \`page\` before asking: it returns the open page and the selected element.
 3. Find guidance and component contracts with \`context\`, and tokens with \`run\` ("tokens search <words>"). Never read design/tokens.json; it is huge.
 4. Put every new page on a board with \`flows\` ("add", or "stack" for a variation). Show dialogs, errors and other states on their page through its URL hash, then list them with "states".
 5. Look at the result with \`screenshot\` (\`responsive\`, or \`flow\` for a whole flow), try interactions with \`act\`, and finish with \`run\` ("check --render <page>").
-Usage guide: \`run\` ("skills get cdesign"). It names the topics and skills for flows, React, HTML, Tailwind, design systems, reviews and conversion; read only the one you need.`;
+Usage guide: \`run\` ("skills get cdesign"). It names the topics and skills for flows, React, Tailwind, design systems, reviews and converting old HTML pages; read only the one you need.`;
 
 /** Every tool is a thin wrapper over the CLI, run in the project the agent was started in. */
 async function run(args: string[]) {
@@ -88,7 +89,7 @@ const tools = [
   {
     name: "open",
     description: "Start the viewer (scaffolds design/ if missing); return compact directions and the current page/selection. Call first, then retrieve relevant context.",
-    inputSchema: { type: "object", properties: { mode: { type: "string", enum: ["react", "html"] }, tailwind: { type: "boolean", description: "Enable or disable Tailwind CSS; new React projects default to enabled." } } },
+    inputSchema: { type: "object", properties: { tailwind: { type: "boolean", description: "Enable or disable Tailwind CSS; new projects default to enabled." } } },
   },
   {
     name: "context",
@@ -113,7 +114,7 @@ const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        page: { type: "string", description: "Page path relative to the project, e.g. design/prototype/home.html. Default: the page open in the viewer." },
+        page: { type: "string", description: "Page path relative to the project, e.g. design/pages/Home.tsx. Default: the page open in the viewer." },
         flow: { type: "string", description: "Flow id: show every frame and state of that flow on numbered contact sheets instead of one page. Only theme applies with it." },
         selected: { type: "boolean", description: "Capture the element the user selected in the viewer." },
         selector: { type: "string", description: "CSS selector of the element to capture." },
@@ -185,10 +186,10 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; steps?: { action: string; target: string; value?: string }[]; flow?: string; size?: string; at?: string; states?: Record<string, string>; to?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
+  const a = (req.params.arguments ?? {}) as { tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; steps?: { action: string; target: string; value?: string }[]; flow?: string; size?: string; at?: string; states?: Record<string, string>; to?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
   let text = "", failed = false;
   switch (req.params.name) {
-    case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
+    case "open": text = await cli(["open", ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
     case "context": ({ text, failed } = await run(["context", a.action ?? "list", ...(a.query ? [a.query] : []), "--offset", String(a.offset ?? 0)])); break;
     case "page": text = await cli(["page"]); break;
     case "design_context": {

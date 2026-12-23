@@ -512,7 +512,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Static usage scan across design/ pages, components and stylesheets; flags dynamic patterns as potentially incomplete. */
 export function tokenUsages(root: string, section: string, name: string, max = 50): TokenUsageResult {
   const files = projectFiles(root, join(root, "design")).filter((f) =>
-    /\.(tsx|ts|jsx|js|html|css)$/.test(f) && f !== "design/tokens.css" && f !== "design/tailwind.css" && f !== "design/tokens.json"
+    /\.(tsx|ts|jsx|js|css)$/.test(f) && f !== "design/tokens.css" && f !== "design/tailwind.css" && f !== "design/tokens.json"
   );
   const patterns: RegExp[] = [];
   const esc = escapeRe(name);

@@ -42,7 +42,7 @@ exec "${process.execPath}" "${codex}" "$@"
     const origin = `http://127.0.0.1:${port}`;
     const endpoint = origin + "/__cd/update";
     const project = origin + "/__cd/comments?project=" + projectId(root);
-    const open = await fetch(project, { method: "POST", body: JSON.stringify({ file: "design/home.html", cdId: "1:1", text: "Keep this" }) });
+    const open = await fetch(project, { method: "POST", body: JSON.stringify({ file: "design/home.tsx", cdId: "1:1", text: "Keep this" }) });
     expect(open.ok).toBe(true);
     expect((await (await fetch(endpoint)).json()).available).toBe(false);
     const source = readFileSync(cli, "utf8");

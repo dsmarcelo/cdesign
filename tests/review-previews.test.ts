@@ -13,9 +13,10 @@ import { previewPending, type ReviewSession } from "../src/review-contract";
 
 /** Automatic review previews against a stub read-only agent and stub captures: no provider or browser runs, every fixture is a temp project. */
 
-const page = "design/pages/Root.html";
-const source = "<main><button>Reviewed</button></main>";
-const elementId = JSON.stringify([page, "1:7", [], 1, [null, null, null, "Reviewed"]]);
+const page = "design/pages/Root.tsx";
+const tsx = (body: string) => `export default () =>\n${body};\n`;
+const source = tsx("<main><button>Reviewed</button></main>");
+const elementId = JSON.stringify([page, "2:7", [], 1, [null, null, null, "Reviewed"]]);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -29,7 +30,7 @@ function fixture() {
   fs.mkdirSync(join(root, "design/pages"), { recursive: true });
   fs.mkdirSync(join(root, "design/flows"), { recursive: true });
   fs.writeFileSync(join(root, page), source);
-  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ title: "Main", frames: [{ id: "root", page, x: 0, y: 0, w: 430, h: 700 }] }));
   const turns: Turn[] = [];
   let reply = "[]";
@@ -67,7 +68,7 @@ function fixture() {
     const label = /<button>(.*?)<\/button>/.exec(text)?.[1] ?? "";
     const image = saveImage(root, Buffer.concat([PNG, Buffer.from(label)]), new Set()).id;
     return { ...frame, image, issues: text.includes("BROKEN") ? ["Runtime error: boom"] : [], inputs: new Map([[baseFile(frame.page), inputVersion(root, baseFile(frame.page))]]),
-      nodes: [{ id: elementId, file: page, cdId: "1:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } }] };
+      nodes: [{ id: elementId, file: page, cdId: "2:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } }] };
   };
   /** Replace the button text in the listed copies (copy numbers start at 1). */
   const change = (turn: Turn, which: number[], label = (c: Copy) => "Changed " + c.copy) => ({ copies: turn.copies.filter((c) => which.includes(c.copy)).map((c) => ({
@@ -172,7 +173,7 @@ test("flow review previews every suggestion in read-only batches of four, keeps 
   // Matching reaches the call-site search instead of rejecting the review's own preview output.
   await expect(match()).rejects.toThrow("No compatible editable call sites");
   // Real inputs and unrelated output still count.
-  fs.writeFileSync(join(t.root, "design/pages/Other.html"), "<main></main>");
+  fs.writeFileSync(join(t.root, "design/pages/Other.tsx"), tsx("<main></main>"));
   await expect(match()).rejects.toThrow("changed");
 }, 20_000);
 
@@ -182,11 +183,11 @@ test("each copy is validated on its own: broken or unchanged renders get one rep
   t.edit = (turn) => turn.repair
     // Repair fixes copy 1. Copy 2 again changes only invisible markup.
     ? { copies: turn.copies.map((c, i) => i === 0 ? t.change({ ...turn, copies: [c] }, [c.copy], () => "Fixed").copies[0]
-      : { copy: c.copy, files: [{ path: c.files[0].path, content: c.files[0].content + "<!-- still invisible -->" }] }) }
+      : { copy: c.copy, files: [{ path: c.files[0].path, content: c.files[0].content + "// still invisible" }] }) }
     // Copy 1 breaks the page, copy 2 changes nothing visible, copy 3 is fine.
     : { copies: [
-      { copy: 1, files: [{ path: turn.copies[0].files[0].path, content: "<main><button>BROKEN</button></main>" }] },
-      { copy: 2, files: [{ path: turn.copies[1].files[0].path, content: turn.copies[1].files[0].content + "<!-- invisible -->" }] },
+      { copy: 1, files: [{ path: turn.copies[0].files[0].path, content: tsx("<main><button>BROKEN</button></main>") }] },
+      { copy: 2, files: [{ path: turn.copies[1].files[0].path, content: turn.copies[1].files[0].content + "// invisible" }] },
       t.change(turn, [3]).copies[0],
     ] };
   const { id } = t.review.start("http://unused", { flowId: "main" });
@@ -209,8 +210,8 @@ test("the agent can only replace files cdesign copied into that preview", async 
   const t = fixture();
   t.reply = [structural(1), structural(2)];
   t.edit = (turn) => ({ copies: [
-    { copy: 1, files: [{ path: page, content: "<main>overwritten</main>" }] },
-    { copy: 2, files: [{ path: turn.copies[0].files[0].path, content: "<main><button>Wrong copy</button></main>" }] },
+    { copy: 1, files: [{ path: page, content: tsx("<main>overwritten</main>") }] },
+    { copy: 2, files: [{ path: turn.copies[0].files[0].path, content: tsx("<main><button>Wrong copy</button></main>") }] },
   ] });
   const { id } = t.review.start("http://unused", { flowId: "main" });
   const s = await until(() => t.review.read(id), (v) => v.status === "complete" && settledAll(v), "refused edits");
@@ -220,30 +221,30 @@ test("the agent can only replace files cdesign copied into that preview", async 
   untouchedBoards(t.root);
 
   // The parser itself: listed files only, bounded size, unchanged files dropped, and a malformed answer as a whole throws.
-  const copy: PreviewCopy = { folder: "design/prototype/variants/x/", entry: "a.html", files: new Map([["a.html", "old"]]), size: 3 };
-  expect(parsePreviewEdits(JSON.stringify({ copies: [{ copy: 1, files: [{ path: "a.html", content: "old" }] }] }), [copy])).toEqual([{ files: new Map() }]);
-  expect(parsePreviewEdits(JSON.stringify({ copies: [{ copy: 1, files: [{ path: "a.html", content: "x".repeat(PREVIEW_FILE_CHARS + 1) }] }] }), [copy]))
+  const copy: PreviewCopy = { folder: "design/prototype/variants/x/", entry: "a.tsx", files: new Map([["a.tsx", "old"]]), size: 3 };
+  expect(parsePreviewEdits(JSON.stringify({ copies: [{ copy: 1, files: [{ path: "a.tsx", content: "old" }] }] }), [copy])).toEqual([{ files: new Map() }]);
+  expect(parsePreviewEdits(JSON.stringify({ copies: [{ copy: 1, files: [{ path: "a.tsx", content: "x".repeat(PREVIEW_FILE_CHARS + 1) }] }] }), [copy]))
     .toEqual([{ error: "The agent's edits for this suggestion were too large." }]);
   // Hunks: exact text that occurs exactly once, applied in order to the result of the previous one.
-  const page2: PreviewCopy = { folder: "f/", entry: "f/a.html", files: new Map([["f/a.html", "<a>one</a><b>two</b><b>two</b>"]]), size: 30 };
+  const page2: PreviewCopy = { folder: "f/", entry: "f/a.tsx", files: new Map([["f/a.tsx", "<a>one</a><b>two</b><b>two</b>"]]), size: 30 };
   const hunks = (edits: unknown[]) => parsePreviewEdits(JSON.stringify({ copies: [{ copy: 1, edits }] }), [page2])[0];
-  expect(hunks([{ path: "f/a.html", find: "one", replace: "uno" }, { path: "f/a.html", find: "<a>uno", replace: "<a>ein" }]))
-    .toEqual({ files: new Map([["f/a.html", "<a>ein</a><b>two</b><b>two</b>"]]) });
-  expect(hunks([{ path: "f/a.html", find: "<b>two</b>", replace: "x" }])).toEqual({ error: "The agent's edits did not match the preview copy's text exactly once." });
-  expect(hunks([{ path: "f/a.html", find: "missing", replace: "x" }])).toEqual({ error: "The agent's edits did not match the preview copy's text exactly once." });
-  expect(hunks([{ path: "f/other.html", find: "one", replace: "x" }])).toEqual({ error: "The agent returned edits outside this preview copy." });
-  expect(hunks([{ path: "f/a.html", find: "", replace: "x" }])).toEqual({ error: "The agent returned edits outside this preview copy." });
-  expect(hunks([{ path: "f/a.html", find: "one", replace: "x".repeat(PREVIEW_FILE_CHARS) }])).toEqual({ error: "The agent's edits for this suggestion were too large." });
+  expect(hunks([{ path: "f/a.tsx", find: "one", replace: "uno" }, { path: "f/a.tsx", find: "<a>uno", replace: "<a>ein" }]))
+    .toEqual({ files: new Map([["f/a.tsx", "<a>ein</a><b>two</b><b>two</b>"]]) });
+  expect(hunks([{ path: "f/a.tsx", find: "<b>two</b>", replace: "x" }])).toEqual({ error: "The agent's edits did not match the preview copy's text exactly once." });
+  expect(hunks([{ path: "f/a.tsx", find: "missing", replace: "x" }])).toEqual({ error: "The agent's edits did not match the preview copy's text exactly once." });
+  expect(hunks([{ path: "f/other.tsx", find: "one", replace: "x" }])).toEqual({ error: "The agent returned edits outside this preview copy." });
+  expect(hunks([{ path: "f/a.tsx", find: "", replace: "x" }])).toEqual({ error: "The agent returned edits outside this preview copy." });
+  expect(hunks([{ path: "f/a.tsx", find: "one", replace: "x".repeat(PREVIEW_FILE_CHARS) }])).toEqual({ error: "The agent's edits for this suggestion were too large." });
   expect(() => parsePreviewEdits("not json", [copy])).toThrow("valid preview edits");
   expect(() => parsePreviewEdits(JSON.stringify({ copies: [{ copy: 2, files: [] }] }), [copy])).toThrow("valid preview edits");
 }, 20_000);
 
-/** A page whose copied files are far larger than one prompt: a big entry and a big template component it uses. */
+/** A page whose copied files are far larger than one prompt: a big entry and a big component it uses. */
 function largePage(t: ReturnType<typeof fixture>, entryChars: number, componentChars = 100_000) {
   fs.mkdirSync(join(t.root, "design/components"), { recursive: true });
-  fs.writeFileSync(join(t.root, "design/components/card.html"), `<section>${"<p>Card detail</p>".repeat(Math.ceil(componentChars / 17))}</section>`);
+  fs.writeFileSync(join(t.root, "design/components/Card.tsx"), `export default () => <section>${"<p>Card detail</p>".repeat(Math.ceil(componentChars / 17))}</section>;`);
   const filler = "<p>Plan detail</p>".repeat(Math.ceil(entryChars / 18));
-  fs.writeFileSync(join(t.root, page), `<main><button>Reviewed</button><c-card />${filler}</main>`);
+  fs.writeFileSync(join(t.root, page), `import Card from "../components/Card";${tsx(`<main><button>Reviewed</button><Card />${filler}</main>`)}`);
 }
 /** Change the button with one exact hunk per copy. */
 const hunk = (turn: Turn, which = turn.copies.map((c) => c.copy)) => ({ copies: turn.copies.filter((c) => which.includes(c.copy)).map((c) => ({
@@ -253,7 +254,7 @@ test("a page with more copied text than one prompt still gets a preview: relevan
   const t = fixture();
   largePage(t, 150_000);
   const sizes = () => fs.readdirSync(join(t.root, "design/prototype/variants")).flatMap((id) =>
-    ["Root.html", "components/card.html"].map((f) => fs.statSync(join(t.root, "design/prototype/variants", id, f)).size));
+    ["design/pages/Root.tsx", "design/components/Card.tsx"].map((f) => fs.statSync(join(t.root, "design/prototype/variants", id, f)).size));
   t.reply = [structural(1), structural(2)];
   let copied = 0;
   t.edit = (turn) => { copied = Math.max(copied, sizes().reduce((a, b) => a + b, 0)); return hunk(turn); };
@@ -265,7 +266,7 @@ test("a page with more copied text than one prompt still gets a preview: relevan
   // Each copy got its own bounded turn; the entry was shown, the component that did not fit stayed unchanged and unshown.
   expect(t.turns.map((x) => x.copies.length)).toEqual([1, 1]);
   for (const turn of t.turns) {
-    expect(turn.copies[0].files.map((f) => f.path.split("/").slice(4).join("/"))).toEqual(["Root.html"]);
+    expect(turn.copies[0].files.map((f) => f.path.split("/").slice(4).join("/"))).toEqual(["design/pages/Root.tsx"]);
     expect(turn.prompt.length).toBeLessThan(PREVIEW_TURN_CHARS + 20_000);
   }
   expect(fs.readFileSync(join(t.root, page), "utf8")).toContain("<button>Reviewed</button>");
@@ -343,7 +344,7 @@ test("standalone review bounds retries, creates no board, ignores outdated attem
   t.reply = [{ ...finding, id: fid, correction: "Restructure option 1, fourth" }];
   t.review.refine(id, { findingId: fid, revision: 3, feedback: "Again" });
   await until(() => t.review.read(id), (v) => v.findings[0].revision === 4 && v.findings[0].generated?.status === "failed", "fourth revision");
-  fs.writeFileSync(join(t.root, page), "<main><button>Edited elsewhere</button></main>");
+  fs.writeFileSync(join(t.root, page), tsx("<main><button>Edited elsewhere</button></main>"));
   expect(() => t.review.previewFinding(id, { findingId: fid, revision: 4, reason: "retry" })).toThrow("changed");
 }, 20_000);
 
@@ -375,17 +376,17 @@ test("only the matching generated capture reads a private preview copy, in any p
   const id = folder.split("/")[3];
   fs.symlinkSync(join(t.root, folder), join(t.root, "design/pages/linked"));
   const spellings = [previewEntry, folder + "_variant.json", "./" + previewEntry, previewEntry.toUpperCase().replace("DESIGN/", "design/"),
-    `design/prototype/variants/${id}/../${id}/Root.html`, previewEntry.split("/").join("\\"), "design/pages/linked/Root.html"];
+    `design/prototype/variants/${id}/../${id}/design/pages/Root.tsx`, previewEntry.split("/").join("\\"), "design/pages/linked/design/pages/Root.tsx"];
   for (const file of spellings) expect(privatePreviewFolder(t.root, file)).toBe(folder.toLowerCase());
   // Fail closed: a variant folder without readable metadata.
   const pending = "design/prototype/variants/00000000-0000-4000-8000-000000000000/";
   fs.mkdirSync(join(t.root, pending), { recursive: true });
-  expect(privatePreviewFolder(t.root, pending + "Root.html")).toBeTruthy();
+  expect(privatePreviewFolder(t.root, pending + "Root.tsx")).toBeTruthy();
 
   // Ordinary captures, generated captures of another copy, and the bundler refuse every spelling; the matching capture reads it.
   const everything = () => true;
   const ordinary = beginReviewCapture(t.root);
-  const other = beginReviewCapture(t.root, pending + "Root.html", pending, everything);
+  const other = beginReviewCapture(t.root, pending + "Root.tsx", pending, everything);
   const matching = beginReviewCapture(t.root, previewEntry, folder, everything);
   try {
     for (const file of spellings) {
@@ -393,7 +394,7 @@ test("only the matching generated capture reads a private preview copy, in any p
       expect(() => other.capture.read(file)).toThrow("private review preview copy");
     }
     expect(() => ordinary.capture.readBundleInput(join(t.root, previewEntry))).toThrow("private review preview copy");
-    expect(() => ordinary.capture.readBundleInput(join(t.root, "design/pages/linked/Root.html"))).toThrow("private review preview copy");
+    expect(() => ordinary.capture.readBundleInput(join(t.root, "design/pages/linked/design/pages/Root.tsx"))).toThrow("private review preview copy");
     expect(matching.capture.read(previewEntry)?.toString()).toBe(fs.readFileSync(join(t.root, previewEntry), "utf8"));
     expect(matching.capture.readBundleInput(join(t.root, previewEntry)).length).toBeGreaterThan(0);
     // Ordinary design files stay readable for every capture.
@@ -403,7 +404,7 @@ test("only the matching generated capture reads a private preview copy, in any p
   // Inspection refuses a private copy in any spelling before it captures anything.
   let captured = 0;
   (t.review as any).capture = async () => { captured++; throw new Error("must not capture"); };
-  for (const file of [previewEntry, "./" + previewEntry, "design/pages/linked/Root.html"])
+  for (const file of [previewEntry, "./" + previewEntry, "design/pages/linked/design/pages/Root.tsx"])
     await expect(t.review.inspect("http://x", { pages: [file], w: 400, h: 400 })).rejects.toThrow("Invalid preview or viewport.");
   expect(captured).toBe(0);
   fs.unlinkSync(join(t.root, "design/pages/linked"));
@@ -413,7 +414,7 @@ test("only the matching generated capture reads a private preview copy, in any p
   const takes = createReviewVariants(t.root, [source], [source], [1, 2, 3, 4, 5].map((n) => "Concept " + n), "ordinary-owner");
   for (const [i, f] of takes.added.entries()) {
     expect(privatePreviewFolder(t.root, baseFile(f.page))).toBeUndefined();
-    fs.writeFileSync(join(t.root, baseFile(f.page)), `<main><button>Concept ${i + 1}</button></main>`);
+    fs.writeFileSync(join(t.root, baseFile(f.page)), tsx(`<main><button>Concept ${i + 1}</button></main>`));
   }
   (t.review as any).capture = async (_: string, frame: any) => ({ ...frame, image: saveImage(t.root, PNG, new Set()).id, dimensions: { width: 400, height: 400 }, issues: [], nodes: [] });
   expect((await t.review.inspect("http://x", { pages: [takes.added[0].page], w: 400, h: 400 })).frames[0].page).toBe(takes.added[0].page);
@@ -455,16 +456,16 @@ test("flow saves refuse private preview copies as frames or stack items, and ord
   // Ordinary discard and promotion refuse the copy; only the batch removes it.
   for (const f of [folder, folder.replace(id, id.toUpperCase())]) expect(discardVariant(t.root, f, [])).toBe(false);
   expect(fs.existsSync(join(t.root, entry))).toBe(true);
-  fs.writeFileSync(join(t.root, entry), "<main><button>Copy edit</button></main>");
+  fs.writeFileSync(join(t.root, entry), tsx("<main><button>Copy edit</button></main>"));
   expect(() => promoteVariant(t.root, entry)).toThrow("Only generated variants can replace the original.");
-  expect(fs.readFileSync(join(t.root, page), "utf8")).toBe("<main><button>Reviewed</button></main>");
+  expect(fs.readFileSync(join(t.root, page), "utf8")).toBe(tsx("<main><button>Reviewed</button></main>"));
   preview.discard();
   expect(variantFolders(t.root)).toEqual([]);
 
   // Ordinary takes still save into a stack, discard once unreferenced, and promote.
   const takes = createReviewVariants(t.root, [source], [source], ["Concept 1", "Concept 2"], "ordinary-owner");
   const [a, b] = takes.added.map((f) => f.page);
-  fs.writeFileSync(join(t.root, baseFile(a)), "<main><button>Promoted</button></main>");
+  fs.writeFileSync(join(t.root, baseFile(a)), tsx("<main><button>Promoted</button></main>"));
   updateFlow(t.root, "main", { frames: [{ ...source, originalPage: page, stack: [{ page }, { page: a }, { page: b }] }] });
   expect(readFlow(t.root, "main").frames[0].stack!.map((x) => x.page)).toEqual([page, a, b]);
   expect(readFlow(t.root, "main").errors).toEqual([]);
@@ -542,7 +543,7 @@ test("repair prompts and errors carry fixed categories, never raw build output, 
   const guard = t.guards.find((g) => g.allow(copyFile))!;
   expect(guard.allow(page)).toBe(true);
   expect(guard.allow(t.turns[0].copies[0].files[0].path)).toBe(false); // a sibling copy
-  expect(guard.allow("design/pages/Unrelated.html")).toBe(false);
+  expect(guard.allow("design/pages/Unrelated.tsx")).toBe(false);
   expect(guard.signal.aborted).toBe(false);
 }, 20_000);
 

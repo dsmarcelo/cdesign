@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { chooseProjectFolder, openDialog } from "./lib";
 
-type Config = { mode: "react" | "html"; tailwind: boolean };
+type Config = { tailwind: boolean };
 type Detected = { root: string; config: Config; existing: boolean };
 /** `replace` is the id of a moved project this folder takes over. */
 export type SetupRequest = { seq: number; replace?: { id: string; root: string } };
-
-const modeName = { react: "React", html: "HTML" };
 
 /** One setup flow for browser and desktop: pick a folder, see what is there, then open it or create a design. */
 export function ProjectSetup({ request }: { request: SetupRequest }) {
@@ -14,7 +12,6 @@ export function ProjectSetup({ request }: { request: SetupRequest }) {
   const pending = useRef<AbortController | null>(null);
   const [path, setPath] = useState("");
   const [found, setFound] = useState<Detected | null>(null);
-  const [mode, setMode] = useState<Config["mode"]>("react");
   const [tailwind, setTailwind] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "checking" | "saving">("");
@@ -43,7 +40,6 @@ export function ProjectSetup({ request }: { request: SetupRequest }) {
   const check = (root: string) =>
     run("checking", "/__cd/setup?root=" + encodeURIComponent(root), {}, (body: Detected) => {
       setFound(body);
-      setMode(body.config.mode);
       setTailwind(body.config.tailwind);
     });
 
@@ -69,7 +65,7 @@ export function ProjectSetup({ request }: { request: SetupRequest }) {
     if (busy) return;
     if (!found) return void (path.trim() && check(path.trim()));
     // an existing design is opened as it is: no options, so its configuration is never rewritten
-    const body = { root: found.root, ...(found.existing ? {} : { mode, tailwind }) };
+    const body = { root: found.root, ...(found.existing ? {} : { tailwind }) };
     void run("saving", "/__cd/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, async (project: { id: string; url: string }) => {
       const old = request.replace;
       if (old && old.id !== project.id) await fetch(`/__cd/projects/${old.id}/remove`, { method: "POST" }).catch(() => {});
@@ -95,16 +91,14 @@ export function ProjectSetup({ request }: { request: SetupRequest }) {
         )}
         {found?.existing && (
           <p>
-            Existing design in <code>{found.root}</code>: {modeName[found.config.mode]}, Tailwind CSS {found.config.tailwind ? "on" : "off"}. Opening it keeps this configuration.
+            Existing design in <code>{found.root}</code>: Tailwind CSS {found.config.tailwind ? "on" : "off"}. Opening it keeps this configuration.
           </p>
         )}
         {found && !found.existing && (
           <>
             <p>No design yet in <code>{found.root}</code>. A <code>design/</code> folder will be created there.</p>
             <fieldset disabled={busy === "saving"}>
-              <legend>Pages are written in</legend>
-              <label><input type="radio" name="mode" checked={mode === "react"} onChange={() => setMode("react")} /> React (TSX)</label>
-              <label><input type="radio" name="mode" checked={mode === "html"} onChange={() => setMode("html")} /> HTML</label>
+              <legend>Pages are written in React (TSX)</legend>
               <label><input type="checkbox" checked={tailwind} onChange={(e) => setTailwind(e.target.checked)} /> Use Tailwind CSS</label>
             </fieldset>
           </>

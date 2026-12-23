@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configure, readConfig } from "../src/project";
-import { adapter, components, listPages, sourceSnippet } from "../src/modes";
+import { buildErrors, components, listPages, sourceSnippet } from "../src/modes";
 import { context } from "../src/context";
 import { invalidateReact, renderReact } from "../src/react";
 import { instrument, tsxInfo } from "../src/tsx";
@@ -18,7 +18,7 @@ afterEach(() => { for (const root of roots.splice(0)) { invalidateReact(root); r
 const cli = join(import.meta.dir, "../src/cli.ts");
 const run = (root: string, ...args: string[]) => Bun.spawnSync([process.execPath, cli, ...args], { cwd: root });
 
-test("new setup defaults to React and Tailwind, reuses settings, and preserves legacy HTML", () => {
+test("new setup defaults to React and Tailwind, reuses settings, and opens projects from the removed HTML mode", () => {
   const {root} = fixture();
   expect(run(root, "init").exitCode).toBe(0);
   expect(readConfig(root)).toEqual({version: 1, mode: "react", tailwind: true});
@@ -28,9 +28,14 @@ test("new setup defaults to React and Tailwind, reuses settings, and preserves l
   run(root, "init"); expect(readConfig(root).tailwind).toBe(false);
   expect(run(root, "init", "--mode", "jsx").exitCode).not.toBe(0);
   const legacy = fixture(); legacy.put("design/pages/home.html", "<h1>Legacy</h1>");
-  run(legacy.root, "init"); expect(readConfig(legacy.root).mode).toBe("html");
-  const explicit = fixture(); run(explicit.root, "init", "--mode", "html", "--no-tailwind");
-  expect(readConfig(explicit.root)).toEqual({version: 1, mode: "html", tailwind: false});
+  run(legacy.root, "init"); expect(readConfig(legacy.root)).toEqual({version: 1, mode: "react", tailwind: false});
+  const old = fixture(), config = '{"version":1,"mode":"html","tailwind":true}'; old.put("design/cdesign.json", config);
+  expect(run(old.root, "init").exitCode).toBe(0);
+  expect(readFileSync(join(old.root, "design/cdesign.json"), "utf8")).toBe(config);
+  expect(readConfig(old.root)).toMatchObject({mode: "react", tailwind: true});
+  const explicit = fixture(), refused = run(explicit.root, "init", "--mode", "html");
+  expect(refused.exitCode).not.toBe(0); expect(refused.stderr.toString()).toContain("React"); expect(existsSync(join(explicit.root, "design"))).toBe(false);
+  expect(run(explicit.root, "init", "--mode", "react", "--no-tailwind").exitCode).toBe(0);
 });
 
 test("React discovers components and explicit entries, with contracts, imports and JSX snippets", () => {
@@ -66,10 +71,10 @@ test("bundles hooks, assets and CSS without host dependencies; rebuilds imports;
   bundle = await renderReact(root, "design/pages/Home.tsx");
   expect(await [...bundle.assets.values()].find(b => /javascript/.test(b.type))!.text()).toContain("Second");
   put("design/pages/Home.tsx", 'import Missing from "./Missing"; export default Missing;');
-  expect(await adapter(root).diagnostics(root)).not.toEqual([]);
+  expect(await buildErrors(root)).not.toEqual([]);
   expect((await renderReact(root, "design/pages/Home.tsx")).html).toContain('__cd-error');
   put("design/pages/Home.tsx", 'export default function Home(){return <h1>Recovered</h1>}');
-  expect(await adapter(root).diagnostics(root)).toEqual([]);
+  expect(await buildErrors(root)).toEqual([]);
 });
 
 test("Tailwind compiles utilities, variants and exported semantic tokens locally", async () => {
@@ -84,7 +89,7 @@ test("Tailwind compiles utilities, variants and exported semantic tokens locally
   const checked = run(root, "check"); expect(checked.stdout.toString()).not.toContain("ERROR"); expect(checked.exitCode).toBe(0);
 });
 
-test("checks reject JSX and malformed TSX, retain inactive originals, and repair misplaced TSX previews", async () => {
+test("checks reject JSX and malformed TSX, leave old HTML alone, and repair misplaced TSX previews", async () => {
   const {root, put} = fixture(); run(root, "init", "--no-tailwind");
   put("design/components/ui/Badge.tsx", '/** Purpose: Badge. */ export default function Badge(){return <span>Ready</span>}');
   put("design/components/ui/Badge.preview.tsx", 'import Badge from "./Badge"; export default function Preview(){return <Badge/>}');
@@ -94,15 +99,16 @@ test("checks reject JSX and malformed TSX, retain inactive originals, and repair
   expect(readFileSync(join(root, "design/components/ui/previews/Badge.preview.tsx"), "utf8")).toContain('"../Badge"');
   put("design/components/ui/previews/Badge.preview.tsx", 'import Badge from "../Badge"; export default function Preview(){return <Badge/>}');
   put("design/pages/Original.html", '<c-missing></c-missing>');
-  expect(run(root, "check").exitCode).toBe(0);
+  const leftover = run(root, "check");
+  expect(leftover.exitCode).toBe(1); expect(leftover.stdout.toString()).toContain("Original.html is not shown");
   put("design/pages/Bad.jsx", "export default () => <div/>");
-  expect(await adapter(root).diagnostics(root)).toContain("design/pages/Bad.jsx: React mode supports TSX only");
+  expect(await buildErrors(root)).toContain("design/pages/Bad.jsx: cdesign supports TSX only");
   put("design/pages/Bad.tsx", "export default function Page(){return <div>}");
   expect((await renderReact(root, "design/pages/Bad.tsx")).html).toContain('<pre id="__cd-error"');
   const before = readFileSync(join(root, "design/pages/Original.html"), "utf8");
-  configure(root, {mode: "html"});
+  expect(run(root, "check", "--fix").exitCode).toBe(1);
   expect(readFileSync(join(root, "design/pages/Original.html"), "utf8")).toBe(before);
-  expect(listPages(root)).toContain("design/pages/Original.html");
+  expect(listPages(root)).not.toContain("design/pages/Original.html");
   expect(listPages(root)).toContain("design/pages/Bad.tsx");
 });
 
@@ -197,9 +203,9 @@ test("broken inline previews are checked and recover after edits", async () => {
   const {root, put} = fixture(); configure(root, {tailwind: false});
   const file = "design/components/ui/Badge.tsx";
   put(file, 'export function Preview(){return <Missing/>} import Missing from "./Missing";');
-  expect((await adapter(root).diagnostics(root)).some(e => e.startsWith(file + ":"))).toBe(true);
+  expect((await buildErrors(root)).some(e => e.startsWith(file + ":"))).toBe(true);
   put(file, "export const Preview = () => <span>Recovered</span>;");
-  expect(await adapter(root).diagnostics(root)).toEqual([]);
+  expect(await buildErrors(root)).toEqual([]);
 });
 
 // A subprocess, because the shared React bundle is cached per process and must build from the daemon's folder.

@@ -74,4 +74,12 @@ test("mv moves the page, its imports and every link, and loses nothing else in t
   for (const [from, to] of [["design/pages/b.tsx", "design/pages/c.tsx"], ["design/pages/b.tsx", "design/../x.tsx"], ["design/pages/b.tsx", "design/pages/b.html"], ["design/pages/none.tsx", "design/pages/none2.tsx"]])
     expect(() => movePage(root, from, to)).toThrow();
   expect(existsSync(join(root, "design/pages/b.tsx"))).toBe(true);
+  // an HTML page rebuilt as React: the boards follow the new file, the old one stays for the user to delete
+  writeFileSync(join(root, "design/pages/old.html"), "<h1>Old</h1>");
+  writeFileSync(join(root, "design/pages/old.tsx"), "export default () => <h1>New</h1>;");
+  writeFileSync(join(root, "design/flows/old.json"), JSON.stringify({ title: "Old", frames: [{ id: "old", page: "design/pages/old.html#open", x: 0, y: 0, w: 400, h: 800 }] }));
+  expect(movePage(root, "design/pages/old.html", "design/pages/old.tsx")).toMatchObject({ moved: false, flows: [{ id: "old", frames: 1 }] });
+  expect(readFlow(root, "old").frames[0].page).toBe("design/pages/old.tsx#open");
+  expect(existsSync(join(root, "design/pages/old.html"))).toBe(true);
+  expect(read("design/pages/old.tsx")).toContain("New");
 });

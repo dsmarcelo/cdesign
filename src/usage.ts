@@ -11,7 +11,7 @@ cdesign [command]
   status                                show daemon PID, port, tunnel URL, and open projects
   logs                                  print the daemon log (~/.cdesign/daemon.log)
   app                                   open the project picker and start the tunnel (used by the desktop launcher)
-  open [dir] [--mode react|html] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--browser] [--tunnel] [--full]  open the viewer (in the desktop app when it runs; --browser or CDESIGN_BROWSER=1 forces the system browser) with compact agent directions; --full opts into the old guide/inventories
+  open [dir] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--browser] [--tunnel] [--full]  open the viewer (in the desktop app when it runs; --browser or CDESIGN_BROWSER=1 forces the system browser) with compact agent directions; --full opts into the old guide/inventories
   tunnel [dir] | tunnel stop [dir]      share the project (random link, no auth): fixed domain if set, else a random cloudflared quick tunnel
   tunnel set --provider tailscale [--https-port n] [--port n] | --provider ngrok --domain <name.ngrok-free.dev> | --provider cloudflare --hostname <h> --token <t> [--port n]
                                         use a fixed domain; tunnel show | tunnel unset
@@ -33,7 +33,7 @@ cdesign [command]
   flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>|mv <old-page> <new-page>] [--rationale text]
         set <id> <frame> [--page p] [--title t] [--size phone|tablet|desktop|WxH] [--at x,y] | states <id> <frame> "=Default" "error=Error" | --clear
                                         canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
-  init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
+  init [dir] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, pages, components, features, prototype)
   check [dir|file] [--render] [--fix] [--json]  diagnose config, pages, builds, flows, previews and tokens; a file limits the report to it;
                                         --render also opens every page and flow state in Chrome: runtime errors, empty pages, overflow, ignored #states
   tokens <sub>                          query/change design/tokens.json, export css or tailwind (run: cdesign tokens)
@@ -88,6 +88,7 @@ const CHECKED = new Set(["open", "page", "shot", "act", "review", "wait", "resol
 export function checkFlags(cmd: string, args: string[]): { args: string[] } | { error: string } {
   if (!CHECKED.has(cmd)) return { args };
   const usage = usageOf(cmd), known = [...new Set(usage.match(/--[a-z][a-z-]*/g) ?? [])];
+  if (cmd === "open") known.push("--mode"); // undocumented since HTML mode was removed; setupOptions explains it
   const out: string[] = [];
   for (const arg of args) {
     const m = /^(--[a-zA-Z][\w-]*)(?:=([\s\S]*))?$/.exec(arg);

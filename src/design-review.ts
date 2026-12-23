@@ -1302,7 +1302,7 @@ export class DesignReview {
       const last = accepted.at(-1)!, req = requests.at(-1)!;
       const node = s.evidence.find((f) => f.id === last.frameId)!.nodes.find((n) => n.id === last.elementId)!;
       const sourceTarget = variantSourceTarget(this.root, req.file, req.cdId);
-      // HTML component normalization changes columns as well. Use the renderer's source tags for rebasing.
+      // An edit moves the columns after it. Rebase by source tags.
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
       const beforeFiles = captureFiles(this.root, plans.map((p) => p.file));
@@ -1395,7 +1395,7 @@ export class DesignReview {
 
   private actionOptions({ frames, picks }: ReturnType<DesignReview["actionSnapshot"]>, rawIntent: unknown) {
     const selected = frames.filter((f) => picks.some((p) => p.frameId === f.id));
-    const title = (f: ReviewFrame) => f.title ?? baseFile(f.page).split("/").at(-1)!.replace(/\.(tsx|html)$/, "");
+    const title = (f: ReviewFrame) => f.title ?? baseFile(f.page).split("/").at(-1)!.replace(/\.tsx$/, "");
     const options: ReviewAction[] = [];
     const target = selected[0];
     if (!target) return options;
@@ -1733,7 +1733,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const owner = randomUUID();
     const variants = createReviewVariants(this.root, layout, duplicates ?? [source], duplicates ? ["Improved"] : Array.from({ length: 5 }, (_, i) => `Take ${i + 1}`), owner);
     const { added } = variants;
-    const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || source.id;
+    const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.tsx$/, "") || source.id;
     const deck: FlowFrame = {
       id: added[0].id,
       page: added[0].page,
@@ -1780,7 +1780,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page })), ...(fr.originalPage ? [{ ...fr, page: fr.originalPage }] : [])]));
     for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
-    const label = frame.title || baseFile(frame.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
+    const label = frame.title || baseFile(frame.page).split("/").pop()?.replace(/\.tsx$/, "") || frame.id;
     recordFileUndo(this.root, { label: `Discarded stack "${label}"`, kind: "discard", before });
     return { frames: next.frames, undo: undoState(this.root) };
   }
@@ -1815,7 +1815,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const next = updateFlow(this.root, flowId, { frames, placementVersion: placementVersion(flow.frames) });
     this.matches.clear();
     const chosen = frame.stack?.find((item) => item.page === page);
-    const chosenLabel = chosen?.title || baseFile(page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || "variant";
+    const chosenLabel = chosen?.title || baseFile(page).split("/").pop()?.replace(/\.tsx$/, "") || "variant";
     recordFileUndo(this.root, { label: `Replaced original with "${chosenLabel}"`, kind: "replace", before, extraAfterPaths: updatedFiles });
     return { frames: next.frames, updatedFiles, undo: undoState(this.root) };
   }

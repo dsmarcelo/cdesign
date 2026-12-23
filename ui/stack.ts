@@ -5,7 +5,7 @@ import { FRAME_PRESETS, splitState, type FlowFrame, type StackItem } from "./lib
 const GAP = 80;
 const DEFAULT_SIZE: [number, number] = FRAME_PRESETS["iPhone 18"];
 
-const fileName = (page: string) => splitState(page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "");
+const fileName = (page: string) => splitState(page)[0].split("/").pop()!.replace(/\.tsx$/, "");
 
 export const frameTitle = (f: FlowFrame) => {
   if (f.title) return f.title;

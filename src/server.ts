@@ -1,8 +1,8 @@
 import { watch, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, existsSync, rmSync, type FSWatcher } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute, join, resolve, relative, sep } from "node:path";
-import { adapter, listPages, isPreviewPage, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
-import { readConfig, configure, type SetupOptions } from "./project";
+import { renderPage, listPages, isPreviewPage, sourceSnippet, tailwindCss, errorDocument, insideProject } from "./modes";
+import { HTML_REMOVED, htmlSources, readConfig, configure, type SetupOptions } from "./project";
 import { buildReact, invalidateReact, reactAsset, tailwindCssWithHash } from "./react";
 import { isReactComponent, saveGeneratedPreview } from "./previews";
 import { forgetPreviewDeps, previewDeps } from "./deps";
@@ -40,16 +40,6 @@ const overlayStamp = () => {
   catch { return "0"; }
 };
 
-export function listHtml(root: string, dir = root, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (SKIP.has(name)) continue;
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) listHtml(root, p, out);
-    else if (name.endsWith(".html") && !name.startsWith("_")) out.push(relative(root, p).split(sep).join("/"));
-  }
-  return out.sort();
-}
-
 type Selection = { file: string; cdId: string; uses: string[]; selector: string; tag: string; text: string; snippet: string; size?: string };
 type Project = {
   id: string;
@@ -62,7 +52,6 @@ type Project = {
   on: boolean; // an agent is listening (cdesign wait)
   history: History; // direct style edits from the Select panel
   editLock: Promise<unknown>; // serializes edits, undos and redos so a step only moves the entry it verified
-  htmlCache: Map<string, string>;
   catalogCache: Catalog | null;
   commentsCache: { key: string; body: unknown[] } | null;
   watchers: FSWatcher[];
@@ -130,7 +119,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
   function addProject(root: string): Project {
     const old = projects.get(projectId(root));
     if (old) return old;
-    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve(), htmlCache: new Map(), catalogCache: null, commentsCache: null };
+    const p: Project = { id: projectId(root), root, clients: new Set(), tabOf: new Map(), rev: 0, tabs: new Map(), on: false, watchers: [], history: newHistory(), editLock: Promise.resolve(), catalogCache: null, commentsCache: null };
     ensureDataDir(root);
     moved.delete(root);
     let ct: Timer | undefined, t: Timer | undefined, ft: Timer | undefined;
@@ -156,7 +145,6 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       if (!deps.change(root, f.split(sep).join("/"))) return;
       const current = deps.current();
       const keepSet = new Set(current);
-      for (const key of p.htmlCache.keys()) if (!keepSet.has(key.slice(2))) p.htmlCache.delete(key);
       p.catalogCache = null;
       p.commentsCache = null;
       invalidateReact(root, current);
@@ -500,15 +488,15 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       if (!isAbsolute(root) || !existsSync(root) || !statSync(root).isDirectory()) return json({ error: "root must be an existing absolute folder" }, 400);
       try {
         const config = readConfig(root);
-        return json({ root: resolve(root), config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || config.mode === "html" });
+        return json({ root: resolve(root), config, existing: existsSync(join(root, "design/cdesign.json")) || existsSync(join(root, "design/design-system.md")) || htmlSources(root).length > 0 });
       } catch (e) { return json({ error: String(e) }, 400); }
     }
     if (p === "/__cd/projects" && req.method === "POST") {
-      const b = (await req.json().catch(() => ({}))) as { root?: string; mode?: SetupOptions["mode"]; tailwind?: boolean };
+      const b = (await req.json().catch(() => ({}))) as { root?: string; tailwind?: boolean };
       const root = b.root ? resolve(b.root) : "";
       if (!root || !isAbsolute(root) || !existsSync(root) || !statSync(root).isDirectory()) return json({ error: "root must be an existing folder" }, 400);
       try {
-        configure(root, { ...(b.mode === undefined ? {} : { mode: b.mode }), ...(b.tailwind === undefined ? {} : { tailwind: b.tailwind }) });
+        configure(root, b.tailwind === undefined ? {} : { tailwind: b.tailwind });
         if (!existsSync(join(root, "design", "design-system.md"))) {
           const init = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), "init", root], { stdio: ["ignore", "pipe", "pipe"] });
           if (init.exitCode) throw new Error(init.stderr.toString());
@@ -758,7 +746,6 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       return json(project.catalogCache);
     }
     if (p === "/__cd/components/preview" && req.method === "POST") {
-      if (readConfig(root).mode !== "react") return json({ error: "Components previews require React mode." }, 400);
       const b = (await req.json().catch(() => ({}))) as { file?: unknown; props?: unknown };
       if (typeof b.file !== "string" || !insideProject(root, b.file) || !isReactComponent(b.file)) {
         return json({ error: "Invalid component file." }, 400);
@@ -896,7 +883,6 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
         if (r.commentsChanged) { project.commentsCache = null; push(project, "comments"); }
         if (r.filesChanged) {
           invalidateReact(root);
-          project.htmlCache.clear();
           project.catalogCache = null;
           project.commentsCache = null;
           project.rev++;
@@ -1177,7 +1163,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     const abs = resolve(root, rel);
     if (!abs.startsWith(root + sep) && abs !== root) return new Response("forbidden", { status: 403 });
     const f = Bun.file(abs);
-    const isPreview = /\.(html|tsx)$/.test(abs) && p.startsWith("/p/");
+    const isPreview = abs.endsWith(".tsx") && p.startsWith("/p/");
     if (capture) {
       if (abs === root) return captureFailure("A directory cannot supply verifiable review evidence.");
       const file = relative(root, abs).split(sep).join("/");
@@ -1191,31 +1177,18 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
     if (!capture && privatePreviewFolder(root, relative(root, abs).split(sep).join("/"))) return new Response("not found", { status: 404 });
     if (!(await f.exists())) return new Response("not found", { status: 404 });
     if (!insideProject(root, rel)) return new Response("forbidden", { status: 403 });
+    if (p.startsWith("/p/") && htmlSources(root).includes(rel))
+      return new Response(errorDocument(`${rel}: ${HTML_REMOVED}`), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (isPreview) {
       if (capture?.stagedEntry !== rel && !(url.searchParams.has("raw") && stagedVariantEntry(root, rel)) && !isPreviewPage(root, rel))
-        return new Response("not a preview entry for this mode", { status: 404 });
+        return new Response("not a preview entry", { status: 404 });
       let html: string;
       try {
-        if (capture && rel.endsWith(".tsx")) {
+        if (capture) {
           const bundle = await buildReact(root, rel, undefined, capture.readBundleInput, capture.generatedPreview);
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
-        } else if (!capture && rel.endsWith(".html")) {
-          const htmlKey = `${readConfig(root).tailwind ? "1" : "0"}:${rel}`;
-          const cachedHtml = project.htmlCache.get(htmlKey);
-          if (cachedHtml !== undefined) {
-            html = cachedHtml;
-          } else {
-            const reads = new Set<string>();
-            html = await adapter(root).render(root, rel, (file) => {
-              reads.add(file);
-              const path = join(root, file);
-              if (existsSync(path)) return readFileSync(path, "utf8");
-            });
-            previewDeps(root).record(rel, reads);
-            project.htmlCache.set(htmlKey, html);
-          }
-        } else html = await adapter(root).render(root, rel, capture?.readText);
+        } else html = await renderPage(root, rel);
       } catch (e) {
         if (capture) return captureFailure(e);
         html = errorDocument(e);

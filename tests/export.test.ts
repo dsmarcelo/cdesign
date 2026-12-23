@@ -28,21 +28,6 @@ test('React export preserves stateful code, maps dynamic navigation and bundles 
  try{const base=`http://127.0.0.1:${server.port}`;expect((await fetch(base+'/example/Other/')).status).toBe(200);expect((await fetch(base+'/example/missing/')).status).toBe(404);expect((await fetch(base+'/website.json')).status).toBe(404);}finally{server.stop(true);}
 });
 
-test('HTML export expands components, rewrites pages and includes referenced CSS, fonts and images',async()=>{
- const {root,put}=fixture();
- put('design/cdesign.json',JSON.stringify({version:1,mode:'html',tailwind:false}));
- put('design/_head.html','<link rel="stylesheet" href="styles.css">');
- put('design/styles.css','body{background:url("./assets/bg.svg")}');put('design/assets/bg.svg','<svg/>');
- put('design/components/card.html','<section><slot></slot></section>');
- put('design/assets/helper.js',"export const value='included module';");put('design/assets/main.js',"import {value} from './helper.js'; window.example=value;");
- put('design/pages/home.html','<script type="module" src="/design/assets/main.js"></script><c-card><a href="./other.html">Other</a><img src="/design/assets/bg.svg"></c-card>');put('design/pages/other.html','<h1>Other</h1>');
- const result=await exportWebsite(root,{name:'html',start:'design/pages/home.html'});
- const html=readFileSync(join(result.directory,'html/index.html'),'utf8');
- expect(html).toContain('<section>');expect(html).toContain('href="/html/other/"');expect(html).not.toContain('data-cd-');expect(html).not.toContain('<c-card');
- const cssPath=html.match(/href="(\/html\/assets\/[^\"]+\.css)"/)![1];
- expect(readFileSync(join(result.directory,cssPath),'utf8')).toContain('/html/assets/');
-});
-
 test('failed export retains previous output; excluded imports, missing links, duplicate routes and source overwrites fail',async()=>{
  const {root,put}=fixture();put('design/pages/home.tsx','export default ()=> <h1>Good</h1>');
  const options={name:'safe',start:'design/pages/home.tsx'};
@@ -51,7 +36,7 @@ test('failed export retains previous output; excluded imports, missing links, du
  await expect(exportWebsite(root,options)).rejects.toThrow('Excluded export dependency');
  expect(readFileSync(join(first.directory,'safe/index.html'),'utf8')).toBe(original);
  await expect(exportWebsite(root,options,join(root,'design'))).rejects.toThrow('Output must');
- put('design/pages/home.tsx','export default ()=> <h1>Good</h1>');put('design/pages/home.html','<h1>Collision</h1>');
+ put('design/pages/home.tsx','export default ()=> <h1>Good</h1>');put('design/pages/Home.tsx','export default ()=> <h1>Collision</h1>');
  await expect(exportWebsite(root,options)).rejects.toThrow('Duplicate website route');
 });
 
@@ -95,10 +80,10 @@ test('shared flows publish only the flow pages, neutralize other page links and 
  a.put('design/pages/Home.tsx',`export default ()=> <main><a href="./Other.tsx">Other</a><a href="./Secret.tsx">Secret</a><a href="https://example.org">Out</a><button onClick={()=>{location.href='/p/design/pages/Secret.tsx'}}>Go</button></main>`);
  a.put('design/pages/Other.tsx','export default ()=> <h1>Other</h1>');
  a.put('design/pages/Secret.tsx','export default ()=> <h1>Secret page</h1>');
- a.put('design/pages/page.html','<a href="./Home.tsx">Home</a><a href="./Secret.tsx">Secret</a><h1>Plain</h1>');
+ a.put('design/pages/page.tsx','export default ()=> <h1>Plain</h1>');
  a.put('design/prototype/x.tsx','export default ()=> <h1>Proto</h1>');
  const frame=(page:string,x:number)=>({page,x,y:0,w:402,h:874});
- a.put('design/flows/checkout.json',JSON.stringify({title:'Checkout',frames:[{...frame('design/pages/Home.tsx',0),states:{'':'Default',empty:'Empty cart'}},frame('design/pages/Other.tsx#sheet',500),{...frame('design/pages/Home.tsx#menu',1000),states:{menu:'Open menu',empty:'Duplicate label'}},frame('design/pages/page.html',1500)]}));
+ a.put('design/flows/checkout.json',JSON.stringify({title:'Checkout',frames:[{...frame('design/pages/Home.tsx',0),states:{'':'Default',empty:'Empty cart'}},frame('design/pages/Other.tsx#sheet',500),{...frame('design/pages/Home.tsx#menu',1000),states:{menu:'Open menu',empty:'Duplicate label'}},frame('design/pages/page.tsx',1500)]}));
  a.put('design/flows/proto.json',JSON.stringify({title:'Proto',frames:[frame('design/prototype/x.tsx',0)]}));
  a.put('design/flows/empty.json',JSON.stringify({title:'Empty',frames:[]}));
  a.put('design/flows/broken.json','{');
@@ -108,7 +93,7 @@ test('shared flows publish only the flow pages, neutralize other page links and 
  await publishWebsite(b.root,{name:'beta',start:'design/pages/home.tsx'},run);
  const first=await shareFlow(a.root,'checkout',run), second=await shareFlow(a.root,'checkout',run);
  expect(first.name).toMatch(/^s-[0-9a-f]{16}$/);expect(first.name).not.toBe(second.name);expect(first.url).toBe(`https://example.vercel.app/${first.name}/`);
- expect(first).toMatchObject({flowId:'checkout',flowTitle:'Checkout',start:'design/pages/Home.tsx',pages:['design/pages/Home.tsx','design/pages/Other.tsx','design/pages/page.html']});
+ expect(first).toMatchObject({flowId:'checkout',flowTitle:'Checkout',start:'design/pages/Home.tsx',pages:['design/pages/Home.tsx','design/pages/Other.tsx','design/pages/page.tsx']});
  expect(readFileSync(join(a.root,'design/cdesign.json'),'utf8')).toBe(config);
  const site=join(publisher.root,'sites',first.name);
  const html=readFileSync(join(site,'index.html'),'utf8');
@@ -118,8 +103,6 @@ test('shared flows publish only the flow pages, neutralize other page links and 
  const {projectFiles}=await import('../src/project');
  const out=projectFiles(site).map(f=>readFileSync(join(site,f),'utf8')).join('');
  expect(out).toContain(`/${first.name}/Other/`);expect(out).not.toContain('Secret page');
- const plain=readFileSync(join(site,'page/index.html'),'utf8');
- expect(plain).toContain(`href="/${first.name}/Home/"`);expect(plain).toContain('href="#"');
  expect(out).toContain('"#"');
  // The runtime treats navigation to a page outside the flow as a no-op instead of throwing.
  const script=html.match(/<script>([\s\S]*?)<\/script>/)![1], assigned:string[]=[], store={getItem:()=>null,setItem(){},removeItem(){}};

@@ -524,8 +524,8 @@ test("Claude slash commands: the list comes from the CLI, local commands go thro
   expect((await (await fetch(c.url("chat/commands?provider=codex"))).json()).commands.some((x: any) => x.name === "cdesign")).toBe(true);
   expect(jsonl(log).filter((l) => l.type === "user")).toHaveLength(0); // listing sends no message
 
-  writeFileSync(join(c.root, "page.html"), "<h1>Hi</h1>");
-  const ctx = { page: { file: "page.html" } };
+  writeFileSync(join(c.root, "page.tsx"), "<h1>Hi</h1>");
+  const ctx = { page: { file: "page.tsx" } };
   await c.post("chat/send", { text: "hello", provider: "claude" });
   const first = await idle(c);
   const id = first.conversation.id;
@@ -553,15 +553,15 @@ test("Claude slash commands: the list comes from the CLI, local commands go thro
   // a skill is an ordinary message to the agent: the typed command stays first, the design context follows it
   await c.post("chat/send", { text: "/ui-design make it calmer", provider: "claude", conversationId: id, context: ctx });
   const s3 = await idle(c);
-  expect(texts(s3, "user").at(-1).context).toEqual([{ kind: "page", file: "page.html" }]);
+  expect(texts(s3, "user").at(-1).context).toEqual([{ kind: "page", file: "page.tsx" }]);
   const sent = jsonl(log).filter((l) => l.type === "user").at(-1).message.content as string;
   expect(sent.startsWith("/ui-design make it calmer\n")).toBe(true);
-  expect(sent).toContain("Open page: page.html");
+  expect(sent).toContain("Open page: page.tsx");
 }, 60000);
 
 test("a local command leaves attached comments undelivered", async () => {
   const c = await boot();
-  const page = "design/pages/Page.html";
+  const page = "design/pages/Page.tsx";
   Bun.spawnSync(["mkdir", "-p", join(c.root, "design/pages")]);
   writeFileSync(join(c.root, page), "<html><body>\n<h1 class=\"t\">Hi</h1>\n</body></html>");
   const made = await (await c.post("comments", { file: page, cdId: "2:1", selector: "h1.t", text: "Make the heading bigger" })).json() as any;

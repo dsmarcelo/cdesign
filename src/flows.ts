@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { dirname, join } from "node:path";
 import { legalPlacement, placementVersion } from "./board-layout";
 import { insideProject } from "./modes";
+import { HTML_REMOVED } from "./project";
 import { projectFiles } from "./project";
 import { relocateImports } from "./tsx";
 import { privatePreviewFolder } from "./review-capture";
@@ -20,7 +21,6 @@ export const FLOWS_DIR = "design/flows";
 export const DEFAULT_SIZE: [number, number] = [402, 874];
 const GAP = 80;
 const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const PREVIEWABLE = /\.(tsx|html)$/;
 
 const str = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : undefined;
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? Math.round(v) : undefined;
@@ -33,7 +33,8 @@ export const slug = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").to
 
 function checkPage(root: string, ref: string, frame: string, errors: string[]) {
   const path = baseFile(ref);
-  if (!path.startsWith("design/") || !PREVIEWABLE.test(path)) errors.push(`frame "${frame}": page must be a project-relative design/… .tsx or .html file, got "${path}"`);
+  if (path.endsWith(".html")) errors.push(`frame "${frame}": ${path} is an HTML page. ${HTML_REMOVED}`);
+  else if (!path.startsWith("design/") || !path.endsWith(".tsx")) errors.push(`frame "${frame}": page must be a project-relative design/… .tsx file, got "${path}"`);
   // A review preview copy belongs to its batch alone: no board or stack may show it, in any spelling.
   else if (privatePreviewFolder(root, path)) errors.push(`frame "${frame}": page is a private review preview copy: ${path}`);
   else if (!existsSync(join(root, path)) || !insideProject(root, path)) errors.push(`frame "${frame}": page file not found: ${path}`);
@@ -46,7 +47,7 @@ export function nextSlot(frames: FlowFrame[], w = DEFAULT_SIZE[0]): { x: number;
 }
 
 /** `design/pages/vendas/nova-venda.tsx#venda/cliente` -> `nova-venda-venda-cliente` */
-const idBase = (page: string) => { const [f, state] = page.split("#"); return f.split("/").pop()!.replace(/\.(tsx|html)$/, "") + (state ? "-" + state : ""); };
+const idBase = (page: string) => { const [f, state] = page.split("#"); return f.split("/").pop()!.replace(/\.tsx$/, "") + (state ? "-" + state : ""); };
 
 function uniqueId(frames: { id: string }[], base: string) {
   let id = slug(base), n = 2;
@@ -244,10 +245,11 @@ export function setStates(root: string, id: string, ref: string, states: Record<
 export function movePage(root: string, from: string, to: string): { moved: boolean; flows: { id: string; frames: number }[]; importers: string[] } {
   for (const path of [from, to]) if (!path.startsWith("design/") || path.split("/").includes("..") || path.includes("#")) throw new Error(`Use project-relative design/… paths without #state, got "${path}"`);
   const source = statSync(join(root, from), { throwIfNoEntry: false }), target = existsSync(join(root, to));
-  if (source && target) throw new Error(`${to} already exists`);
+  const rebuilt = target && from.endsWith(".html") && to.endsWith(".tsx"); // an old HTML page rebuilt as React: both files exist until the user deletes the old one
+  if (source && target && !rebuilt) throw new Error(`${to} already exists`);
   if (!source && !target) throw new Error(`Neither ${from} nor ${to} exists`);
   if (source?.isDirectory()) throw new Error(`${from} is a folder: move it yourself, then run this command again to update the flows`);
-  if (source && (!PREVIEWABLE.test(to) || from.split(".").pop() !== to.split(".").pop())) throw new Error(`${to} must keep the ${from.split(".").pop()} extension`);
+  if (source && !rebuilt && (!from.endsWith(".tsx") || !to.endsWith(".tsx"))) throw new Error("Only .tsx pages can be moved, and they keep that extension");
   const files = existsSync(join(root, FLOWS_DIR)) ? readdirSync(join(root, FLOWS_DIR)).filter((f) => f.endsWith(".json")) : [];
   const parsed = files.map((f) => {
     try { return { f, raw: JSON.parse(readFileSync(join(root, FLOWS_DIR, f), "utf8")) }; }
@@ -257,13 +259,11 @@ export function movePage(root: string, from: string, to: string): { moved: boole
   const stem = from.replace(/\.tsx$/, "");
   const importers = !source || !from.endsWith(".tsx") ? [] : projectFiles(root, join(root, "design")).filter((f) => f !== from && /\.tsx?$/.test(f) &&
     [...readFileSync(join(root, f), "utf8").matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)].some((m) => join(dirname(f), m[1]).split("\\").join("/").replace(/\.tsx$/, "") === stem));
-  if (source) {
+  if (source && !rebuilt) {
     mkdirSync(dirname(join(root, to)), { recursive: true });
-    if (from.endsWith(".tsx")) {
-      const text = relocateImports(readFileSync(join(root, from), "utf8"), join(root, from), join(root, to));
-      renameSync(join(root, from), join(root, to));
-      writeFileSync(join(root, to), text);
-    } else renameSync(join(root, from), join(root, to));
+    const text = relocateImports(readFileSync(join(root, from), "utf8"), join(root, from), join(root, to));
+    renameSync(join(root, from), join(root, to));
+    writeFileSync(join(root, to), text);
   }
   const point = (page: unknown) => {
     if (typeof page !== "string") return page;
@@ -285,7 +285,7 @@ export function movePage(root: string, from: string, to: string): { moved: boole
     writeFileSync(join(root, FLOWS_DIR, f), JSON.stringify(raw, null, 2) + "\n");
     flows.push({ id: f.slice(0, -5), frames });
   }
-  return { moved: !!source, flows, importers };
+  return { moved: !!source && !rebuilt, flows, importers };
 }
 
 /** Adds a page into an existing frame's stack on a flow canvas (promoting single frames into a stack). */

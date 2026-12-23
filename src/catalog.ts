@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { components, listPages, directComponents } from "./modes";
-import { readConfig } from "./project";
-import { componentPreview, previewSaveTarget } from "./previews";
-import { previewOf } from "./render";
+import { componentPreview, previewSaveTarget, previewOf } from "./previews";
 import { tsxAnalyze, type PropField } from "./tsx";
 
 export type CatalogUsage = { page: string; direct: boolean };
@@ -24,13 +22,12 @@ export type CatalogComponent = {
   usedIn: string[];
   usages: CatalogUsage[];
 };
-export type Catalog = { mode: "react" | "html"; groups: { folder: string; components: CatalogComponent[] }[] };
+export type Catalog = { groups: { folder: string; components: CatalogComponent[] }[] };
 
 const isPage = (f: string) => /^design\/(pages|prototype)\//.test(f) && f.endsWith(".tsx");
 
-/** The Components space: every reusable React component grouped by folder. HTML projects get an empty catalog, not an error. */
+/** The Components space: every reusable React component grouped by folder. */
 export function componentCatalog(root: string): Catalog {
-  if (readConfig(root).mode !== "react") return { mode: "html", groups: [] };
   const index = components(root);
   const byAbsPath = new Map<string, string>();
   for (const [name, path] of index) byAbsPath.set(resolve(root, path), name);
@@ -90,5 +87,5 @@ export function componentCatalog(root: string): Catalog {
       usages,
     });
   }
-  return { mode: "react", groups: [...groups].map(([folder, components]) => ({ folder, components })) };
+  return { groups: [...groups].map(([folder, components]) => ({ folder, components })) };
 }

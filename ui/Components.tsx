@@ -29,7 +29,7 @@ export type CatalogComponent = {
   usedIn: string[];
   usages: CatalogUsage[];
 };
-type Catalog = { mode: "react" | "html"; groups: { folder: string; components: CatalogComponent[] }[] };
+type Catalog = { groups: { folder: string; components: CatalogComponent[] }[] };
 /** One pick on the sheet; the server keeps the same shape per viewer tab (`/__cd/selection` with `selections`). */
 export type SheetPick =
   | { kind: "component"; file: string; name: string }

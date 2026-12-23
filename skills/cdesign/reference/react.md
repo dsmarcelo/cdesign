@@ -1,4 +1,4 @@
-# React mode
+# React
 
 - Write **TSX only**, with imports, typed props and hooks. Pages in `design/pages/` and `design/prototype/` have a default export.
 - Reusable components may use named or default exports. Name the props type `NameProps` and keep a short contract in the leading JSDoc: purpose, props and defaults, states.

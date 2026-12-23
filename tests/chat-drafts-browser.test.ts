@@ -17,7 +17,7 @@ test.skipIf(!chrome)("browser: pending text and images stay with the chat they w
   const dir = mkdtempSync(join(tmpdir(), "cdesign-drafts-browser-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "codex.log");
   mkdirSync(root); mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</body></html>");
+  writeFileSync(join(root, "design/pages/Page.tsx"), "export default () => <main>\n<h1 className=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</main>;");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
@@ -40,7 +40,7 @@ test.skipIf(!chrome)("browser: pending text and images stay with the chat they w
     const cmd = (method: string, params = {}) => send(method, params, sessionId);
     const ev = async (expression: string) => { const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     await cmd("Page.enable");
-    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
+    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.tsx` });
     await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#fr').contentDocument?.querySelector('h1[data-cd-id]')"));
     const prompts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((l) => JSON.parse(l)).filter((m) => m.method === "turn/start") : [];
     const base = `http://${projectId(root)}.localhost:${port}`;

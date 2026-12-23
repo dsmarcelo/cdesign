@@ -7,8 +7,7 @@ import { instrument } from "./tsx";
 import { previewDeps } from "./deps";
 import { projectFiles, readConfig } from "./project";
 import { buildTailwind, loadTokens, hasTailwindTokens, tailwindPath } from "./tokens";
-import { componentPreview, isReactComponent } from "./previews";
-import { previewOf } from "./render";
+import { componentPreview, isReactComponent, previewOf } from "./previews";
 import { assertGeneratedCss, assertGeneratedScript, blocked } from "./generated-guard";
 import { privatePreviewFolder } from "./review-capture";
 
@@ -188,7 +187,7 @@ function lruTouch<K, V>(map: Map<K, V>, key: K): V | undefined {
 
 function tailwindIncludeSource(root: string, exporting: boolean, captureVariant?: string | null, realRoot?: string) {
   return (f: string) => {
-    if (!/\.(tsx|ts|html|css)$/.test(f)) return false;
+    if (!/\.(tsx|ts|css)$/.test(f)) return false;
     if (exporting && /\/(prototype|prototypes|previews)\//.test(f)) return false;
     if (captureVariant !== undefined && f.startsWith(VARIANT_PREFIX)) {
       return captureVariant !== null && f.startsWith(captureVariant);

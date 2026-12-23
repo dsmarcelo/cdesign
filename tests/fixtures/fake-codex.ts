@@ -27,15 +27,15 @@ async function run(text: string, id: string) {
     ? readFileSync("takes-test-mode", "utf8") : null;
   if (takesMode && (takesMode !== "repair" || text.startsWith("Repair only"))) {
     // "first" edits only the first copy, so the others come back unchanged.
-    const entries = [...text.matchAll(/Entry: (design\/prototype\/variants\/[^\n]+\.html)$/gm)].slice(0, takesMode === "first" ? 1 : undefined);
+    const entries = [...text.matchAll(/Entry: (design\/prototype\/variants\/[^\n]+\.tsx)$/gm)].slice(0, takesMode === "first" ? 1 : undefined);
     const green = text.startsWith("Repair only") ? 100 : text.includes('"combineWith":"design') ? 140 : 67;
     for (const [i, [, entry]] of entries.entries())
-      writeFileSync(entry, readFileSync(entry, "utf8") + `\n<!-- fixture staged work ${i + 1} --><style>body{background:rgb(${i * 42},${green},120)}</style>`);
+      writeFileSync(entry, readFileSync(entry, "utf8") + `\ndocument.documentElement.style.background = "rgb(${i * 42},${green},120)"; // fixture staged work ${i + 1}`);
   }
   note("turn/started", { threadId: thr, turn: { id, status: "inProgress", items: [] } });
   if (text.split("\n\n", 1)[0].includes("edit")) writeFileSync("fake-agent-edit.txt", "edited by fake codex " + Date.now());
-  // "design-edit" / "design-revert" swap a heading in design/pages/Page.html, so tests can watch the preview reload (a reversible design edit)
-  if (/design-(edit|revert)/.test(text)) { const f = "design/pages/Page.html", html = readFileSync(f, "utf8"); writeFileSync(f, text.includes("design-edit") ? html.replace(">Hi<", ">Edited<") : html.replace(">Edited<", ">Hi<")); }
+  // "design-edit" / "design-revert" swap a heading in design/pages/Page.tsx, so tests can watch the preview reload (a reversible design edit)
+  if (/design-(edit|revert)/.test(text)) { const f = "design/pages/Page.tsx", source = readFileSync(f, "utf8"); writeFileSync(f, text.includes("design-edit") ? source.replace(">Hi<", ">Edited<") : source.replace(">Edited<", ">Hi<")); }
   const patchMatch = text.match(/patch:([^\s]+)/);
   if (patchMatch) {
     const paths = patchMatch[1].split(",").filter(Boolean);
@@ -111,14 +111,10 @@ async function review(text: string, id: string, sandbox?: { type?: string; netwo
     const copies = JSON.parse(text.split("Copies JSON:\n")[1]);
     result = { copies: copies.flatMap((c: any) => {
       const [entry] = c.files;
-      if (mode === "outside") return [{ copy: c.copy, files: [{ path: "design/pages/Other.html", content: "<p>outside</p>" }] }];
+      if (mode === "outside") return [{ copy: c.copy, files: [{ path: "design/pages/Other.tsx", content: "export default () => <p>outside</p>;" }] }];
       if (!["all", "first", "repair"].includes(mode) || (mode === "first" && (c.copy !== 1 || repair))) return [];
       const color = `rgb(${(c.copy - 1) * 42},${repair ? 100 : 67},120)`;
-      // TSX copies get a module-level style change; HTML copies a comment and a style element.
-      const change = entry.path.endsWith(".tsx")
-        ? (mode === "repair" && !repair ? `\n// fixture invisible edit` : `\ndocument.documentElement.style.background = "${color}"; // fixture staged work ${c.copy}`)
-        : mode === "repair" && !repair ? `\n<!-- fixture invisible edit -->`
-        : `\n<!-- fixture staged work ${c.copy} --><style>body{background:${color}}</style>`;
+      const change = mode === "repair" && !repair ? `\n// fixture invisible edit` : `\ndocument.documentElement.style.background = "${color}"; // fixture staged work ${c.copy}`;
       return [{ copy: c.copy, files: [{ path: entry.path, content: entry.content + change }] }];
     }) };
   }
@@ -148,17 +144,17 @@ async function review(text: string, id: string, sandbox?: { type?: string; netwo
   } else if (text.includes("Captured evidence JSON:")) {
     const raw = JSON.parse(text.split("Captured evidence JSON:\n")[1]);
     for (const f of raw.manifest) {
-      if (f.id === "html" && text.includes("Test two previews")) {
+      if (f.id === "first" && text.includes("Test two previews")) {
         for (const n of [1, 2]) result.push({ frameId: f.id, kind: "structural", evidence: "Order step " + n + " is unclear.", impact: "Slower ordering.",
           correction: "Restructure order step " + n, priority: 6 - n, verification: "Check order step " + n + ".", relatedFrameIds: [] });
         continue;
       }
-      if ((f.id === "html" || f.id === "page") && text.includes("Test structural preview")) {
+      if ((f.id === "first" || f.id === "page") && text.includes("Test structural preview")) {
         result.push({ frameId: f.id, kind: "structural", evidence: "The action is hard to find.", impact: "Slower ordering.",
           correction: "Group the order actions", priority: 5, verification: "Check the order controls together.", relatedFrameIds: [] });
         continue;
       }
-      if (f.id === "html") {
+      if (f.id === "first") {
         const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "First");
         if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "First button has weak contrast.", impact: "Hard to read the primary action.",
           correction: "Improve First button contrast", verification: "First turns red while Second keeps its original style.",
@@ -170,7 +166,7 @@ async function review(text: string, id: string, sandbox?: { type?: string; netwo
           impact: "People can miss the open menu.", correction: "Emphasize the open menu action", verification: "Focus exactly the open action after scrolling.",
           priority: 4, relatedFrameIds: [], operation: { scope: "element", changes: [{ prop: "font-weight", value: "700" }] } });
       }
-      if (f.id === "html" && result.length) result.push({ ...result[0], elementId: "unknown" });
+      if (f.id === "first" && result.length) result.push({ ...result[0], elementId: "unknown" });
       if (f.id === "linked") {
         const node = f.nodes.find((n: any) => n.tag === "button" && n.text === "Pick");
         if (node) result.push({ frameId: f.id, elementId: node.id, evidence: "The button color is weak.",

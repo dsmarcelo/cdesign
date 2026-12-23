@@ -1,9 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { isPreview, previewOf } from "./render";
 import { tsxInfo } from "./tsx";
 
 export const GENERATED_PREVIEW_MARKER = "// @cdesign-generated-preview";
+
+export const isPreview = (name: string) => name.endsWith(".preview.tsx");
+/** `x/Button.tsx` -> `x/previews/Button.preview.tsx` */
+export const previewOf = (rel: string) => rel.replace(/(^|\/)([^/]+)\.tsx$/, "$1previews/$2.preview.tsx");
+/** `x/previews/Button.preview.tsx` -> `x/Button.tsx` */
+export const sourceOfPreview = (rel: string) => rel.replace(/(^|\/)previews\/([^/]+)\.preview\.tsx$/, "$1$2.tsx");
 
 export const isReactComponent = (file: string) => /^design\/(components|features)\//.test(file) && file.endsWith(".tsx")
   && !file.includes("/previews/") && !isPreview(file) && !file.split("/").pop()!.startsWith("_");

@@ -11,7 +11,7 @@ const packaged = process.argv.includes("--packaged") ? process.argv[process.argv
 const sandbox = mkdtempSync(join(tmpdir(), "cdesign-smoke-"));
 const project = join(sandbox, "proj");
 mkdirSync(join(project, "design", "prototype"), { recursive: true });
-writeFileSync(join(project, "design", "prototype", "index.html"), "<!doctype html><title>x</title><h1>hi</h1>");
+writeFileSync(join(project, "design", "prototype", "Home.tsx"), "export default () => <h1>hi</h1>;");
 
 const env: Record<string, string | undefined> = {
   ...process.env,

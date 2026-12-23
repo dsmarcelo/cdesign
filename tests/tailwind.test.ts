@@ -11,7 +11,7 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "cdesign-tailwind-"));
   roots.push(root);
   mkdirSync(join(root, "design"), {recursive: true});
-  configure(root, {mode: "react", tailwind: true});
+  configure(root, {tailwind: true});
   return root;
 }
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, {recursive: true, force: true})));
@@ -146,7 +146,7 @@ ${many}
   const jsonRoot = mkdtempSync(join(tmpdir(), "cdesign-tok-json-"));
   roots.push(jsonRoot);
   mkdirSync(join(jsonRoot, "design"), { recursive: true });
-  configure(jsonRoot, { mode: "html", tailwind: false });
+  configure(jsonRoot, { tailwind: false });
   tokens.init(jsonRoot);
   tokens.set(jsonRoot, "color/ink", { light: "#111111", dark: "#fafafa", usage: "Main body copy" });
 

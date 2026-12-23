@@ -80,7 +80,7 @@ export function StackViewer({
 
   const safeIdx = Math.min(index, items.length - 1);
   const active = items[safeIdx];
-  const stackTitle = frame.title || frame.page.split("#")[0].split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
+  const stackTitle = frame.title || frame.page.split("#")[0].split("/").pop()?.replace(/\.tsx$/, "") || frame.id;
   const activeLabel = itemTitle(active, safeIdx);
   const canCompareOriginal = !!frame.originalPage && active.page !== frame.originalPage;
   const canReplaceOriginal = canCompareOriginal && !!onReplaceOriginal && isVariant(active.page);

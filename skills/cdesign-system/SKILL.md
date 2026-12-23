@@ -7,7 +7,7 @@ description: Establish, document or maintain a cdesign design system, its source
 Inspect the existing system and relevant implementation before proposing rules. Capture the user's established identity; do not impose a font, palette, component style or directory taxonomy from another app.
 
 ## Discover authority
-Use `cdesign context` and `context find <topic>` to locate maintained guidance. Read `design-system#overview` and relevant sections. Read `design/cdesign.json` for mode and styling. Inspect shared setup (`design/tailwind.css` with Tailwind on, otherwise `design/styles.css` for React and `design/_head.html` for HTML), token usages via `tokens search`, component contracts and representative previews as needed.
+Use `cdesign context` and `context find <topic>` to locate maintained guidance. Read `design-system#overview` and relevant sections. Read `design/cdesign.json` to see whether Tailwind is on. Inspect shared setup (`design/tailwind.css` with Tailwind on, otherwise `design/styles.css`), token usages via `tokens search`, component contracts and representative previews as needed.
 
 Record which source governs tokens, shared behavior and visual decisions. When app components, design-tool libraries, exported mockups and prototypes disagree, record the conflict and freshness; do not overwrite newer decisions by importing an older reference. Link existing product/domain documentation rather than copying it.
 
@@ -15,8 +15,8 @@ Record which source governs tokens, shared behavior and visual decisions. When a
 - Keep `design/design-system.md` a short entry point: identity, universal constraints, source authority and links to focused guidance. Put essential rules before the first `##` so `design-system#overview` retrieves them together.
 - Split substantial guidance into `design/foundations/*.md` (semantic color, typography, geometry, interaction) and `design/patterns/*.md` (forms, shells, feedback) when useful. Keep tightly coupled rules together, including responsive sizing and composition. Do not create empty topic files.
 - Give each rule one canonical home and link it elsewhere. Prose explains token meaning and application; exact values live in design/tailwind.css for Tailwind projects, or tokens.json for plain CSS projects.
-- Keep concise component contracts in leading JSDoc for React TSX, with typed `NameProps`, or leading HTML comments for HTML mode: `Purpose:`, `Props:` with defaults and supported values, `Slots:`, plus relevant states, accessibility and dependencies. Extraction can find typed props/defaults and imports in TSX, or template props and slots in HTML but cannot infer the full API or behavior.
-- Prefer same-file named `Preview` exports for React component examples, covering supported variants, sizes and interactive states. Separate default-export `previews/Name.preview.tsx` files remain supported for larger showcases or preview-only dependencies. Inline previews take precedence when opening a component; HTML preview conventions are unchanged.
+- Keep concise component contracts in leading JSDoc, with typed `NameProps`: `Purpose:`, `Props:` with defaults and supported values, plus relevant states, accessibility and dependencies. Extraction can find typed props, defaults and imports, but cannot infer the full API or behavior.
+- Prefer same-file named `Preview` exports for component examples, covering supported variants, sizes and interactive states. Separate default-export `previews/Name.preview.tsx` files remain supported for larger showcases or preview-only dependencies. Inline previews take precedence when opening a component.
 - Add longer Markdown guidance beside a component family only when it conveys decisions that the header/source does not. Avoid a duplicate Markdown API for every component.
 - Label preferred examples, supported alternatives, experiments and imported references in linked guidance. Do not infer preference from version numbers or modification time. `design/reference/`, `design/references/`, `exported-ds/`, vendor runtimes and previews are excluded from guidance discovery; document pointers and authority in maintained Markdown outside them.
 - Use relative Markdown links for maintained documents and examples. `cdesign check` checks local file targets; it does not validate heading anchors or prove semantic agreement.
@@ -28,6 +28,6 @@ When a monolithic file becomes hard to navigate, move existing sections without 
 
 Run `cdesign check --render`; review relevant rendered states and sizes. Check contract vs implementation where behavior changed. Report source conflicts or unsupported checks instead of claiming the system is fully verified.
 
-For HTML ↔ React conversion, read `cdesign skills get cdesign-convert`. Changing the project configuration does not migrate source.
+To rebuild HTML pages or components as React, read `cdesign skills get cdesign-convert`.
 
 With Tailwind on, read `cdesign skills get cdesign/tailwind` before changing tokens or styles.

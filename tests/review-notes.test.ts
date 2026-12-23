@@ -20,14 +20,14 @@ const decide = (t: ReturnType<typeof setup>, id: string, f: { id: string; revisi
 const apply = (t: ReturnType<typeof setup>, id: string) => t.review.apply("http://unused", id, {});
 
 test("page hints and component occurrences decide which elements a note means", () => {
-  expect(noteOnPage({ file: page, cdId: "1:7" }, "other.html")).toBe(true); // saved without a hint
-  expect(noteOnPage({ file: page, cdId: "1:7", page }, page + "#dialog")).toBe(false); // saved on the default state
-  expect(noteOnPage({ file: page, cdId: "1:7", page: page + "#dialog" }, page + "#dialog")).toBe(true);
-  expect(noteOnPage({ file: page, cdId: "1:7", page: page + "#dialog" }, page)).toBe(false);
-  expect(noteOnPage({ file: page, cdId: "1:7", page: "b.html" }, page)).toBe(false);
-  const node = { file: page, cdId: "1:7", uses: ["a:1:1"] };
-  expect(noteOnNode({ file: page, cdId: "1:7" }, node)).toBe(true);
-  expect(noteOnNode({ file: page, cdId: "1:7", uses: ["a:2:1"] }, node)).toBe(false);
+  expect(noteOnPage({ file: page, cdId: "2:7" }, "other.tsx")).toBe(true); // saved without a hint
+  expect(noteOnPage({ file: page, cdId: "2:7", page }, page + "#dialog")).toBe(false); // saved on the default state
+  expect(noteOnPage({ file: page, cdId: "2:7", page: page + "#dialog" }, page + "#dialog")).toBe(true);
+  expect(noteOnPage({ file: page, cdId: "2:7", page: page + "#dialog" }, page)).toBe(false);
+  expect(noteOnPage({ file: page, cdId: "2:7", page: "b.tsx" }, page)).toBe(false);
+  const node = { file: page, cdId: "2:7", uses: ["a:1:1"] };
+  expect(noteOnNode({ file: page, cdId: "2:7" }, node)).toBe(true);
+  expect(noteOnNode({ file: page, cdId: "2:7", uses: ["a:2:1"] }, node)).toBe(false);
 });
 
 test("only draft notes start a review; duplicate Start resumes and another scope is refused", async () => {
@@ -56,7 +56,7 @@ test("accept keeps a note open until apply succeeds", async () => {
   const accepted = decide(t, s.id, s.findings[0], "accepted");
   expect(accepted.notes![0].outcome).toBe("accepted");
   expect(t.stored("a").status).toBe("draft");
-  fs.writeFileSync(join(t.root, page), source + "<!-- changed -->");
+  fs.writeFileSync(join(t.root, page), source + "// changed");
   await expect(apply(t, s.id)).rejects.toThrow("source changed");
   expect(t.stored("a").status).toBe("draft");
   fs.writeFileSync(join(t.root, page), source);
@@ -67,7 +67,7 @@ test("accept keeps a note open until apply succeeds", async () => {
 test("a note with several changes resolves only when each is applied or rejected", async () => {
   const t = setup();
   t.note("a");
-  t.note("b", { cdId: "1:32" });
+  t.note("b", { cdId: "2:32" });
   t.reply = [finding({ noteIds: ["a"] }), finding({ noteIds: ["a"], correction: "Also make it bold", operation: undefined }),
     finding({ elementId: paragraph, noteIds: ["b"], correction: "Fix the body" })];
   const s = await run(t, ["a", "b"]);
@@ -84,7 +84,7 @@ test("a note with several changes resolves only when each is applied or rejected
 test("rejection resolves only at End review and can be reset before", async () => {
   const t = setup();
   t.note("a");
-  t.note("skipped", { cdId: "1:32" });
+  t.note("skipped", { cdId: "2:32" });
   t.reply = [finding({ noteIds: ["a"] }), finding({ elementId: paragraph, noteIds: ["skipped"] })];
   const s = await run(t, ["a", "skipped"]);
   const f = s.findings.find((x) => x.elementId === button)!;
@@ -102,7 +102,7 @@ test("rejection resolves only at End review and can be reset before", async () =
 test("unaddressed, edited and off-element notes stay open and are released", async () => {
   const t = setup();
   t.note("a");
-  t.note("ignored", { cdId: "1:32" });
+  t.note("ignored", { cdId: "2:32" });
   t.note("gone", { cdId: "9:9" });
   t.reply = [finding({ noteIds: ["a"] }), finding({ noteIds: ["ignored"] })]; // the second points at the wrong element
   const s = await run(t, ["a", "ignored", "gone"]);
@@ -116,7 +116,7 @@ test("unaddressed, edited and off-element notes stay open and are released", asy
 });
 
 test("a note whose saved target changed is not resolved or handed off", async () => {
-  for (const change of [{ cdId: "1:32" }, { uses: ["x:1:1"] }, { page }, { createdAt: "2000-01-01T00:00:00.000Z" }]) {
+  for (const change of [{ cdId: "2:32" }, { uses: ["x:1:1"] }, { page }, { createdAt: "2000-01-01T00:00:00.000Z" }]) {
     const t = setup();
     t.note("a");
     t.reply = [finding({ noteIds: ["a"] })];
@@ -144,7 +144,7 @@ test("a restarted daemon keeps the review and its notes; handoff names them with
   expect(t.stored("a").status).toBe("draft");
 });
 
-const other = "design/pages/Other.html";
+const other = "design/pages/Other.tsx";
 /** A flow with the default state, two states of the page and an unrelated page; returns the frames each capture saw. */
 function multiFrame(t: ReturnType<typeof setup>, onlyInState = false) {
   fs.writeFileSync(join(t.root, other), "<main><h1>Other</h1></main>");
@@ -159,8 +159,8 @@ function multiFrame(t: ReturnType<typeof setup>, onlyInState = false) {
     seen.push(`${frame.id}@${frame.w}`);
     const shows = !onlyInState || frame.page.endsWith("#done");
     return { ...frame, issues: [], inputs: new Map(), nodes: frame.page.startsWith(other) ? [] : [
-      ...(shows ? [{ id: button + frame.id, file: page, cdId: "1:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } }] : []),
-      { id: paragraph + frame.id, file: page, cdId: "1:32", uses: [], tag: "p", text: "Body", styles: { color: "#111111" } },
+      ...(shows ? [{ id: button + frame.id, file: page, cdId: "2:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } }] : []),
+      { id: paragraph + frame.id, file: page, cdId: "2:32", uses: [], tag: "p", text: "Body", styles: { color: "#111111" } },
     ] };
   };
   return seen;
@@ -207,9 +207,9 @@ test("a note saved on a state reviews that state; a note missing from the defaul
 test("a note's tiers follow its outermost call site, and only a page absent from the flow falls back to every frame", () => {
   const frames = [{ page }, { page: page + "#dialog" }, { page: other }];
   const tiers = (note: Parameters<typeof noteTiers>[0]) => noteTiers(note, frames).map((tier) => tier.map((f) => f.page));
-  expect(tiers({ file: "design/components/card.html", cdId: "2:1", uses: [`${other}:3:5`] })).toEqual([[other]]);
-  expect(tiers({ file: page, cdId: "1:7", page: page + "#dialog" })).toEqual([[page + "#dialog"], [page]]);
-  expect(tiers({ file: "design/components/card.html", cdId: "2:1" })).toEqual([[page, page + "#dialog", other]]);
+  expect(tiers({ file: "design/components/Card.tsx", cdId: "2:1", uses: [`${other}:3:5`] })).toEqual([[other]]);
+  expect(tiers({ file: page, cdId: "2:7", page: page + "#dialog" })).toEqual([[page + "#dialog"], [page]]);
+  expect(tiers({ file: "design/components/Card.tsx", cdId: "2:1" })).toEqual([[page, page + "#dialog", other]]);
 });
 
 test("review replies: fenced or prose-wrapped findings parse; refusals and errors fail with the reply quoted", async () => {

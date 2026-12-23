@@ -1,6 +1,6 @@
 ---
 name: cdesign
-description: Prototype React TSX or HTML interfaces with cdesign components, flows, viewer selections, screenshots, interaction checks and element comments.
+description: Prototype React TSX interfaces with cdesign components, flows, viewer selections, screenshots, interaction checks and element comments.
 ---
 # Working with cdesign
 
@@ -36,7 +36,9 @@ Finish with `cdesign check --render <page>` for each page you changed, or `cdesi
 - `design/pages/<feature>/`: screens. `design/prototype/<name>/`: experiments; ask before promoting one unless the user already said so.
 - `design/components/{ui,shared,layout}/`: reusable components. `design/features/<feature>/`: components of one feature.
 - `design/flows/<id>.json`: one canvas tab each. Use the `flows` commands instead of editing it.
-- `design/cdesign.json`: the mode (`react` or `html`) and whether Tailwind is on. Do not change it to convert files.
+- `design/cdesign.json`: whether Tailwind is on.
+
+Pages and components are always React TSX. cdesign does not render `.html` files.
 
 Reuse existing folders and components before adding new ones.
 
@@ -47,9 +49,8 @@ Comments from the chat arrive in the prompt. An agent outside the viewer runs `c
 ## Read when it applies
 
 - `cdesign skills get cdesign/react`: writing TSX pages, components and previews.
-- `cdesign skills get cdesign/html`: projects in HTML mode.
 - `cdesign skills get cdesign/tailwind`: tokens, themes and styling with Tailwind on.
 - `cdesign skills get cdesign/flows`: boards, stacks, and page states in the URL hash.
 - `cdesign skills get cdesign/generation`: only when a prompt assigns you variant folders.
-- `cdesign skills get cdesign-system`, `cdesign-review`, `cdesign-convert`: building a design system, reviewing a screen, converting between HTML and React.
+- `cdesign skills get cdesign-system`, `cdesign-review`, `cdesign-convert`: building a design system, reviewing a screen, rebuilding old HTML pages as React.
 - `cdesign skills get impeccable`: design craft for a new screen, a redesign or a polish pass. Its references are topics too, such as `impeccable/polish`.

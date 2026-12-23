@@ -10,12 +10,11 @@ import { imageFile } from "./chat-images";
 import { contactSheets, findBrowser, screenshot } from "./shot";
 import { parseSteps } from "./act";
 import { renderFindings } from "./render-check";
-import { previewOf, sourceOfPreview } from "./render";
-import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
+import { components as componentIndex, listPages, tsxInfo } from "./modes";
 import { relocateImports } from "./tsx";
-import { componentPreview } from "./previews";
+import { componentPreview, previewOf } from "./previews";
 import { diagnose, reportText } from "./diagnose";
-import { setup, readConfig, type SetupOptions } from "./project";
+import { HTML_REMOVED, htmlSources, setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
 import { listFlows, readFlow, newFlow, flowText, addFrame, stackFrame, removeFrame, setFrame, setStates, movePage, baseFile, pageFlowNote, FLOWS_DIR } from "./flows";
@@ -31,12 +30,14 @@ const flag = (n: string) => {
 };
 
 function setupOptions(): SetupOptions {
-  const hasMode = rest.includes("--mode"), mode = flag("--mode");
-  if (hasMode && mode !== "react" && mode !== "html") throw new Error("--mode must be react or html");
+  // --mode react still parses: older instructions and scripts pass it
+  const mode = flag("--mode");
+  if (mode === "html") throw new Error("HTML mode was removed: cdesign pages are React TSX. To rebuild HTML pages, see `cdesign skills get cdesign-convert`.");
+  if (mode && mode !== "react") throw new Error("--mode must be react");
   const yes = rest.includes("--tailwind"), no = rest.includes("--no-tailwind");
   if (yes && no) throw new Error("Choose --tailwind or --no-tailwind");
   for (const f of ["--tailwind", "--no-tailwind"]) { const i = rest.indexOf(f); if (i >= 0) rest.splice(i, 1); }
-  return { ...(mode ? { mode: mode as "react" | "html" } : {}), ...(yes || no ? { tailwind: yes } : {}) };
+  return yes || no ? { tailwind: yes } : {};
 }
 
 // ---------- skills (bundled only: they explain how to use cdesign) ----------
@@ -98,7 +99,7 @@ function printContext(root: string) {
   const ds = join(root, "design", "design-system.md");
   console.log("=== DESIGN SYSTEM (design/design-system.md: source of truth, keep it in sync with every change) ===");
   console.log(existsSync(ds) ? readFileSync(ds, "utf8").trim() + "\n" : "missing. Run `cdesign init` to scaffold design/, then create the design system with the design-system skill.\n");
-  const comps2 = [...componentIndex(root)].map(([n, p]) => `${readConfig(root).mode === "react" ? n : `<c-${n}>`} -> ${p}`);
+  const comps2 = [...componentIndex(root)].map(([n, p]) => `${n} -> ${p}`);
   show("Prototype components", comps2.map((x) => "  " + x));
   if (hasTokens) console.log(tk.digest(root));
   console.log("=== PROJECT CONTEXT (reuse these, do not invent new tokens/components) ===");
@@ -106,7 +107,7 @@ function printContext(root: string) {
   show("Tailwind config", tw);
   show("Components", comps);
   show("Pages / routes", pages);
-  show("Prototypes in progress (design/prototype/)", files.filter((f) => f.startsWith("design/prototype/") && /\.(html|tsx)$/.test(f) && !f.includes("/_")));
+  show("Prototypes in progress (design/prototype/)", files.filter((f) => f.startsWith("design/prototype/") && f.endsWith(".tsx") && !f.includes("/_")));
   show("Preview entries", listPages(root));
 }
 
@@ -436,7 +437,9 @@ switch (cmd) {
     const scaffolded = !existsSync(join(root, "design", "design-system.md"));
     const config = await setup(root, options);
     const reg = await register(root, port); // scaffolds design/ when missing
-    console.log(`mode: ${config.mode}; Tailwind CSS: ${config.tailwind ? "enabled" : "disabled"}`);
+    console.log(`React TSX; Tailwind CSS: ${config.tailwind ? "enabled" : "disabled"}`);
+    const html = htmlSources(root);
+    if (html.length) console.log(`${html.length} HTML ${html.length === 1 ? "file is" : "files are"} not shown (${html.slice(0, 3).join(", ")}${html.length > 3 ? ", …" : ""}). ${HTML_REMOVED}`);
     if (scaffolded) console.log("(design/ did not exist: scaffolded it. Create the design system next.)");
     try { rmSync(join(dataDir(root), "server.json")); } catch { /* legacy per-project server file */ }
     const desktop = readDesktopInfo();
@@ -611,7 +614,7 @@ ${now}`);
     break;
   }
   case "shot": {
-    // cdesign shot [page.html] [--selector css | --selected] [--responsive | --width 1280] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
+    // cdesign shot [page.tsx] [--selector css | --selected] [--responsive | --width 1280] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
     const bool = (n: string) => { const i = rest.indexOf(n); if (i >= 0) rest.splice(i, 1); return i >= 0; };
     const inspect = bool("--inspect"), compare = bool("--compare"), nodes = bool("--nodes"), height = +(flag("--height") ?? 900);
     const selected = bool("--selected"), full = bool("--full"), asJson = bool("--json"), responsive = bool("--responsive");
@@ -672,7 +675,7 @@ ${now}`);
       /** A pick on the Components sheet has no open page: shoot the preview of the file it belongs to. */
       file ??= cur.file ?? (selected ? cur.selection?.file : undefined);
     }
-    if (!file) fail("No page given and none open in the viewer. Pass a page, e.g. `cdesign shot design/prototype/home.html`.");
+    if (!file) fail("No page given and none open in the viewer. Pass a page, e.g. `cdesign shot design/pages/Home.tsx`.");
     // `page.tsx#venda/cliente` shoots the page with that URL state (a dialog or sheet open), like a flow step does.
     const [base, state] = [file!.split("#")[0], file!.split("#").slice(1).join("#")];
     const url = `http://${reg.id}.localhost:${reg.port}/p/${encodeURI(base)}?raw=1${state ? "#" + state : ""}`;
@@ -820,15 +823,12 @@ flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdes
     const options = setupOptions();
     const root = resolve(rest[0] ?? ".");
     const config = await setup(root, options);
-    console.log(`mode: ${config.mode}; Tailwind CSS: ${config.tailwind ? "enabled" : "disabled"}`);
+    console.log(`React TSX; Tailwind CSS: ${config.tailwind ? "enabled" : "disabled"}`);
     const put = (rel: string, body: string) => {
       const f = join(root, rel);
       if (existsSync(f)) return console.log(`exists  ${rel}`);
       mkdirSync(join(f, ".."), { recursive: true });
-      if (rel === "design/design-system.md" && config.mode === "react") {
-        body = body.replace(/## Components[\s\S]*?## Prototypes/, `## Components\nTSX only: React components in \`design/components/<ui|shared|layout>/\` and \`design/features/<feature>/\`. Add a named \`Preview\` export in each component file; opening it renders the examples, not the reusable component without props. Separate default-export entries at \`previews/<Name>.preview.tsx\` remain supported for larger showcases. Inline previews take precedence. Use imports, typed Props and children/named props. Document contracts in leading JSDoc. Shared styles: \`design/styles.css\`; tokens: \`design/tokens.css\`. Tailwind CSS is ${config.tailwind ? "enabled" : "disabled"}.\n\n## Prototypes`);
-      }
-      if (rel === "design/design-system.md" && config.tailwind) body = body.replace(/Shared styles:.*?Tailwind CSS is enabled\./, "Style components with Tailwind utilities in TSX. Shared tokens and themes live in \x60design/tailwind.css\x60. Use complete utility strings and variant maps; do not create a CSS file for each component.").replace(/Source of truth:.*?Do not list tokens here; document rules for using them\./, "Source of truth: \x60design/tailwind.css\x60. Edit its @theme tokens and theme rules directly; query with \x60cdesign tokens search|show\x60. Document token usage rules here.");
+      if (rel === "design/design-system.md" && config.tailwind) body = body.replace(/Shared styles:.*?Tailwind CSS is disabled\./, "Style components with Tailwind utilities in TSX. Shared tokens and themes live in \x60design/tailwind.css\x60. Use complete utility strings and variant maps; do not create a CSS file for each component.").replace(/Source of truth:.*?Do not list tokens here; document rules for using them\./, "Source of truth: \x60design/tailwind.css\x60. Edit its @theme tokens and theme rules directly; query with \x60cdesign tokens search|show\x60. Document token usage rules here.");
       writeFileSync(f, body);
       console.log(`created ${rel}`);
     };
@@ -848,8 +848,7 @@ Add focused documents under \`design/foundations/\` or \`design/patterns/\` when
 ${folderGuidance}
 
 ## Components
-Files in \`design/components/<ui|shared|layout>/\` and \`design/features/<feature>/\`, each with a \`previews/<name>.preview.html\` in a \`previews/\` folder beside it. Used as \`<c-name prop="x">children</c-name>\`.
-Document short contracts in leading HTML comments: purpose, props/defaults, slots, states and dependencies. \`cdesign context get component/<name>\` returns the contract without CSS or page source. Put longer family guidance beside related components only when needed; link shared rules rather than repeating them.
+React components (TSX only) in \`design/components/<ui|shared|layout>/\` and \`design/features/<feature>/\`, with typed props and a named \`Preview\` export that shows their variants and states. Larger showcases can use \`previews/<Name>.preview.tsx\` with a default export. Document contracts in leading JSDoc: purpose, props and defaults, states and dependencies; \`cdesign context get component/<Name>\` returns them. Shared styles: \`design/styles.css\`; tokens: \`design/tokens.css\`. Tailwind CSS is disabled.
 
 ## Prototypes
 Work in progress lives in \`design/prototype/\`. When one is done, ask the user whether to move it to \`components/\`, \`features/\` or \`pages/\`.
@@ -860,12 +859,7 @@ Update the canonical topic when a shared rule or contract changes; update affect
     if (config.tailwind) console.log(tk.initTailwind(root));
     else if (existsSync(join(root, "design/tokens.json"))) console.log("exists  design/tokens.json");
     else console.log(tk.init(root));
-    put("design/_head.html", `<!-- injected into every prototype's <head>: tokens, fonts, Tailwind, resets -->
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
-`);
-    if (config.mode === "react" && !config.tailwind) put("design/styles.css", "/* Shared React styles. Tokens are loaded by cdesign. */\nbody { margin: 0; font-family: system-ui, sans-serif; }\n");
+    if (!config.tailwind) put("design/styles.css", "/* Shared styles. Tokens are loaded by cdesign. */\nbody { margin: 0; font-family: system-ui, sans-serif; }\n");
     mkdirSync(join(root, "design/pages"), { recursive: true });
     for (const d of ["components/ui", "components/shared", "components/layout", "features", "prototype"]) mkdirSync(join(root, "design", d), { recursive: true });
     break;
@@ -880,11 +874,11 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
     const only = asFile ? relative(root, asFile).split(sep).join("/") : undefined;
     const dir = join(root, "design");
     if (fix && existsSync(dir))
-      for (const f of walk(dir, root).filter((f) => /\.preview\.(html|tsx)$/.test(f) && !/(^|\/)previews\//.test(f))) {
-        const to = previewOf(f.replace(/\.preview\.(html|tsx)$/, ".$1"));
+      for (const f of walk(dir, root).filter((f) => f.endsWith(".preview.tsx") && !/(^|\/)previews\//.test(f))) {
+        const to = previewOf(f.replace(/\.preview\.tsx$/, ".tsx"));
         if (existsSync(join(root, to))) continue;
         mkdirSync(dirname(join(root, to)), { recursive: true });
-        if (f.endsWith(".tsx")) writeFileSync(join(root, f), relocateImports(readFileSync(join(root, f), "utf8"), join(root, f), join(root, to)));
+        writeFileSync(join(root, f), relocateImports(readFileSync(join(root, f), "utf8"), join(root, f), join(root, to)));
         renameSync(join(root, f), join(root, to));
         console[rest.includes("--json") ? "error" : "log"](`moved   ${f} -> ${to}`);
       }

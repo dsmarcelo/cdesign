@@ -5,8 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import ts from "typescript";
 import { parse, serialize } from "parse5";
 import { projectFiles, readConfig, configPath } from "./project";
-import { buildReact, tailwindCss } from "./react";
-import { renderPage } from "./render";
+import { buildReact } from "./react";
 import { ensureDataDir } from "./store";
 
 export type WebsiteOptions = { name: string; start: string; pages?: string[]; unlisted?: boolean };
@@ -17,7 +16,7 @@ export function websiteName(value: string) {
   return value;
 }
 export function websitePages(root: string) {
-  return projectFiles(root, join(root, "design/pages")).filter(f => /\.(html|tsx)$/.test(f) && !forbidden(f) && !basename(f).startsWith("_") && !f.includes(".preview."));
+  return projectFiles(root, join(root, "design/pages")).filter(f => f.endsWith(".tsx") && !forbidden(f) && !basename(f).startsWith("_") && !f.includes(".preview."));
 }
 export function websiteDefaults(root: string) {
   const pages = websitePages(root), saved = readConfig(root).website;
@@ -115,7 +114,7 @@ export async function exportWebsite(root: string, options: WebsiteOptions, desti
   if (!pages.includes(options.start)) throw new Error("Starting page must be one of the selected pages");
   const routes: Record<string, string> = {}, seen = new Set<string>();
   for (const file of pages) {
-    const slug = file.slice("design/pages/".length).replace(/\.(tsx|html)$/, "");
+    const slug = file.slice("design/pages/".length).replace(/\.tsx$/, "");
     if (!slug.split('/').every(p => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(p))) throw new Error(`Unsupported page route: ${file}`);
     const route = `/${options.name}/${slug}/`;
     if (seen.has(route.toLowerCase())) throw new Error(`Duplicate website route: ${slug}`);
@@ -176,35 +175,25 @@ export async function exportWebsite(root: string, options: WebsiteOptions, desti
   };
   try {
     for (const file of pages) {
-      let html: string;
-      if (file.endsWith(".tsx")) {
-        const prefix = `/${options.name}/assets/${createHash('sha256').update(file).digest('hex').slice(0,12)}/`;
-        const transform = async (source: string, sourceFile: string) => {
-          const ast = ts.createSourceFile(sourceFile, source, ts.ScriptTarget.Latest, true, sourceFile.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-          const edits: {start:number;end:number;value:string}[] = [];
-          const visit = async (n: ts.Node): Promise<void> => {
-            if (ts.isJsxAttribute(n) && ['src','href','poster'].includes(n.name.getText(ast)) && n.initializer) {
-              const value = ts.isStringLiteral(n.initializer) ? n.initializer : ts.isJsxExpression(n.initializer) && n.initializer.expression && ts.isStringLiteral(n.initializer.expression) ? n.initializer.expression : undefined;
-              if (value) edits.push({start:value.getStart(ast),end:value.end,value:JSON.stringify(await asset(value.text,sourceFile))});
-            }
-            const children: ts.Node[] = []; n.forEachChild(c=>{children.push(c);});
-            for (const c of children) await visit(c);
-          };
-          await visit(ast);
-          for (const e of edits.sort((a,b)=>b.start-a.start)) source=source.slice(0,e.start)+e.value+source.slice(e.end);
-          return exportSource(source,sourceFile);
+      const prefix = `/${options.name}/assets/${createHash('sha256').update(file).digest('hex').slice(0,12)}/`;
+      const transform = async (source: string, sourceFile: string) => {
+        const ast = ts.createSourceFile(sourceFile, source, ts.ScriptTarget.Latest, true, sourceFile.endsWith('tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+        const edits: {start:number;end:number;value:string}[] = [];
+        const visit = async (n: ts.Node): Promise<void> => {
+          if (ts.isJsxAttribute(n) && ['src','href','poster'].includes(n.name.getText(ast)) && n.initializer) {
+            const value = ts.isStringLiteral(n.initializer) ? n.initializer : ts.isJsxExpression(n.initializer) && n.initializer.expression && ts.isStringLiteral(n.initializer.expression) ? n.initializer.expression : undefined;
+            if (value) edits.push({start:value.getStart(ast),end:value.end,value:JSON.stringify(await asset(value.text,sourceFile))});
+          }
+          const children: ts.Node[] = []; n.forEachChild(c=>{children.push(c);});
+          for (const c of children) await visit(c);
         };
-        const bundle = await buildReact(root, file, {prefix, transform, validate}); html = bundle.html;
-        for (const [url, blob] of bundle.assets) await put(url, url.endsWith('.css') ? await cssAssets(await blob.text(), file) : blob);
-      } else {
-        html = renderPage(root, file, true);
-        if (/<div[^>]*style="padding:8px;border:1px dashed #dc2626[^>]*>(Missing component:|Component cycle:)/.test(html)) throw new Error(`Cannot export ${file}: missing or cyclic HTML component`);
-        if (readConfig(root).tailwind) {
-          const url = `/${options.name}/assets/tailwind.css`; await put(url, await cssAssets(await tailwindCss(root, [], "", true), "design/tailwind.css"));
-          html = html.replace('</head>', `<link rel="stylesheet" href="${url}"></head>`);
-        }
-      }
-      const doc: any = parse(html);
+        await visit(ast);
+        for (const e of edits.sort((a,b)=>b.start-a.start)) source=source.slice(0,e.start)+e.value+source.slice(e.end);
+        return exportSource(source,sourceFile);
+      };
+      const bundle = await buildReact(root, file, {prefix, transform, validate});
+      for (const [url, blob] of bundle.assets) await put(url, url.endsWith('.css') ? await cssAssets(await blob.text(), file) : blob);
+      const doc: any = parse(bundle.html);
       const walk = async (n: any): Promise<void> => {
         const source = n.attrs?.find((a: any) => a.name === 'data-cd-file')?.value ?? file;
         if (forbidden(source)) throw new Error(`Excluded export dependency: ${source}`);
@@ -220,7 +209,7 @@ export async function exportWebsite(root: string, options: WebsiteOptions, desti
         for (const c of n.childNodes ?? []) await walk(c);
       };
       await walk(doc);
-      html = serialize(doc).replace('<head>', `<head>${options.unlisted ? '<meta name="robots" content="noindex,nofollow">' : ''}<script>${navigationRuntime(manifest, file)}</script>${options.unlisted ? sharedStatePicker(file, frames) : ''}`);
+      const html = serialize(doc).replace('<head>', `<head>${options.unlisted ? '<meta name="robots" content="noindex,nofollow">' : ''}<script>${navigationRuntime(manifest, file)}</script>${options.unlisted ? sharedStatePicker(file, frames) : ''}`);
       await put(routes[file] + 'index.html', html);
       if (file === options.start) await put(`/${options.name}/index.html`, html);
     }

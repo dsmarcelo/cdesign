@@ -8,9 +8,9 @@ const cases = [
   { id: "order", task: "Place a repeat order without losing delivery details", w: 390, h: 844,
     body: "<h1>Market Street</h1><p>Open until 20:00 · Delivery in 30–45 minutes</p><h2>Last delivery</h2><p>2 sourdough loaves · $14</p><button>Order again</button> <button>Browse products</button>" },
   { id: "pipeline", task: "Identify overdue deals and schedule a follow-up", w: 1280, h: 800,
-    body: "<h1>Sales pipeline</h1><p>3 opportunities · $23,000</p><table><tr><th>Account<th>Stage<th>Value<th>Next step" +
+    body: "<h1>Sales pipeline</h1><p>3 opportunities · $23,000</p><table><tbody><tr><th>Account</th><th>Stage</th><th>Value</th><th>Next step</th><th></th></tr>" +
       ["North|Proposal|$8,000|Overdue", "West|Won|$12,000|Complete", "Central|Trial|$3,000|Tomorrow"].map(row =>
-        "<tr>" + row.split("|").map(cell => "<td>" + cell).join("") + "<td><button>Schedule</button>").join("") + "</table>" },
+        "<tr>" + row.split("|").map(cell => `<td>${cell}</td>`).join("") + "<td><button>Schedule</button></td></tr>").join("") + "</tbody></table>" },
   { id: "booking", task: "Book an available time and verify the selected slot", w: 768, h: 1024,
     body: "<h1>Studio booking</h1><p>Photography · 60 min · $90</p><h2>Friday 19 June</h2><button disabled>09:00</button> <button>11:30</button> <button>16:00</button>" },
 ];
@@ -21,15 +21,21 @@ if (!dir) {
   const put = (file: string, data: string) => writeFileSync(join(root, file), data);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   mkdirSync(join(root, "design/flows"));
-  put("design/cdesign.json", JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  put("design/cdesign.json", JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   put("design/design-system.md", "# Product samples\nKeep every label, price and disabled state. Use accessible controls.");
   for (const { id, w, h, task, body } of cases) {
-    const page = "design/pages/" + id + ".html";
-    put(page, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${id}</title>
-<style>body{font:16px system-ui;margin:20px}td,th,button{padding:10px}button{font:inherit}</style></head>
-<body><main>${body}<p role="status"></p></main><script>
-document.addEventListener('click',e=>{if(e.target.matches('button'))document.querySelector('[role=status]').textContent='Selected '+(e.target.closest('tr')?.cells[0]?.textContent??'')+' '+e.target.textContent})
-</script></body></html>`);
+    const page = "design/pages/" + id + ".tsx";
+    put(page, `import { useState, type MouseEvent } from "react";
+const css = "body{font:16px system-ui;margin:20px}td,th,button{padding:10px}button{font:inherit}";
+export default function Page() {
+  const [status, setStatus] = useState("");
+  const pick = (e: MouseEvent) => {
+    const button = (e.target as Element).closest("button");
+    if (button) setStatus("Selected " + (button.closest("tr")?.cells[0]?.textContent ?? "") + " " + button.textContent);
+  };
+  return <main onClick={pick}><style>{css}</style>${body}<p role="status">{status}</p></main>;
+}
+`);
     put(`design/flows/${id}.json`, JSON.stringify({ title: task, frames: [{ id, page, w, h, x: 0, y: 0 }] }));
   }
   console.log(root);

@@ -6,7 +6,7 @@ import { chromePath, launchBrowser, makeFixture, startDaemon, until } from "./vi
 const chrome = chromePath();
 
 test.skipIf(!chrome)("browser: keyboard setup from an empty folder to a first preview, in browser and desktop", async () => {
-  const f = makeFixture({ mode: "html" });
+  const f = makeFixture();
   const empty = join(f.dir, "empty folder"), native = join(f.dir, "native");
   mkdirSync(empty); mkdirSync(join(native, "design"), { recursive: true });
   writeFileSync(join(native, "design/cdesign.json"), "{}");
@@ -40,7 +40,7 @@ test.skipIf(!chrome)("browser: keyboard setup from an empty folder to a first pr
     await type(empty); // corrected in place
     await enter();
     await wait(`${submit}.textContent === 'Create project'`);
-    expect(await b.ev("[...document.querySelectorAll('#setup-dialog input:checked')].length")).toBe(2);
+    expect(await b.ev("[...document.querySelectorAll('#setup-dialog input:checked')].length")).toBe(1);
     const shot = process.env.CDESIGN_SETUP_SHOTS;
     if (shot) writeFileSync(join(shot, "setup-new.png"), await b.screenshot());
     await b.ev("document.querySelector('#setup-dialog button[type=button]').click()");

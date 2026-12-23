@@ -33,11 +33,11 @@ test("a generated capture reads only allowed design files and the React and Tail
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-guard-"));
   roots.push(root);
   fs.mkdirSync(join(root, "design/pages"), { recursive: true });
-  fs.writeFileSync(join(root, "design/pages/A.html"), "<main>A</main>");
+  fs.writeFileSync(join(root, "design/pages/A.tsx"), "<main>A</main>");
   fs.writeFileSync(join(root, "design/notes.txt"), "not a dependency");
-  const generated = beginReviewCapture(root, undefined, undefined, (file) => file === "design/pages/A.html");
+  const generated = beginReviewCapture(root, undefined, undefined, (file) => file === "design/pages/A.tsx");
   try {
-    expect(generated.capture.read("design/pages/A.html")!.toString()).toBe("<main>A</main>");
+    expect(generated.capture.read("design/pages/A.tsx")!.toString()).toBe("<main>A</main>");
     expect(() => generated.capture.read("design/notes.txt")).toThrow(GENERATED_BLOCKED);
     expect(generated.capture.readBundleInput(join(modules, "react/index.js"))).toBeUndefined();
     expect(() => generated.capture.readBundleInput(join(modules, "typescript/package.json"))).toThrow(GENERATED_BLOCKED);

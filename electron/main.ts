@@ -440,7 +440,7 @@ async function runSmokeTest(win: BrowserWindow): Promise<void> {
   const reg = (await (await fetch(`http://127.0.0.1:${port}/__cd/projects`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ root: process.env.CDESIGN_SMOKE_PROJECT, mode: "html" }),
+    body: JSON.stringify({ root: process.env.CDESIGN_SMOKE_PROJECT }),
   })).json()) as { url?: string; error?: string };
   if (!reg.url) throw new Error(`Could not register the smoke project: ${reg.error}`);
 

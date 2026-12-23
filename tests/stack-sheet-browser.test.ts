@@ -7,7 +7,7 @@ import { chromePath, launchBrowser, makeFixture, startDaemon, until } from "./vi
 const chrome = chromePath();
 
 test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the bottom bar", async () => {
-  const f = makeFixture({ mode: "react" });
+  const f = makeFixture({});
   const put = (file: string, body: string) => { mkdirSync(dirname(join(f.root, file)), { recursive: true }); writeFileSync(join(f.root, file), body); };
   const page = (name: string) => `export default function Cart() { return <main><h1>${name}</h1></main>; }\n`;
   const flowFile = join(f.root, "design/flows/shop.json");

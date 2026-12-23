@@ -6,10 +6,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { guidanceFiles } from "./context";
 import { listFlows } from "./flows";
-import { adapter, components as componentIndex, listPages, tsxInfo } from "./modes";
-import { componentPreview } from "./previews";
-import { projectFiles, readConfig } from "./project";
-import { previewOf, sourceOfPreview } from "./render";
+import { buildErrors, components as componentIndex, listPages, tsxInfo } from "./modes";
+import { componentPreview, previewOf, sourceOfPreview } from "./previews";
+import { HTML_REMOVED, htmlSources, projectFiles, readConfig } from "./project";
 import { findBrowser } from "./shot";
 import * as tk from "./tokens";
 
@@ -38,16 +37,15 @@ export async function diagnose(root: string, only?: string, rendered?: { pages: 
   const add = (severity: Severity, message: string, fix: string, path?: string) => found.push({ severity, message, fix, ...(path ? { path } : {}) });
   const failed = (e: unknown, fix: string, path?: string) => add("error", `${path ? `${path}: ` : ""}${(e as Error).message}`, fix, path);
 
-  let reactMode: boolean;
-  try { reactMode = readConfig(root).mode === "react"; }
+  try { readConfig(root); }
   catch (e) {
-    // every other check depends on the mode, so nothing else can be judged yet
+    // every other check depends on it, so nothing else can be judged yet
     failed(e, 'Correct or delete the file; it looks like {"version": 1, "mode": "react", "tailwind": true}.', "design/cdesign.json");
     return report(found); // applies to every file
   }
 
   const dir = join(root, "design");
-  const files = projectFiles(root, dir).filter((f) => (reactMode ? /\.(tsx|css)$/ : /\.(html|css)$/).test(f));
+  const files = projectFiles(root, dir).filter((f) => /\.(tsx|css)$/.test(f));
   const read = (f: string) => readFileSync(join(root, f), "utf8");
   const md = existsSync(join(dir, "design-system.md")) ? read("design/design-system.md") : "";
   if (!md) add("error", "design/design-system.md is missing", "Run `cdesign init` in the project folder.", "design/design-system.md");
@@ -56,10 +54,12 @@ export async function diagnose(root: string, only?: string, rendered?: { pages: 
     const pages = listPages(root), ran = new Set(rendered?.pages);
     // one page needs only its own build; a shared file can break any page
     const build = (only && pages.includes(only) ? [only] : pages).filter((p) => !ran.has(p));
-    for (const problem of await adapter(root).diagnostics(root, build))
+    for (const problem of await buildErrors(root, build))
       add("error", problem, "Open the file and fix the reported import or syntax; `cdesign shot <page>` confirms it renders.", /^(design\/[^\s:]+)/.exec(problem)?.[1]);
     if (existsSync(dir) && !pages.length) add("info", "no pages yet", "Ask your agent to design one, or use Create a first page in the viewer.");
   } catch (e) { failed(e, "Fix the reported file, then run the check again."); }
+
+  for (const f of htmlSources(root)) add("warning", `${f} is not shown: HTML pages are no longer supported`, "Rebuild it as React TSX (`cdesign skills get cdesign-convert`), or delete it.", f);
 
   try {
     for (const flow of listFlows(root))
@@ -81,7 +81,7 @@ export async function diagnose(root: string, only?: string, rendered?: { pages: 
       hasTokens = tk.hasTailwindTokens(root) || tk.loadTokens(root) !== null;
       if (hasTokens) {
         for (const w of tk.tokenWarnings(root)) add("warning", w, "Document the token's usage, then `cdesign tokens build` if tokens.css is stale.");
-        for (const f of files.filter((f) => /\.(html|tsx)$/.test(f)))
+        for (const f of files.filter((f) => f.endsWith(".tsx")))
           for (const w of tk.hardcoded(f, read(f))) add("warning", w, "Replace the literal value with a token.", f);
       }
     } catch (e) { failed(e, "Fix the token file.", "design/tokens.json"); }
@@ -91,16 +91,14 @@ export async function diagnose(root: string, only?: string, rendered?: { pages: 
     const idx = componentIndex(root, dups);
     for (const n of new Set(dups)) add("warning", `component name "${n}" is used by more than one file`, "Rename one of the files.");
     for (const f of files) {
-      if (!/\.preview\.(html|tsx)$/.test(f)) continue;
+      if (!/\.preview\.tsx$/.test(f)) continue;
       if (!/(^|\/)previews\//.test(f)) add("warning", `${f} must live in a previews/ folder (run \`cdesign check --fix\`)`, "Run `cdesign check --fix`.", f);
       else if (!existsSync(join(root, sourceOfPreview(f)))) add("warning", `${f} has no ${sourceOfPreview(f)}`, "Delete the preview or restore its component.", f);
     }
-    for (const f of files.filter((f) => !reactMode && f.endsWith(".html")))
-      for (const m of read(f).matchAll(/<c-([\w-]+)/g)) if (!idx.has(m[1])) add("error", `<c-${m[1]}> used in ${f} has no component file`, `Add design/components/**/${m[1]}.html or remove the tag.`, f);
     for (const [n, rel] of idx) {
-      if (reactMode ? !componentPreview(root, rel) : !existsSync(join(root, previewOf(rel))))
-        add("warning", `component "${n}" has no ${reactMode ? `named Preview export or ${previewOf(rel)}` : previewOf(rel)}`, "Add the preview so the component can be seen on its own.", rel);
-      const contract = rel.endsWith(".tsx") ? !!tsxInfo(read(rel), rel).header : /^\s*<!--[\s\S]*?\b(?:props|slots|purpose|contract)\s*:/i.test(read(rel));
+      if (!componentPreview(root, rel))
+        add("warning", `component "${n}" has no named Preview export or ${previewOf(rel)}`, "Add the preview so the component can be seen on its own.", rel);
+      const contract = !!tsxInfo(read(rel), rel).header;
       if (md && !documented.includes(n) && !contract) add("warning", `component "${n}" needs a header contract or design guidance`, "Add a short leading comment describing purpose and props.", rel);
     }
     for (const doc of docs) {

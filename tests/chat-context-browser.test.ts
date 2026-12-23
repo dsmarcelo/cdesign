@@ -17,7 +17,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
   const dir = mkdtempSync(join(tmpdir(), "cdesign-ctx-browser-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "codex.log");
   mkdirSync(root); mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</body></html>");
+  writeFileSync(join(root, "design/pages/Page.tsx"), "export default () => <main>\n<h1 className=\"t\">Hi</h1>\n<p>Body</p>\n<em>Foot</em>\n</main>;");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`); chmodSync(join(bin, "codex"), 0o755);
   writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "claude"), 0o755); // Claude unusable: new chats would prefer it over the fake Codex
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CODEX_LOG: log }, stdout: "ignore", stderr: "pipe" });
@@ -40,7 +40,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const cmd = (method: string, params = {}) => send(method, params, sessionId);
     const ev = async (expression: string) => { const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     await cmd("Page.enable");
-    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
+    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.tsx` });
     await until(() => ev("!!document.querySelector('#chat textarea') && !!document.querySelector('#fr').contentDocument?.querySelector('h1[data-cd-id]')"));
     /** Visual evidence for the reviewer when CDESIGN_SHOTS names a folder. */
     const shot = async (name: string) => { const out = process.env.CDESIGN_SHOTS; if (!out) return; const { data } = await cmd("Page.captureScreenshot", { format: "png" }); writeFileSync(join(out, name), Buffer.from(data, "base64")); };
@@ -49,7 +49,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     // the open page is listed on its own chip; nothing selected yet is fine
     await Bun.sleep(1200);
     expect(await chips()).toEqual([]);
-    expect(await ev("document.querySelector('.cc-chip.pg')?.textContent")).toBe("Page.html");
+    expect(await ev("document.querySelector('.cc-chip.pg')?.textContent")).toBe("Page.tsx");
 
     // select the heading in the preview: a blue element chip shows tag and text
     await ev("document.querySelector('#sel').click()");
@@ -63,7 +63,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
 
     // A project-wide comment update from outside this tab stays a draft and is counted in one purple chip.
     const base = `http://${projectId(root)}.localhost:${port}`;
-    const made = await (await fetch(`${base}/__cd/comments`, { method: "POST", body: JSON.stringify({ file: "design/pages/Page.html", cdId: "2:1", selector: "h1.t", text: "Larger heading" }) })).json() as any;
+    const made = await (await fetch(`${base}/__cd/comments`, { method: "POST", body: JSON.stringify({ file: "design/pages/Page.tsx", cdId: "2:1", selector: "h1.t", text: "Larger heading" }) })).json() as any;
     await until(async () => (await chips()).includes("cm:1 comment"));
     expect((await (await fetch(`${base}/__cd/comments`)).json() as any[]).find((c) => c.id === made.id).status).toBe("draft");
 
@@ -90,8 +90,8 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const delivered = (await comments()).find((c) => c.text === "design-edit now");
     const prompt = prompts()[0].params.input[0].text as string;
     expect(prompt).toStartWith("Please do these");
-    expect(prompt).toContain(`Comment ${delivered.id} on design/pages/Page.html at 2:1`);
-    expect(prompt).toContain(`Comment ${made.id} on design/pages/Page.html at 2:1`);
+    expect(prompt).toContain(`Comment ${delivered.id} on design/pages/Page.tsx at 2:1`);
+    expect(prompt).toContain(`Comment ${made.id} on design/pages/Page.tsx at 2:1`);
     expect(prompt).toContain(`cdesign resolve ${made.id} ${delivered.id}`);
     expect((await comments()).map((c) => c.status)).toEqual(["sent", "sent"]);
     await until(() => ev("document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent==='Edited'"));
@@ -154,7 +154,7 @@ test.skipIf(!chrome)("browser: comments stack in the composer, Send delivers the
     const fourth = prompts()[3].params.input[0].text as string;
     expect(fourth).toStartWith("which one");
     expect(fourth.match(/Selected element/g)).toHaveLength(1);
-    expect(fourth).toContain("design/pages/Page.html at 3:1 <p>");
+    expect(fourth).toContain("design/pages/Page.tsx at 3:1 <p>");
     expect(fourth).not.toContain("at 2:1 <h1>");
     expect(((await (await fetch(`${base}/__cd/page`)).json()) as any).selection?.cdId).toBe("3:1");
     await until(async () => !(await (await fetch(`${base}/__cd/chat`)).json() as any).busy);
