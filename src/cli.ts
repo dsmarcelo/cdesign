@@ -42,14 +42,26 @@ function setupOptions(): SetupOptions {
 // ---------- skills (bundled only: they explain how to use cdesign) ----------
 function printSkills(name?: string) {
   const dir = skillsDir();
-  if (name && !readdirSync(dir).includes(name)) throw new Error(`Unknown skill: ${name}`);
-  for (const d of readdirSync(dir)) {
+  /** `cdesign/flows` -> skills/cdesign/reference/flows.md: detail a skill points to instead of carrying it. */
+  const topics = (skill: string) => {
+    const folder = join(dir, skill, "reference");
+    return existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".md")).map((f) => `${skill}/${f.slice(0, -3)}`).sort() : [];
+  };
+  if (name?.includes("/")) {
+    const [skill, topic] = name.split("/"), known = readdirSync(dir).includes(skill) ? topics(skill) : [];
+    if (!known.includes(name)) fail(`Unknown topic: ${name}.${known.length ? ` Topics: ${known.join(", ")}` : ""}`);
+    console.log(readFileSync(join(dir, skill, "reference", `${topic}.md`), "utf8").trim());
+    return;
+  }
+  if (name && !readdirSync(dir).includes(name)) fail(`Unknown skill: ${name}. Run \`cdesign skills\` for the list.`);
+  for (const d of readdirSync(dir).sort()) {
     const f = join(dir, d, "SKILL.md");
     if (!existsSync(f)) continue;
     const body = readFileSync(f, "utf8").replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
     if (!name) {
       const description = readFileSync(f, "utf8").match(/^description:\s*(.+)$/m)?.[1] ?? d;
       console.log(`${d}: ${description}\n  Read: cdesign skills get ${d}`);
+      if (topics(d).length) console.log(`  Topics: ${topics(d).join(", ")}`);
       continue;
     }
     if (d !== name) continue;
@@ -559,7 +571,10 @@ Needs ngrok installed and authenticated (\`ngrok config add-authtoken <token>\`)
     const root = findRoot();
     const batch = readComments(root).filter((c) => c.status === "queued" || c.status === "sent");
     if (!batch.length) {
-      console.log("No comments sent. The user sends a batch with the Send button in the viewer; ask them to do that, then run `cdesign review` again.");
+      const drafts = readComments(root).filter((c) => c.status === "draft").length;
+      console.log(drafts
+        ? `No comments sent, but ${drafts} ${drafts === 1 ? "is" : "are"} saved as draft. If the user asked you to apply their comments, read them with \`cdesign comments\`, apply them and resolve their ids. Otherwise leave them: they may still be writing.`
+        : "No comments sent or saved in this project.");
       break;
     }
     const ids = new Set(batch.map((c) => c.id));
@@ -781,7 +796,7 @@ cdesign flows states <id> <frame-id> "=Default" "error=Error" | --clear
                                                       the states its selector offers (hash without #, then the label)
 cdesign flows mv <old-page> <new-page>                 move a page file and update every flow that shows it
 cdesign flows rm <id> <frame-id|page>                  take a frame off the canvas (the page file stays)
-flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdesign skills get cdesign\` > Flows`);
+flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdesign skills get cdesign/flows\``);
     } catch (e) { fail((e as Error).message); }
     break;
   }

@@ -27,6 +27,8 @@ These references were written for the Impeccable CLI, which is not installed. Tr
 
 cdesign rules win over this skill: React+Tailwind or HTML per `design/cdesign.json`, complete Tailwind class strings, tokens via `design/tailwind.css`/`tokens`, component previews, `cdesign check`.
 
+Without file access to this skill, read a reference with `cdesign skills get impeccable/<name>`, for example `impeccable/polish`.
+
 ## Setup
 
 1. Load cdesign context as above (once per session).

@@ -9,11 +9,13 @@ const CLI = join(import.meta.dir, "cli.ts");
 
 const INSTRUCTIONS = `cdesign is a local viewer for React (TSX) and HTML UI prototypes inside \`design/\`, with element-level comments from the user.
 Use it whenever the user mentions cdesign, asks to design, prototype or mock up UI, or asks you to apply design comments.
-Prototyping only: work ONLY inside \`design/\` — never edit the real app outside \`design/\`, and do NOT run app tests, linters, typechecks, builds, or dev servers (cdesign compiles and live-reloads \`design/\` directly). Focus on designing.
-Start with \`open\`: it scaffolds design/ if missing and returns compact directions and the current target. Use \`context\` to find relevant guidance and component contracts; do not load all documents. Use \`run\` with "skills get cdesign" for the usage guide, "skills get cdesign-system" to build/maintain a system, or "skills get cdesign-review" for a review. For HTML/React conversion, read "skills get cdesign-convert". New projects default to React with Tailwind CSS; existing projects keep their mode.
-When the user is vague about location ("this page", "change this", "here", "this button"), call \`page\` before asking anything: it returns the page open in the viewer and the element the user selected with the pointer tool. \`open\` reuses the shared viewer process (one for all projects, chosen by the folder you run in), so never ask the user for a localhost link.
-Never read design/tokens.json directly (it is huge); query it with \`run\` ("tokens search <words>").
-Flows (boards and stacks): the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. After creating a new page, always put it on the right board with \`flows\` (\`action: "add"\` to add a new frame, or \`action: "stack"\` with \`frame\` to add a variation into an existing frame's stack). In the viewer's stack view, the user can Iterate, Add to board (keep as a separate variant frame), Replace original (overwrite canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off a board — removing a variant from all boards deletes its folder automatically. For meaningful same-page states like loading, errors or dialogs, call \`flows\` with \`action: "states"\` and {"": "Default", "error": "Error"} (hashes without #, including the frame's own). The canvas provides the selector. Omit it on ordinary pages. Implement each hash on page load and verify with screenshots. Read "skills get cdesign" > Flows for the file format.`;
+Work only inside \`design/\`: never edit the real app, and do not run its tests, linters, typechecks, builds or dev servers. cdesign compiles and live-reloads \`design/\` itself.
+1. Start with \`open\`: it scaffolds design/ if missing and returns directions and the current page. It reuses one viewer for all projects, so never ask for a localhost link.
+2. For "this page", "here" or "this button", call \`page\` before asking: it returns the open page and the selected element.
+3. Find guidance and component contracts with \`context\`, and tokens with \`run\` ("tokens search <words>"). Never read design/tokens.json; it is huge.
+4. Put every new page on a board with \`flows\` ("add", or "stack" for a variation). Show dialogs, errors and other states on their page through its URL hash, then list them with "states".
+5. Look at the result with \`screenshot\` (\`responsive\`, or \`flow\` for a whole flow), try interactions with \`act\`, and finish with \`run\` ("check --render <page>").
+Usage guide: \`run\` ("skills get cdesign"). It names the topics and skills for flows, React, HTML, Tailwind, design systems, reviews and conversion; read only the one you need.`;
 
 /** Every tool is a thin wrapper over the CLI, run in the project the agent was started in. */
 async function run(args: string[]) {
@@ -144,7 +146,7 @@ const tools = [
   },
   {
     name: "review",
-    description: "Return the batch of comments the user sent from the viewer (Send button). Apply every one, then call resolve with all the ids.",
+    description: "Return the batch of comments the user sent from the viewer (its Feedback panel). Apply every one, then call resolve with all the ids.",
     inputSchema: { type: "object", properties: {} },
   },
   {

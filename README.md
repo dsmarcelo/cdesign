@@ -75,7 +75,7 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `init [dir]` | Scaffold the `design/` structure |
 | `tokens <sub>` | Search, show, set, remove, build and export tokens |
 | `check [dir\|file] [--render] [--fix] [--json]` | Works from any folder of the project; a file limits the report to it. Diagnose configuration, page builds, flow references, previews, tokens and documentation. Each finding has a severity (`error`, `warning`, `info`) and a recovery step; errors and warnings exit 1, `info` (missing browser or agent CLI) does not. `--render` also opens every page and flow state in Chrome and reports runtime errors, empty pages, broken images, sideways scroll and `#state`s that render like the plain page. The viewer shows the results without `--render` under **Check project** |
-| `skills [get <name>]` | List available skills, or read one |
+| `skills [get <name[/topic]>]` | List available skills and their topics, or read one |
 | `context [list\|find <words>\|get <id>\|for <path>\|component <name>] [--offset n]` | Discover guidance, read a topic/contract, map dependencies or list component usage and preview paths. `--full` opts into legacy inventories |
 | `serve [dir] [--port n]` | Run the viewer in the foreground (it normally starts by itself) |
 
@@ -334,9 +334,11 @@ Components are plain HTML fragments under `components/` or `features/`, resolved
 
 `cdesign skills` lists bundled skills without loading their bodies:
 
-- `cdesign skills get cdesign`: component syntax, viewer, comments and screenshots.
+- `cdesign skills get cdesign`: the working loop, screenshots, checks and comments. Its topics hold the detail: `cdesign/react`, `cdesign/html`, `cdesign/tailwind`, `cdesign/flows` and `cdesign/generation`.
 - `cdesign skills get cdesign-system`: establish source authority and maintain focused guidance/contracts.
 - `cdesign skills get cdesign-review`: review alignment, responsive behavior, accessibility and preview coverage.
+- `cdesign skills get cdesign-convert`: convert between HTML and React.
+- `cdesign skills get impeccable`: design craft, with topics such as `impeccable/polish`.
 
 These teach workflows, not an app-specific visual style. Nothing is installed per project.
 

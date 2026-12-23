@@ -17,7 +17,7 @@ Capture the source at matching desktop/tablet/mobile widths (`cdesign shot --res
 - Convert fragments into PascalCase React components and typed `NameProps`. Preserve defaults from `{{prop|default}}`, permitted values, states and leading contracts as JSDoc. Use a default export for page and `.preview.tsx` entry files.
 - Replace `<c-name>` with imports and React component calls. Convert the default slot to `children` and named slots to typed `ReactNode` props. Preserve fallback content and component variants.
 - Translate attributes (`className`, `htmlFor`, boolean properties, SVG attributes), inline style strings to style objects, and DOM scripts/event handlers to React state, callbacks, refs and effects. Preserve cleanup and accessibility. Avoid direct DOM mutation of React-managed content.
-- Move shared `_head.html` styles and fonts into `design/styles.css` or appropriate imports; preserve applicable metadata and script dependencies deliberately. The React renderer loads tokens and shared styles; `_head.html` is HTML-only.
+- Move shared `_head.html` styles and fonts into `design/tailwind.css` (Tailwind on) or `design/styles.css`, or appropriate imports; preserve applicable metadata and script dependencies deliberately. The React renderer loads tokens and shared styles; `_head.html` is HTML-only.
 - Prefer a named `Preview` export in each component file with the same variants, sizes and interactive states. Use a separate default-export `previews/Name.preview.tsx` for larger showcases or heavy preview-only dependencies; both formats are supported. Reuse semantic tokens and local assets. Never copy generated `data-cd-*` attributes.
 
 ## React TSX → cdesign HTML
@@ -32,14 +32,8 @@ Capture the source at matching desktop/tablet/mobile widths (`cdesign shot --res
 
 Retain Tailwind utilities when enabled in the target; cdesign compiles them locally. When disabled, replace utilities with equivalent CSS, including responsive, hover, focus and dark states. Keep semantic token variables instead of baking current token values into styles. Preserve CSS order and asset URLs.
 
-Run `cdesign check` in the target staging project. Compare before/after screenshots at identical widths/themes and exercise the recorded interactions in a browser; screenshots alone do not verify behavior. Fix discrepancies before calling the conversion complete. If a check cannot run, explicitly report what remains unverified and preserve the original configuration/files.
+Run `cdesign check --render` in the target staging project. Compare before/after screenshots at identical widths/themes and repeat the recorded interactions with `cdesign act`; screenshots alone do not verify behavior. Fix discrepancies before calling the conversion complete. If a check cannot run, explicitly report what remains unverified and preserve the original configuration/files.
 
 Copy verified target files back without overwriting existing targets; update imports, preview paths, maintained guidance and contracts. For a whole-project conversion, set `design/cdesign.json` to the target mode and requested Tailwind preference only after this verification, then reopen and rerun checks/screenshots. Retain original files unless their removal was authorized. Report converted targets, any adaptations, unresolved portions and validation performed. Generated annotations belong to the renderer, not authored source.
 
-## Tailwind source and component styling
-
-When Tailwind is enabled, `design/tailwind.css` is the canonical, editable Tailwind v4 entry. Define shared tokens in `@theme` and theme overrides in this file. Query with `cdesign tokens search|show`; edit the stylesheet directly. Do not maintain a parallel tokens.json source. Run `cdesign init` to migrate a legacy JSON project once; an existing tailwind.css is preserved.
-
-Style components with utilities in TSX (or HTML), keeping complete literal class strings in variant and size maps. Do not create a paired CSS file for each component or recreate utilities as semantic CSS selectors. Add custom CSS only for a specific need utilities cannot reasonably express; keep shared rules in the root stylesheet. No CDN runtime or host Tailwind installation is required. Plain CSS projects retain tokens.json and generated tokens.css.
-
-Document each semantic token’s purpose in a CSS comment immediately before its declaration in `design/tailwind.css` (and typography purpose before `@utility type-*`). Include intended surfaces/states, pairings and restrictions. `tokens search|show` searches and returns these notes; theme overrides inherit the base description unless documented separately. Broader usage rules belong in linked foundations/patterns guidance. Before removing legacy token files, verify migration preserved values, light/dark themes, usage notes and typography contracts. Existing root stylesheets are never overwritten: reconcile missing notes manually against the legacy source.
+With Tailwind on, read `cdesign skills get cdesign/tailwind` before changing tokens or styles.

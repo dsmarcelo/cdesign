@@ -7,7 +7,7 @@ description: Establish, document or maintain a cdesign design system, its source
 Inspect the existing system and relevant implementation before proposing rules. Capture the user's established identity; do not impose a font, palette, component style or directory taxonomy from another app.
 
 ## Discover authority
-Use `cdesign context` and `context find <topic>` to locate maintained guidance. Read `design-system#overview` and relevant sections. Read `design/cdesign.json` for mode and styling. Inspect shared setup (`design/styles.css` for React; `design/_head.html` for HTML), token usages via `tokens search`, component contracts and representative previews as needed.
+Use `cdesign context` and `context find <topic>` to locate maintained guidance. Read `design-system#overview` and relevant sections. Read `design/cdesign.json` for mode and styling. Inspect shared setup (`design/tailwind.css` with Tailwind on, otherwise `design/styles.css` for React and `design/_head.html` for HTML), token usages via `tokens search`, component contracts and representative previews as needed.
 
 Record which source governs tokens, shared behavior and visual decisions. When app components, design-tool libraries, exported mockups and prototypes disagree, record the conflict and freshness; do not overwrite newer decisions by importing an older reference. Link existing product/domain documentation rather than copying it.
 
@@ -26,14 +26,8 @@ When a shared rule, token meaning or component contract changes, update its cano
 
 When a monolithic file becomes hard to navigate, move existing sections without changing their meaning, update inbound links and retain a short entry point. Heading-based retrieval already supports old files, so migration is not a prerequisite for ordinary UI work. Never silently migrate unrelated app files while working on another task.
 
-Run `cdesign check`; review relevant rendered states and sizes. Check contract vs implementation where behavior changed. Report source conflicts or unsupported checks instead of claiming the system is fully verified.
+Run `cdesign check --render`; review relevant rendered states and sizes. Check contract vs implementation where behavior changed. Report source conflicts or unsupported checks instead of claiming the system is fully verified.
 
 For HTML ↔ React conversion, read `cdesign skills get cdesign-convert`. Changing the project configuration does not migrate source.
 
-## Tailwind source and component styling
-
-When Tailwind is enabled, `design/tailwind.css` is the canonical, editable Tailwind v4 entry. Define shared tokens in `@theme` and theme overrides in this file. Query with `cdesign tokens search|show`; edit the stylesheet directly. Do not maintain a parallel tokens.json source. Run `cdesign init` to migrate a legacy JSON project once; an existing tailwind.css is preserved.
-
-Style components with utilities in TSX (or HTML), keeping complete literal class strings in variant and size maps. Do not create a paired CSS file for each component or recreate utilities as semantic CSS selectors. Add custom CSS only for a specific need utilities cannot reasonably express; keep shared rules in the root stylesheet. No CDN runtime or host Tailwind installation is required. Plain CSS projects retain tokens.json and generated tokens.css.
-
-Document each semantic token’s purpose in a CSS comment immediately before its declaration in `design/tailwind.css` (and typography purpose before `@utility type-*`). Include intended surfaces/states, pairings and restrictions. `tokens search|show` searches and returns these notes; theme overrides inherit the base description unless documented separately. Broader usage rules belong in linked foundations/patterns guidance. Before removing legacy token files, verify migration preserved values, light/dark themes, usage notes and typography contracts. Existing root stylesheets are never overwritten: reconcile missing notes manually against the legacy source.
+With Tailwind on, read `cdesign skills get cdesign/tailwind` before changing tokens or styles.

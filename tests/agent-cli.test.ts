@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELP, checkFlags, nearest, usageOf } from "../src/usage";
+import { startup } from "../src/context";
 import { cli } from "./viewer-harness";
 
 const dirs: string[] = [];
@@ -78,3 +79,26 @@ test("usage lines are the source of the accepted flags", () => {
   }
   expect(HELP).toContain("cdesign [command]");
 });
+
+test("skill topics can be read, and every topic the guidance names exists", () => {
+  const { run } = project();
+  const list = run(["skills"]).out;
+  const topics = [...list.matchAll(/Topics: (.+)/g)].flatMap((m) => m[1].split(", "));
+  expect(topics).toContain("cdesign/flows");
+  expect(run(["skills", "get", "cdesign/flows"]).out).toStartWith("# Flows");
+  expect(run(["skills", "get", "cdesign/flow"])).toMatchObject({ code: 1, err: expect.stringContaining("cdesign/flows") });
+  expect(run(["skills", "get", "../src"]).code).toBe(1);
+  const skills = [...list.matchAll(/skills get ([\w-]+)$/gm)].map((m) => m[1]);
+  const guidance = [startup(), ...skills.map((s) => run(["skills", "get", s]).out)].join("\n");
+  const named = [...guidance.matchAll(/skills get ([a-z-]+(?:\/[a-z-]+)?)(?![\w<\/-])/g)].map((m) => m[1]);
+  expect(named.length).toBeGreaterThan(8);
+  expect(named.filter((n) => !topics.includes(n) && !skills.includes(n))).toEqual([]);
+}, 30000);
+
+test("review points at saved drafts instead of saying there is nothing", () => {
+  const { root, run } = project();
+  expect(run(["review"]).out).toContain("No comments sent or saved");
+  mkdirSync(join(root, ".cdesign"), { recursive: true });
+  writeFileSync(join(root, ".cdesign/comments.json"), JSON.stringify([{ id: "abc123", status: "draft", file: "design/pages/shop/Home.tsx", text: "Bigger title", selector: "main", snippet: "<main>", uses: [] }]));
+  expect(run(["review"]).out).toContain("1 is saved as draft");
+}, 30000);

@@ -42,7 +42,7 @@ cdesign [command]
   uninstall-mcp [claude|codex|agy|all]  remove it again
   uninstall [--dry-run] [--yes]       remove a script installation and preserve project data
   update                                check for and install a cdesign update
-  skills [get <name>]                    list bundled skills, or read one
+  skills [get <name[/topic]>]            list bundled skills and their topics, or read one
   context [list|find <words>|get <id>|for <path>|component <name>] [--offset n] [--full]
                                         discover guidance/contracts; --full prints legacy inventories
   serve [dir] [--port n]                run the viewer in the foreground (it normally starts by itself)`;
