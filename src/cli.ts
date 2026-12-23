@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import qrcode from "qrcode-terminal";
 import { exportWebsite, previewWebsite, websiteDefaults, saveWebsite } from "./export";
 import { configurePublisher, publishWebsite } from "./publish";
@@ -18,6 +18,7 @@ import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
 import { listFlows, readFlow, newFlow, flowText, addFrame, stackFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
 import { uninstallScript } from "./uninstall";
+import { checkFlags, COMMANDS, HELP, nearest, usageOf } from "./usage";
 import { focusDesktop, planOpen, readDesktopInfo } from "./desktop";
 import { beat, skillsDir, dataDir, ensureDataDir, daemonLogPath, daemonPath, homeDir, projectId, readComments, readTunnelConfig, writeTunnelConfig, update, commentsPath, type Comment } from "./store";
 
@@ -246,9 +247,20 @@ async function tunnel(reg: { id: string; port: number }, stop = false) {
 /** The project an agent is working in: nearest parent with a design/ folder, else cwd. */
 function findRoot(from = process.cwd()) {
   for (let d = resolve(from); ; d = dirname(d)) {
-    if (existsSync(join(d, "design", "design-system.md"))) return d;
+    if (["design-system.md", "cdesign.json"].some((f) => existsSync(join(d, "design", f)))) return d;
     if (dirname(d) === d) return resolve(from);
   }
+}
+
+/** A project named on the command line: that folder when it holds design/, else the project around it. */
+const rootOf = (dir?: string) => dir && existsSync(join(resolve(dir), "design")) ? resolve(dir) : findRoot(dir);
+
+/** Paths are project-relative, but an agent working inside design/ passes them relative to where it is. Keeps `#state`. */
+function projectPath(root: string, arg: string) {
+  const [file, ...state] = arg.split("#");
+  if (existsSync(join(root, file)) || !statSync(resolve(file), { throwIfNoEntry: false })?.isFile()) return arg;
+  const rel = relative(root, resolve(file)).split(sep).join("/");
+  return rel.startsWith("..") ? arg : [rel, ...state].join("#");
 }
 
 /** What the user has open in the viewer right now (last active tab), or null when the daemon or the project is not running. */
@@ -298,6 +310,14 @@ const batchText = (batch: Comment[], again = false) =>
 const fail = (m: string): never => { console.error(m); process.exit(1); };
 
 // ---------- commands ----------
+if (rest.includes("--help") || rest.includes("-h")) {
+  const usage = usageOf(cmd);
+  if (usage) { console.log(usage); process.exit(0); }
+}
+const checkedArgs = checkFlags(cmd, rest);
+if ("error" in checkedArgs) fail(checkedArgs.error);
+else rest.splice(0, rest.length, ...checkedArgs.args);
+
 switch (cmd) {
   case "export":
   case "publish": {
@@ -550,7 +570,7 @@ ${now}`);
     // Run in the background (Claude Code: Bash with run_in_background). It exits when the user sends a batch,
     // which wakes the agent. A heartbeat tells the viewer an agent is listening.
     const timeout = +(flag("--timeout") ?? 0) * 1000;
-    const root = resolve(rest[0] ?? ".");
+    const root = rootOf(rest[0]);
     const start = Date.now();
     const stop = () => (beat(root, false), process.exit(0));
     process.on("SIGTERM", stop);
@@ -577,12 +597,19 @@ ${now}`);
     const inspect = bool("--inspect"), compare = bool("--compare"), height = +(flag("--height") ?? 900);
     const selected = bool("--selected"), full = bool("--full"), asJson = bool("--json"), responsive = bool("--responsive");
     const selector = flag("--selector"), width = +(flag("--width") ?? 1280), theme = flag("--theme") as "light" | "dark" | undefined;
-    const format = (flag("--format") ?? "webp") as "webp" | "jpeg" | "png", y = +(flag("--y") ?? 0), out = flag("--out");
-    const fail = (m: string): never => { console.error(m); process.exit(1); };
+    const y = +(flag("--y") ?? 0), out = flag("--out");
+    // `--out a.png` means a PNG; inspection sheets are always WebP
+    const named = inspect || compare ? undefined : /\.(webp|png|jpe?g)$/i.exec(out ?? "")?.[1].toLowerCase().replace(/^jpg$/, "jpeg");
+    const format = (flag("--format") ?? named ?? "webp") as "webp" | "jpeg" | "png";
     if (!["webp", "jpeg", "png"].includes(format)) fail("--format must be webp, jpeg or png");
     if (theme && theme !== "light" && theme !== "dark") fail("--theme must be light or dark");
     if (!(width >= 200 && width <= 4000)) fail("--width must be between 200 and 4000");
+    if (!(height >= 200 && height <= 4000)) fail("--height must be between 200 and 4000");
     const root = findRoot();
+    for (const [i, arg] of rest.entries()) {
+      rest[i] = projectPath(root, arg);
+      if (!existsSync(join(root, rest[i].split("#")[0]))) fail(`No such page: ${arg}. Pages are project-relative, e.g. design/pages/home.tsx.`);
+    }
     const reg = await register(root);
     let file = rest.find((a) => !a.startsWith("--"));
     let sel = selector;
@@ -618,7 +645,7 @@ ${now}`);
         inspection = { width, height, theme: theme ?? "light", frames: result.frames };
         const note = result.frames.map((f: any, i: number) => `${i+1}. ${f.page} — ${f.issues.join(", ") || "no detected layout issues"}`).join("\n");
         shot = { data: readFileSync(image.path), mime: image.mime, width: result.width, height: result.height, note };
-      } else shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive });
+      } else shot = await screenshot({ url, selector: sel, width, theme, format, maxEdge: 1568, maxHeight: full ? 0 : 1600, y, responsive, height });
     } catch (e) { fail((e as Error).message); }
     const dir = join(ensureDataDir(root), "shots");
     mkdirSync(dir, { recursive: true });
@@ -632,7 +659,7 @@ ${now}`);
   case "flows": {
     const root = findRoot();
     const title = flag("--title"), stackTarget = flag("--stack"), rationale = flag("--rationale");
-    const [sub = "list", id, page, extra] = rest;
+    const [sub = "list", id, page, extra] = rest.map((a, i) => i < 2 ? a : projectPath(root, a));
     const known = () => { if (!existsSync(join(root, FLOWS_DIR, `${id}.json`))) fail(`No flow ${FLOWS_DIR}/${id}.json`); };
     try {
       if (sub === "list") {
@@ -681,9 +708,12 @@ flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdes
   }
   case "resolve": {
     const root = findRoot();
-    const ids = new Set(rest);
-    update(root, (l) => l.forEach((c) => ids.has(c.id) && (c.status = "done")));
-    console.log(`resolved: ${rest.join(", ")}`);
+    if (!rest.length) fail(`Pass the ids to resolve.\n${usageOf("resolve")}`);
+    const ids = new Set(rest), found = new Set<string>();
+    update(root, (l) => l.forEach((c) => ids.has(c.id) && (found.add(c.id), (c.status = "done"))));
+    const missing = [...ids].filter((id) => !found.has(id));
+    if (found.size) console.log(`resolved: ${[...found].join(", ")}`);
+    if (missing.length) fail(`No comment with id ${missing.join(", ")} in ${root}. List them with \`cdesign comments\`.`);
     break;
   }
   case "init": {
@@ -742,7 +772,12 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
   }
   case "check": {
     const fix = rest.includes("--fix");
-    const root = resolve(rest.filter((a) => a !== "--fix" && a !== "--json")[0] ?? ".");
+    const target = rest.find((a) => !a.startsWith("--"))?.split("#")[0];
+    // a file is relative to here or to the project; it limits the report, never the checks behind it
+    const asFile = target && [resolve(target), join(findRoot(), target)].find((f) => statSync(f, { throwIfNoEntry: false })?.isFile());
+    if (target && !asFile && !existsSync(resolve(target))) fail(`No such file or folder: ${target}`);
+    const root = asFile ? findRoot(dirname(asFile)) : rootOf(target);
+    const only = asFile ? relative(root, asFile).split(sep).join("/") : undefined;
     const dir = join(root, "design");
     if (fix && existsSync(dir))
       for (const f of walk(dir, root).filter((f) => /\.preview\.(html|tsx)$/.test(f) && !/(^|\/)previews\//.test(f))) {
@@ -753,8 +788,8 @@ ${config.tailwind ? "" : '<link rel="stylesheet" href="/design/tokens.css">'}
         renameSync(join(root, f), join(root, to));
         console[rest.includes("--json") ? "error" : "log"](`moved   ${f} -> ${to}`);
       }
-    const report = await diagnose(root);
-    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : reportText(report));
+    const report = await diagnose(root, only);
+    console.log(rest.includes("--json") ? JSON.stringify(report, null, 2) : reportText(report, only));
     process.exitCode = report.ok ? 0 : 1;
     break;
   }
@@ -824,47 +859,23 @@ type styles: set type/<name> --group G --size 14px --line 20px --weight 500 [--f
   case "context": {
     const offset = Number(flag("--offset") ?? 0);
     if (rest.includes("--full")) printContext(findRoot());
-    else try { console.log(context(findRoot(), rest[0] ?? "list", rest.slice(1).join(" "), offset)); }
+    else try {
+      const root = findRoot();
+      let [action = "list", ...query] = rest;
+      if (!["list", "find", "get", "for", "component"].includes(action) && existsSync(join(root, projectPath(root, action)))) [action, query] = ["for", [action]];
+      console.log(context(root, action, action === "for" ? projectPath(root, query.join(" ")) : query.join(" "), offset));
+    }
     catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
     break;
   }
   case "help":
   case "--help":
   case "-h":
-  default:
-    console.log("cdesign export [dir] [--name slug] [--start design/pages/Home.tsx] [--pages file,file] [--out dir] [--preview]\ncdesign publish [dir] [--name slug] [--start file]\ncdesign publish setup --project-dir <linked-folder> --origin https://cdesign-ds.vercel.app");
-    console.log(`cdesign [command]
-  (no args)                             fully restart cdesign (preserving tunnel), open a browser tab, and print URLs
-  restart [--port n] [--no-tunnel] [--open]  restart the daemon (preserving tunnel)
-  status                                show daemon PID, port, tunnel URL, and open projects
-  logs                                  print the daemon log (~/.cdesign/daemon.log)
-  app                                   open the project picker and start the tunnel (used by the desktop launcher)
-  open [dir] [--mode react|html] [--tailwind|--no-tailwind] [--port n] [--no-browser] [--browser] [--tunnel] [--full]  open the viewer (in the desktop app when it runs; --browser or CDESIGN_BROWSER=1 forces the system browser) with compact agent directions; --full opts into the old guide/inventories
-  tunnel [dir] | tunnel stop [dir]      share the project (random link, no auth): fixed domain if set, else a random cloudflared quick tunnel
-  tunnel set --provider tailscale [--https-port n] [--port n] | --provider ngrok --domain <name.ngrok-free.dev> | --provider cloudflare --hostname <h> --token <t> [--port n]
-                                        use a fixed domain; tunnel show | tunnel unset
-  close [dir] [--all]                   close the project in the viewer; --all stops the viewer for every project
-  page                                  what the user has open in the viewer (page + selected element)
-  shot [page] [--inspect | --compare more-pages...] [--height n] [--selected|--selector css] [--responsive|--width n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file]
-                                        screenshot a page or one element (headless Chrome) as a small image file;
-                                        --responsive: ONE image with mobile (390), tablet portrait (768) and desktop (1280) side by side
-  review                                print the comments the user sent from the viewer
-  wait [--timeout s]                    run in the background: exits with the batch when the user presses Send
-  resolve <id...>                       mark comments done
-  comments [--all]                      list pending comments
-  flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>]
-                                        canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
-  init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
-  check [--fix] [--json]                diagnose config, pages, builds, flows, previews and tokens
-  tokens <sub>                          query/change design/tokens.json, export css or tailwind (run: cdesign tokens)
-  mcp                                   MCP server (stdio): tells agents how to use cdesign
-  install-mcp [claude|codex|agy|all]    register the MCP server with agents found on this machine
-  uninstall-mcp [claude|codex|agy|all]  remove it again
-  uninstall [--dry-run] [--yes]       remove a script installation and preserve project data
-  update                                check for and install a cdesign update
-  skills [get <name>]                    list bundled skills, or read one
-  context [list|find <words>|get <id>|for <path>|component <name>] [--offset n]
-                                        discover guidance/contracts; --full prints legacy inventories
-  serve [dir] [--port n]                run the viewer in the foreground (it normally starts by itself)`);
+    console.log(HELP);
+    break;
+  default: {
+    const near = nearest(cmd, COMMANDS);
+    fail(`Unknown command: ${cmd}.${near ? ` Did you mean \`cdesign ${near}\`?` : ""} Run \`cdesign help\` for the list.`);
+  }
 }
 void commentsPath;

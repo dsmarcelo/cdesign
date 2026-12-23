@@ -15,11 +15,25 @@ Never read design/tokens.json directly (it is huge); query it with \`run\` ("tok
 Flows (boards and stacks): the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. After creating a new page, always put it on the right board with \`flows\` (\`action: "add"\` to add a new frame, or \`action: "stack"\` with \`frame\` to add a variation into an existing frame's stack). In the viewer's stack view, the user can Iterate, Add to board (keep as a separate variant frame), Replace original (overwrite canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off a board — removing a variant from all boards deletes its folder automatically. For meaningful same-page states like loading, errors or dialogs, edit the frame in design/flows/<id>.json to add "states": {"": "Default", "error": "Error"} (include the saved hash without #). The canvas provides the selector. Omit it on ordinary pages. Implement each hash on page load and verify with screenshots. Read "skills get cdesign" > Flows for the file format.`;
 
 /** Every tool is a thin wrapper over the CLI, run in the project the agent was started in. */
-async function cli(args: string[]) {
+async function run(args: string[]) {
   const p = Bun.spawn([process.execPath, CLI, ...args], { cwd: process.cwd(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-  await p.exited;
-  return (out + (err ? `\n${err}` : "")).trim() || "(no output)";
+  // `check` exits 1 when it has findings: that is its answer, not a failed call
+  const failed = (await p.exited) !== 0 && args[0] !== "check" && !(args[0] === "flows" && args[1] === "check");
+  return { text: (out + (err ? `\n${err}` : "")).trim() || "(no output)", failed };
+}
+const cli = async (args: string[]) => (await run(args)).text;
+
+/** The image and its facts from `cdesign shot --json`, or the error text it printed. */
+async function shot(args: string[], before = "") {
+  const { text: out, failed } = await run(["shot", ...args.filter((a) => a !== "--json"), "--json"]);
+  try {
+    if (failed) throw new Error(out);
+    const info = JSON.parse(out.split("\n").filter((l) => l.startsWith("{")).pop() ?? "");
+    const facts = info.inspection ? JSON.stringify(info.inspection)
+      : `${info.page}${info.selector ? ` ${info.selector}` : ""}: ${info.width}x${info.height} ${info.mime}, ${(info.bytes / 1024).toFixed(1)} KB, saved at ${info.path}${info.note ? `\n${info.note}` : ""}`;
+    return { content: [{ type: "image", data: readFileSync(info.path).toString("base64"), mimeType: info.mime }, { type: "text", text: [before, facts].filter(Boolean).join("\n") }] };
+  } catch { return { content: [{ type: "text", text: out }], isError: true }; }
 }
 
 /** split "tokens set color/x --usage 'a b'" like a shell would (quotes only) */
@@ -82,6 +96,7 @@ const tools = [
         selected: { type: "boolean", description: "Capture the element the user selected in the viewer." },
         selector: { type: "string", description: "CSS selector of the element to capture." },
         width: { type: "number", description: "Viewport width in CSS px (default 1280; use 390 for mobile). Ignored with responsive." },
+        height: { type: "number", description: "Viewport height in CSS px (default 900): what 100vh and fixed bars are laid out against. The shot still covers the page below it." },
         responsive: { type: "boolean", description: "One image with mobile (390px), tablet portrait (768px) and desktop (1280px) side by side, left to right. Use it to verify a design at every screen size." },
         theme: { type: "string", enum: ["light", "dark"] },
         format: { type: "string", enum: ["webp", "jpeg", "png"], description: "Default webp." },
@@ -117,7 +132,7 @@ const tools = [
   },
   {
     name: "run",
-    description: 'Run any other cdesign command, for example "tokens search danger border", "tokens set color/x --light #fff --usage \\"…\\"", "check --json" (diagnose config, builds, flows, previews and tokens), "comments", "context", "init".',
+    description: 'Run any other cdesign command, for example "tokens search danger border", "tokens set color/x --light #fff --usage \\"…\\"", "check --json" (diagnose config, builds, flows, previews and tokens), "comments", "context", "init". A "shot …" returns the image like the screenshot tool.',
     inputSchema: { type: "object", properties: { args: { type: "string", description: "Arguments after `cdesign`" } }, required: ["args"] },
   },
 ];
@@ -128,10 +143,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
-  let text: string;
+  let text = "", failed = false;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
-    case "context": text = await cli(["context", a.action ?? "list", ...(a.query ? [a.query] : []), "--offset", String(a.offset ?? 0)]); break;
+    case "context": ({ text, failed } = await run(["context", a.action ?? "list", ...(a.query ? [a.query] : []), "--offset", String(a.offset ?? 0)])); break;
     case "page": text = await cli(["page"]); break;
     case "design_context": {
       const parts = [await cli(["context", "get", "design-system#overview"])];
@@ -157,34 +172,23 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         pages.some(page => typeof page !== "string" || !page.startsWith("design/")) ||
         [a.width ?? 1280, a.height ?? 900].some(n => !Number.isInteger(n) || n < 200 || n > 4000) ||
         !["light", "dark"].includes(a.theme ?? "light")) throw new Error("Invalid preview or dimensions.");
-      const output = await cli(["shot", "--json", pages.length > 1 ? "--compare" : "--inspect", ...pages as string[],
-        "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light"]);
-      try {
-        const shot = JSON.parse(output);
-        if (req.params.name === "inspect_frame") text = await cli(["context", "for", pages[0]!.split("#")[0]]);
-        return { content: [{ type: "image", data: readFileSync(shot.path).toString("base64"), mimeType: shot.mime },
-          { type: "text", text: [text, JSON.stringify(shot.inspection)].filter(Boolean).join("\n") }] };
-      } catch { return { content: [{ type: "text", text: output }], isError: true }; }
+      if (req.params.name === "inspect_frame") text = await cli(["context", "for", pages[0]!.split("#")[0]]);
+      return shot([pages.length > 1 ? "--compare" : "--inspect", ...pages as string[],
+        "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light"], text);
     }
     case "screenshot": {
-      const args = ["shot", "--json"];
+      const args: string[] = [];
       if (a.page) args.push(a.page);
       if (a.selected) args.push("--selected");
       if (a.selector) args.push("--selector", a.selector);
       if (a.width) args.push("--width", String(a.width));
+      if (a.height) args.push("--height", String(a.height));
       if (a.responsive) args.push("--responsive");
       if (a.theme) args.push("--theme", a.theme);
       if (a.format) args.push("--format", a.format);
       if (a.y) args.push("--y", String(a.y));
       if (a.full) args.push("--full");
-      const out = await cli(args);
-      try {
-        const info = JSON.parse(out.split("\n").filter((l) => l.startsWith("{")).pop() ?? "");
-        const note = `${info.page}${info.selector ? ` ${info.selector}` : ""}: ${info.width}x${info.height} ${info.mime}, ${(info.bytes / 1024).toFixed(1)} KB, saved at ${info.path}${info.note ? `\n${info.note}` : ""}`;
-        return { content: [{ type: "image", data: readFileSync(info.path).toString("base64"), mimeType: info.mime }, { type: "text", text: note }] };
-      } catch {
-        return { content: [{ type: "text", text: out }], isError: true };
-      }
+      return shot(args);
     }
     case "review": text = await cli(["review"]); break;
     case "flows": {
@@ -200,14 +204,19 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       }
       if (a.title) args.push("--title", a.title);
       if (a.rationale) args.push("--rationale", a.rationale);
-      text = await cli(args);
+      ({ text, failed } = await run(args));
       break;
     }
-    case "resolve": text = await cli(["resolve", ...(a.ids ?? [])]); break;
-    case "run": text = await cli(split(a.args ?? "")); break;
+    case "resolve": ({ text, failed } = await run(["resolve", ...(a.ids ?? [])])); break;
+    case "run": {
+      const args = split(a.args ?? "");
+      if (args[0] === "shot" && !args.includes("--help")) return shot(args.slice(1));
+      ({ text, failed } = await run(args));
+      break;
+    }
     default: throw new Error(`unknown tool: ${req.params.name}`);
   }
-  return { content: [{ type: "text", text }] };
+  return { content: [{ type: "text", text }], ...(failed ? { isError: true } : {}) };
 });
 
 export const startMcp = () => mcp.connect(new StdioServerTransport());

@@ -8,6 +8,7 @@ export type ShotOpts = {
   url: string;
   selector?: string; // CSS selector; absent = the page
   width: number; // viewport width in CSS px
+  height?: number; // viewport height in CSS px (default 900); page shots still cover the page below it
   theme?: "light" | "dark";
   format: "webp" | "jpeg" | "png";
   maxEdge: number; // longest side of the image in px (Claude downsizes anything above ~1568)
@@ -286,7 +287,7 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
 
   try {
     if (o.comparison) return await compose(send, o.comparison, o);
-    if (!o.responsive) return await shoot(o, o.captureReview?.height ?? 900);
+    if (!o.responsive) return await shoot(o, o.captureReview?.height ?? o.height ?? 900);
     // Capture each device at its natural size (lossless, never downscaled), then compose one labelled image.
     const parts: { label: string; width: number; shot: ShotResult }[] = [];
     for (const d of RESPONSIVE_SIZES)

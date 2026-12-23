@@ -187,9 +187,9 @@ describe.skipIf(process.platform === "win32")("AppImage CLI entry (resources/cli
     writeFileSync(join(resources, "cli.cjs"), readFileSync(join(out, "cli.cjs")));
     symlinkSync(process.execPath, join(resources, "bun", "bun"));
     symlinkSync(join(import.meta.dir, ".."), join(resources, "runtime"));
-    const p = Bun.spawnSync([process.execPath, join(resources, "cli.cjs"), "skills", "get", "cdesign"], { env: { ...process.env, CDESIGN_HOME: tmp(), CDESIGN_APP_RESOURCES: resources }, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawnSync([process.execPath, "-e", `require(${JSON.stringify(join(resources, "cli.cjs"))})`, "--", "skills", "get", "cdesign"], { env: { ...process.env, CDESIGN_HOME: tmp(), CDESIGN_APP_RESOURCES: resources }, stdout: "pipe", stderr: "pipe" });
     expect(p.stderr.toString()).toBe("");
-    expect(p.stdout.toString()).toContain("cdesign");
+    expect(p.stdout.toString()).toContain("=== SKILL: cdesign ===");
     expect(p.exitCode).toBe(0);
   });
 });

@@ -20,7 +20,8 @@ export type Report = { ok: boolean; errors: number; warnings: number; items: Dia
 /** Large projects repeat the same finding; counts stay exact, the listing does not grow without bound. */
 const LIMIT = 100;
 
-function report(found: Diagnostic[]): Report {
+function report(all: Diagnostic[], only?: string): Report {
+  const found = only ? all.filter((d) => d.path === only || d.message.includes(only)) : all;
   const count = (s: Severity) => found.filter((d) => d.severity === s).length;
   const errors = count("error"), warnings = count("warning");
   const order = { error: 0, warning: 1, info: 2 };
@@ -28,7 +29,8 @@ function report(found: Diagnostic[]): Report {
   return { ok: !errors && !warnings, errors, warnings, items, omitted: found.length - items.length };
 }
 
-export async function diagnose(root: string): Promise<Report> {
+/** `only` limits the report to findings about one project-relative file. */
+export async function diagnose(root: string, only?: string): Promise<Report> {
   const found: Diagnostic[] = [];
   const add = (severity: Severity, message: string, fix: string, path?: string) => found.push({ severity, message, fix, ...(path ? { path } : {}) });
   const failed = (e: unknown, fix: string, path?: string) => add("error", `${path ? `${path}: ` : ""}${(e as Error).message}`, fix, path);
@@ -38,7 +40,7 @@ export async function diagnose(root: string): Promise<Report> {
   catch (e) {
     // every other check depends on the mode, so nothing else can be judged yet
     failed(e, 'Correct or delete the file; it looks like {"version": 1, "mode": "react", "tailwind": true}.', "design/cdesign.json");
-    return report(found);
+    return report(found); // applies to every file
   }
 
   const dir = join(root, "design");
@@ -111,12 +113,12 @@ export async function diagnose(root: string): Promise<Report> {
   if (!findBrowser()) add("info", "no Chrome or Chromium found: screenshots and design review are unavailable", "Install Chromium or set CDESIGN_CHROME.");
   if (!["claude", "codex", "agy"].some((bin) => Bun.which(bin, { PATH: process.env.PATH ?? "" })))
     add("info", "no chat agent CLI found: the viewer chat is unavailable", "Install and sign in to Claude Code, Codex or agy.");
-  return report(found);
+  return report(found, only);
 }
 
 const LABEL = { error: "ERROR  ", warning: "WARN   ", info: "INFO   " };
 
-export function reportText({ ok, items, omitted }: Report): string {
+export function reportText({ ok, items, omitted }: Report, only?: string): string {
   const lines: string[] = [];
   items.forEach((d, i) => {
     lines.push(LABEL[d.severity] + d.message);
@@ -124,6 +126,6 @@ export function reportText({ ok, items, omitted }: Report): string {
     if (items[i + 1]?.fix !== d.fix) lines.push("       fix: " + d.fix);
   });
   if (omitted) lines.push(`… ${omitted} more`);
-  if (ok) lines.push("design system in sync");
+  if (ok) lines.push(only ? `${only}: no problems found` : "design system in sync");
   return lines.join("\n");
 }
