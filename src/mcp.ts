@@ -12,7 +12,7 @@ Prototyping only: work ONLY inside \`design/\` — never edit the real app outsi
 Start with \`open\`: it scaffolds design/ if missing and returns compact directions and the current target. Use \`context\` to find relevant guidance and component contracts; do not load all documents. Use \`run\` with "skills get cdesign" for the usage guide, "skills get cdesign-system" to build/maintain a system, or "skills get cdesign-review" for a review. For HTML/React conversion, read "skills get cdesign-convert". New projects default to React with Tailwind CSS; existing projects keep their mode.
 When the user is vague about location ("this page", "change this", "here", "this button"), call \`page\` before asking anything: it returns the page open in the viewer and the element the user selected with the pointer tool. \`open\` reuses the shared viewer process (one for all projects, chosen by the folder you run in), so never ask the user for a localhost link.
 Never read design/tokens.json directly (it is huge); query it with \`run\` ("tokens search <words>").
-Flows (boards and stacks): the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. After creating a new page, always put it on the right board with \`flows\` (\`action: "add"\` to add a new frame, or \`action: "stack"\` with \`frame\` to add a variation into an existing frame's stack). In the viewer's stack view, the user can Iterate, Add to board (keep as a separate variant frame), Replace original (overwrite canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off a board — removing a variant from all boards deletes its folder automatically. For meaningful same-page states like loading, errors or dialogs, edit the frame in design/flows/<id>.json to add "states": {"": "Default", "error": "Error"} (include the saved hash without #). The canvas provides the selector. Omit it on ordinary pages. Implement each hash on page load and verify with screenshots. Read "skills get cdesign" > Flows for the file format.`;
+Flows (boards and stacks): the viewer is a canvas with one tab per flow, design/flows/<id>.json; each flow places pages as frames (x, y, w, h) that the user drags and resizes. After creating a new page, always put it on the right board with \`flows\` (\`action: "add"\` to add a new frame, or \`action: "stack"\` with \`frame\` to add a variation into an existing frame's stack). In the viewer's stack view, the user can Iterate, Add to board (keep as a separate variant frame), Replace original (overwrite canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off a board — removing a variant from all boards deletes its folder automatically. For meaningful same-page states like loading, errors or dialogs, call `flows` with `action: "states"` and {"": "Default", "error": "Error"} (hashes without #, including the frame's own). The canvas provides the selector. Omit it on ordinary pages. Implement each hash on page load and verify with screenshots. Read "skills get cdesign" > Flows for the file format.`;
 
 /** Every tool is a thin wrapper over the CLI, run in the project the agent was started in. */
 async function run(args: string[]) {
@@ -24,11 +24,19 @@ async function run(args: string[]) {
 }
 const cli = async (args: string[]) => (await run(args)).text;
 
+/** Images a flow returns at once; the rest are named by path. */
+const MAX_SHEETS = 4;
+
 /** The image and its facts from `cdesign shot --json`, or the error text it printed. */
 async function shot(args: string[], before = "") {
   const { text: out, failed } = await run(["shot", ...args.filter((a) => a !== "--json"), "--json"]);
   try {
     if (failed) throw new Error(out);
+    const sheets = args.includes("--flow") ? JSON.parse(out).sheets as { path: string; mime: string; note: string }[] : undefined;
+    if (sheets) return { content: [
+      ...sheets.slice(0, MAX_SHEETS).map((s) => ({ type: "image", data: readFileSync(s.path).toString("base64"), mimeType: s.mime })),
+      { type: "text", text: sheets.map((s, i) => `Sheet ${i + 1}/${sheets.length}${i < MAX_SHEETS ? "" : ` (not shown, read ${s.path})`}\n${s.note}`).join("\n") },
+    ] };
     const info = JSON.parse(out.split("\n").filter((l) => l.startsWith("{")).pop() ?? "");
     const facts = info.inspection ? JSON.stringify(info.inspection)
       : `${info.page}${info.selector ? ` ${info.selector}` : ""}: ${info.width}x${info.height} ${info.mime}, ${(info.bytes / 1024).toFixed(1)} KB, saved at ${info.path}${info.note ? `\n${info.note}` : ""}`;
@@ -94,6 +102,7 @@ const tools = [
       type: "object",
       properties: {
         page: { type: "string", description: "Page path relative to the project, e.g. design/prototype/home.html. Default: the page open in the viewer." },
+        flow: { type: "string", description: "Flow id: show every frame and state of that flow on numbered contact sheets instead of one page. Only theme applies with it." },
         selected: { type: "boolean", description: "Capture the element the user selected in the viewer." },
         selector: { type: "string", description: "CSS selector of the element to capture." },
         width: { type: "number", description: "Viewport width in CSS px (default 1280; use 390 for mobile). Ignored with responsive." },
@@ -118,14 +127,18 @@ const tools = [
   },
   {
     name: "flows",
-    description: "Canvas tabs (design/flows/*.json): list them, show one's frames (page, position, size), check them for errors, create an empty one, add a page as a frame, stack a variation onto an existing frame, or remove a frame.",
+    description: "Canvas tabs (design/flows/*.json): list them, show one's frames (page, position, size), check them for errors, create an empty one, add a page as a frame, stack a variation onto an existing frame, change a frame (set), set the states its selector offers (states), move a page file with every link to it (mv), or remove a frame.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "show", "check", "new", "add", "stack", "rm"], default: "list" },
+        action: { type: "string", enum: ["list", "show", "check", "new", "add", "stack", "set", "states", "mv", "rm"], default: "list" },
         id: { type: "string", description: "Flow id (file name without .json), e.g. nova-venda." },
-        frame: { type: "string", description: "stack (or add with stack): target frame id or page to stack onto." },
-        page: { type: "string", description: "add/stack: project-relative page, optionally with #state; rm: frame id or page." },
+        frame: { type: "string", description: "stack, set, states (or add with stack): the frame's id or page." },
+        page: { type: "string", description: "add/stack: project-relative page, optionally with #state; rm: frame id or page; set: the page the frame should show; mv: the current path." },
+        to: { type: "string", description: "mv: the new project-relative path." },
+        size: { type: "string", description: "set: phone, tablet, desktop or WxH." },
+        at: { type: "string", description: "set: canvas position as x,y." },
+        states: { type: "object", additionalProperties: { type: "string" }, description: 'states: hash without # to label, e.g. {"": "Default", "error": "Error"}, including the hash in the frame\'s page. {} removes the selector.' },
         title: { type: "string", description: "Title for new, or the frame/variation label for add/stack." },
         rationale: { type: "string", description: "Optional short rationale shown in the Stack Viewer for stack." },
       },
@@ -143,7 +156,7 @@ const mcp = new Server({ name: "cdesign", version: "0.1.0" }, { capabilities: { 
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
+  const a = (req.params.arguments ?? {}) as { mode?: "react" | "html"; tailwind?: boolean; action?: string; query?: string; offset?: number; ids?: string[]; args?: string; page?: string; pages?: string[]; height?: number; nodes?: boolean; flow?: string; size?: string; at?: string; states?: Record<string, string>; to?: string; selected?: boolean; selector?: string; width?: number; theme?: string; format?: string; y?: number; full?: boolean; responsive?: boolean; id?: string; frame?: string; title?: string; rationale?: string; };
   let text = "", failed = false;
   switch (req.params.name) {
     case "open": text = await cli(["open", ...(a.mode ? ["--mode", a.mode] : []), ...(a.tailwind === undefined ? [] : [a.tailwind ? "--tailwind" : "--no-tailwind"])]); break;
@@ -178,7 +191,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
         "--width", String(a.width ?? 1280), "--height", String(a.height ?? 900), "--theme", a.theme ?? "light", ...(a.nodes ? ["--nodes"] : [])], text);
     }
     case "screenshot": {
-      const args: string[] = [];
+      const args: string[] = a.flow ? ["--flow", a.flow] : [];
       if (a.page) args.push(a.page);
       if (a.selected) args.push("--selected");
       if (a.selector) args.push("--selector", a.selector);
@@ -195,8 +208,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     case "flows": {
       const action = a.action ?? "list";
       const args = ["flows", action];
-      if (a.id) args.push(a.id);
-      if (action === "stack") {
+      if (a.id && action !== "mv") args.push(a.id);
+      if (action === "mv") args.push(...[a.page, a.to].filter((x): x is string => !!x));
+      else if (action === "set" || action === "states") {
+        if (a.frame) args.push(a.frame);
+        if (action === "states") args.push(...(Object.keys(a.states ?? {}).length ? Object.entries(a.states!).map(([k, v]) => `${k}=${v}`) : a.states ? ["--clear"] : []));
+        else for (const [name, value] of [["--page", a.page], ["--size", a.size], ["--at", a.at]] as const) if (value) args.push(name, value);
+      } else if (action === "stack") {
         if (a.frame) args.push(a.frame);
         if (a.page) args.push(a.page);
       } else {

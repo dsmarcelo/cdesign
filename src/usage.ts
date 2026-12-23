@@ -17,6 +17,7 @@ cdesign [command]
                                         use a fixed domain; tunnel show | tunnel unset
   close [dir] [--all]                   close the project in the viewer; --all stops the viewer for every project
   page                                  what the user has open in the viewer (page + selected element)
+  shot --flow <id> [--theme light|dark] [--json]  every frame and state of a flow, on numbered contact sheets
   shot [page[#state]] [--inspect | --compare more-pages...] [--nodes] [--selected|--selector css] [--responsive|--width n] [--height n] [--theme light|dark] [--format webp|jpeg|png] [--full] [--y n] [--out file] [--json]
                                         screenshot a page or one element (headless Chrome) as a small image file;
                                         --inspect/--compare: fixed viewport plus layout findings with their source element (--nodes: every source tag);
@@ -25,7 +26,8 @@ cdesign [command]
   wait [dir] [--timeout s]                    run in the background: exits with the batch when the user presses Send
   resolve <id...>                       mark comments done
   comments [--all]                      list pending comments
-  flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>] [--rationale text]
+  flows [list|show <id>|check|new <id> [--title t]|add <id> <page> [--stack <frame>]|stack <id> <frame> <page>|rm <id> <frame>|mv <old-page> <new-page>] [--rationale text]
+        set <id> <frame> [--page p] [--title t] [--size phone|tablet|desktop|WxH] [--at x,y] | states <id> <frame> "=Default" "error=Error" | --clear
                                         canvas tabs in design/flows/*.json: pages placed as frames or stacked variations
   init [dir] [--mode react|html] [--tailwind|--no-tailwind]  scaffold design/ (design-system.md, tokens, _head, pages, components, features, prototype)
   check [dir|file] [--render] [--fix] [--json]  diagnose config, pages, builds, flows, previews and tokens; a file limits the report to it;
@@ -48,7 +50,7 @@ export function usageOf(cmd: string): string {
   for (const line of HELP.split("\n")) {
     const name = /^(?:cdesign |  )([a-z][a-z-]*)\b/.exec(line)?.[1];
     if (name) on = name === cmd;
-    else if (!/^ {20,}/.test(line)) on = false;
+    else if (!/^ {8,}/.test(line)) on = false;
     if (on) out.push(line.replace(/^  (?=[a-z])/, "cdesign "));
   }
   return out.join("\n");

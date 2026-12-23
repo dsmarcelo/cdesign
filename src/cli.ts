@@ -7,7 +7,7 @@ import { configurePublisher, publishWebsite } from "./publish";
 import { Updater, runtimeFingerprint } from "./updater";
 import { serveDaemon, DEFAULT_PORT } from "./server";
 import { imageFile } from "./chat-images";
-import { findBrowser, screenshot } from "./shot";
+import { contactSheets, findBrowser, screenshot } from "./shot";
 import { renderFindings } from "./render-check";
 import { previewOf, sourceOfPreview } from "./render";
 import { components as componentIndex, listPages, adapter, tsxInfo } from "./modes";
@@ -17,7 +17,7 @@ import { diagnose, reportText } from "./diagnose";
 import { setup, readConfig, type SetupOptions } from "./project";
 import * as tk from "./tokens";
 import { context, folderGuidance, guidanceFiles, startup } from "./context";
-import { listFlows, readFlow, newFlow, flowText, addFrame, stackFrame, removeFrame, pageFlowNote, FLOWS_DIR } from "./flows";
+import { listFlows, readFlow, newFlow, flowText, addFrame, stackFrame, removeFrame, setFrame, setStates, movePage, baseFile, pageFlowNote, FLOWS_DIR } from "./flows";
 import { uninstallScript } from "./uninstall";
 import { checkFlags, COMMANDS, HELP, nearest, usageOf } from "./usage";
 import { focusDesktop, planOpen, readDesktopInfo } from "./desktop";
@@ -310,6 +310,8 @@ const batchText = (batch: Comment[], again = false) =>
 
 const fail = (m: string): never => { console.error(m); process.exit(1); };
 
+const FRAME_SIZES: Record<string, [number, number]> = { phone: [402, 874], tablet: [768, 1024], desktop: [1440, 900] };
+
 // ---------- commands ----------
 if (rest.includes("--help") || rest.includes("-h")) {
   const usage = usageOf(cmd);
@@ -598,7 +600,7 @@ ${now}`);
     const inspect = bool("--inspect"), compare = bool("--compare"), nodes = bool("--nodes"), height = +(flag("--height") ?? 900);
     const selected = bool("--selected"), full = bool("--full"), asJson = bool("--json"), responsive = bool("--responsive");
     const selector = flag("--selector"), width = +(flag("--width") ?? 1280), theme = flag("--theme") as "light" | "dark" | undefined;
-    const y = +(flag("--y") ?? 0), out = flag("--out");
+    const y = +(flag("--y") ?? 0), out = flag("--out"), flow = flag("--flow");
     // `--out a.png` means a PNG; inspection sheets are always WebP
     const named = inspect || compare ? undefined : /\.(webp|png|jpe?g)$/i.exec(out ?? "")?.[1].toLowerCase().replace(/^jpg$/, "jpeg");
     const format = (flag("--format") ?? named ?? "webp") as "webp" | "jpeg" | "png";
@@ -607,6 +609,34 @@ ${now}`);
     if (!(width >= 200 && width <= 4000)) fail("--width must be between 200 and 4000");
     if (!(height >= 200 && height <= 4000)) fail("--height must be between 200 and 4000");
     const root = findRoot();
+    if (flow) {
+      if (rest.length || inspect || compare || selected || selector || responsive || full || y || out || format !== "webp") fail("--flow shows whole frames at their own size: use it alone or with --theme and --json.");
+      if (!existsSync(join(root, FLOWS_DIR, `${flow}.json`))) fail(`No flow ${FLOWS_DIR}/${flow}.json`);
+      const frames = readFlow(root, flow).frames;
+      if (!frames.length) fail(`Flow ${flow} has no frames.`);
+      const reg = await register(root);
+      const items = frames.flatMap((f) => {
+        const states: [string, string][] = f.states ? Object.entries(f.states) : [[f.page.split("#").slice(1).join("#"), ""]];
+        return states.map(([state, label]) => {
+          const page = baseFile(f.page) + (state ? `#${state}` : "");
+          return { page, label: [f.title ?? f.id, label].filter(Boolean).join(" · "), width: f.w, height: f.h, url: `http://${reg.id}.localhost:${reg.port}/p/${encodeURI(baseFile(f.page))}?raw=1${state ? "#" + state : ""}` };
+        });
+      });
+      const dir = join(ensureDataDir(root), "shots"), stamp = Date.now();
+      let sheets;
+      try { sheets = await contactSheets(items, theme); } catch (e) { fail((e as Error).message); }
+      mkdirSync(dir, { recursive: true });
+      const pageOf = new Map(items.map((i) => [i.url, i.page]));
+      const saved = sheets!.map(({ shot, items }, i) => {
+        const path = join(dir, `${stamp}-${String(i + 1).padStart(2, "0")}.webp`);
+        writeFileSync(path, shot.data);
+        const note = items.map((x) => `${x.label} — ${pageOf.get(x.url)}: ${x.error ? `failed: ${x.error.split("\n")[0]}` : x.issues.join(", ") || "no detected layout issues"}`).join("\n");
+        return { path, mime: shot.mime, width: shot.width, height: shot.height, bytes: shot.data.length, note };
+      });
+      for (const old of readdirSync(dir).sort().slice(0, -Math.max(20, saved.length))) rmSync(join(dir, old), { force: true });
+      console.log(asJson ? JSON.stringify({ flow, sheets: saved }) : saved.map((s, i) => `sheet ${i + 1}/${saved.length}: ${s.path} (${s.width}x${s.height})\n${s.note}`).join("\n"));
+      break;
+    }
     for (const [i, arg] of rest.entries()) {
       rest[i] = projectPath(root, arg);
       if (!existsSync(join(root, rest[i].split("#")[0]))) fail(`No such page: ${arg}. Pages are project-relative, e.g. design/pages/home.tsx.`);
@@ -660,6 +690,7 @@ ${now}`);
   }
   case "flows": {
     const root = findRoot();
+    const setPage = flag("--page"), size = flag("--size"), at = flag("--at"), clear = rest.includes("--clear") && !!rest.splice(rest.indexOf("--clear"), 1);
     const title = flag("--title"), stackTarget = flag("--stack"), rationale = flag("--rationale");
     const [sub = "list", id, page, extra] = rest.map((a, i) => i < 2 ? a : projectPath(root, a));
     const known = () => { if (!existsSync(join(root, FLOWS_DIR, `${id}.json`))) fail(`No flow ${FLOWS_DIR}/${id}.json`); };
@@ -689,6 +720,27 @@ ${now}`);
         known();
         const f = stackFrame(root, id, page, extra, title, rationale);
         console.log(`stacked ${extra} onto frame ${f.id} in ${id} (${f.stack?.length ?? 1} designs in stack)`);
+      } else if (sub === "set" && id && page) {
+        known();
+        const [w, h] = FRAME_SIZES[size ?? ""] ?? size?.split(/[x×]/).map(Number) ?? [];
+        const [x, y] = at?.split(",").map(Number) ?? [];
+        if (size && ![w, h].every((n) => Number.isInteger(n) && n >= 200 && n <= 4000)) fail(`--size must be ${Object.keys(FRAME_SIZES).join(", ")} or WxH between 200 and 4000, e.g. 402x874`);
+        if (at && ![x, y].every(Number.isInteger)) fail("--at must be x,y, e.g. 482,0");
+        if (setPage === undefined && title === undefined && !size && !at) fail(`Nothing to change.\n${usageOf("flows")}`);
+        const f = setFrame(root, id, page, { page: setPage && projectPath(root, setPage), title, w, h, x, y });
+        console.log(`updated frame ${f.id}${f.title ? ` "${f.title}"` : ""}: ${f.page} at ${f.x},${f.y} size ${f.w}×${f.h}`);
+      } else if (sub === "states" && id && page) {
+        known();
+        // a hash may hold "=" (#estado=erro), a label may not, so the last one separates them
+        const pairs = rest.slice(3).map((p) => { const i = p.lastIndexOf("="); if (i < 0) fail(`States are hash=Label pairs, e.g. "=Default" "error=Error". Got "${p}"`); return [p.slice(0, i).replace(/^#/, ""), p.slice(i + 1)]; });
+        if (clear === !!pairs.length) fail("Pass hash=Label pairs, or --clear alone to remove the states.");
+        const f = setStates(root, id, page, clear ? null : Object.fromEntries(pairs));
+        console.log(f.states ? `frame ${f.id} offers ${Object.entries(f.states).map(([k, v]) => `${k ? "#" + k : "(no hash)"} "${v}"`).join(", ")}` : `frame ${f.id} has no states`);
+      } else if (sub === "mv" && id && page) {
+        const from = id.replace(/\/$/, ""), to = rest[2].replace(/\/$/, "");
+        const r = movePage(root, from, to);
+        console.log(`${r.moved ? `moved ${from} -> ${to}` : `${from} was already moved`}; ${r.flows.length ? `updated ${r.flows.map((f) => `${f.id} (${f.frames})`).join(", ")}` : "no flow shows it"}`);
+        if (r.importers.length) console.log(`Update the imports in: ${r.importers.join(", ")}`);
       } else if (sub === "rm" && id && page) {
         known();
         console.log(removeFrame(root, id, page) ? `removed ${page} from ${id}` : `${page} is not a frame of ${id}`);
@@ -697,6 +749,11 @@ cdesign flows add <id> <page[#state]> [--title text] [--stack <frame-id>] [--rat
                                                       place a page on the flow's canvas (or stack it onto a frame)
 cdesign flows stack <id> <frame-id> <page[#state]> [--title text] [--rationale text]
                                                       add a page as a variation in an existing frame's stack
+cdesign flows set <id> <frame-id> [--page p] [--title text] [--size phone|tablet|desktop|WxH] [--at x,y]
+                                                      change a frame; one that grows pushes its neighbours
+cdesign flows states <id> <frame-id> "=Default" "error=Error" | --clear
+                                                      the states its selector offers (hash without #, then the label)
+cdesign flows mv <old-page> <new-page>                 move a page file and update every flow that shows it
 cdesign flows rm <id> <frame-id|page>                  take a frame off the canvas (the page file stays)
 flows are the viewer's canvas tabs, stored in ${FLOWS_DIR}/<id>.json; see \`cdesign skills get cdesign\` > Flows`);
     } catch (e) { fail((e as Error).message); }

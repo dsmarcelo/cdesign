@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { legalPlacement, placementVersion } from "./board-layout";
 import { insideProject } from "./modes";
+import { projectFiles } from "./project";
+import { relocateImports } from "./tsx";
 import { privatePreviewFolder } from "./review-capture";
 import { pruneUnreferencedVariants, unstageVariant, variantFoldersInFrames } from "./review-variants";
 
@@ -202,14 +204,94 @@ export function addFrame(root: string, id: string, page: string, title?: string)
   return f.frames.at(-1)!;
 }
 
+/** A frame named by its id, its page, or its page without the state when only one frame shows it. */
+function frameIndex(flow: Flow, ref: string): number {
+  const exact = flow.frames.findIndex((f) => f.id === ref || f.page === ref);
+  if (exact >= 0) return exact;
+  const same = flow.frames.filter((f) => baseFile(f.page) === ref);
+  if (same.length > 1) throw new Error(`${ref} is on several frames of "${flow.id}"; use an id: ${same.map((f) => f.id).join(", ")}`);
+  if (same.length) return flow.frames.indexOf(same[0]);
+  const known = flow.frames.map((f) => f.id).join(", ");
+  throw new Error(`No frame "${ref}" in flow "${flow.id}".${known ? ` Available frames: ${known}` : ""}`);
+}
+
+export type FrameChange = { page?: string; title?: string; w?: number; h?: number; x?: number; y?: number };
+
+/** Changes one frame. A frame that grows pushes the ones to its right and below, so a resize never fails on a full row. */
+export function setFrame(root: string, id: string, ref: string, change: FrameChange): FlowFrame {
+  const cur = readFlow(root, id), index = frameIndex(cur, ref), old = cur.frames[index];
+  if (change.page && old.stack && !old.stack.some((item) => item.page === change.page))
+    throw new Error(`Frame "${old.id}" is a stack. Add the page to it with \`cdesign flows stack ${id} ${old.id} ${change.page}\`, or pick one of: ${old.stack.map((item) => item.page).join(", ")}`);
+  const next = { ...old, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)) } as FlowFrame;
+  let frames = cur.frames.map((f, i) => i === index ? next : f);
+  if (!legalPlacement(cur.frames, frames) && change.x === undefined && change.y === undefined) {
+    const dx = Math.max(0, next.w - old.w), dy = Math.max(0, next.h - old.h);
+    frames = frames.map((f, i) => i === index ? f : { ...f, x: f.x + (f.x >= old.x + old.w ? dx : 0), y: f.y + (f.y >= old.y + old.h ? dy : 0) });
+  }
+  return updateFlow(root, id, { frames }).frames[index]!;
+}
+
+/** Sets the states the frame's selector offers (hash without # -> label), or removes the selector with null. */
+export function setStates(root: string, id: string, ref: string, states: Record<string, string> | null): FlowFrame {
+  const cur = readFlow(root, id), index = frameIndex(cur, ref);
+  return updateFlow(root, id, { frames: cur.frames.map((f, i) => i === index ? { ...f, states: states ?? undefined } : f) }).frames[index]!;
+}
+
+/**
+ * Moves a page and points every flow at the new path. When the file (or folder) was already moved, only the flows
+ * change. Flow files are edited as raw JSON: reading them as flows would drop frames that have another problem.
+ */
+export function movePage(root: string, from: string, to: string): { moved: boolean; flows: { id: string; frames: number }[]; importers: string[] } {
+  for (const path of [from, to]) if (!path.startsWith("design/") || path.split("/").includes("..") || path.includes("#")) throw new Error(`Use project-relative design/… paths without #state, got "${path}"`);
+  const source = statSync(join(root, from), { throwIfNoEntry: false }), target = existsSync(join(root, to));
+  if (source && target) throw new Error(`${to} already exists`);
+  if (!source && !target) throw new Error(`Neither ${from} nor ${to} exists`);
+  if (source?.isDirectory()) throw new Error(`${from} is a folder: move it yourself, then run this command again to update the flows`);
+  if (source && (!PREVIEWABLE.test(to) || from.split(".").pop() !== to.split(".").pop())) throw new Error(`${to} must keep the ${from.split(".").pop()} extension`);
+  const files = existsSync(join(root, FLOWS_DIR)) ? readdirSync(join(root, FLOWS_DIR)).filter((f) => f.endsWith(".json")) : [];
+  const parsed = files.map((f) => {
+    try { return { f, raw: JSON.parse(readFileSync(join(root, FLOWS_DIR, f), "utf8")) }; }
+    catch (e) { throw new Error(`${FLOWS_DIR}/${f}: invalid JSON: ${(e as Error).message}`); } // before anything moves
+  });
+  // importers are found before the move, while their paths still resolve
+  const stem = from.replace(/\.tsx$/, "");
+  const importers = !source || !from.endsWith(".tsx") ? [] : projectFiles(root, join(root, "design")).filter((f) => f !== from && /\.tsx?$/.test(f) &&
+    [...readFileSync(join(root, f), "utf8").matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)].some((m) => join(dirname(f), m[1]).split("\\").join("/").replace(/\.tsx$/, "") === stem));
+  if (source) {
+    mkdirSync(dirname(join(root, to)), { recursive: true });
+    if (from.endsWith(".tsx")) {
+      const text = relocateImports(readFileSync(join(root, from), "utf8"), join(root, from), join(root, to));
+      renameSync(join(root, from), join(root, to));
+      writeFileSync(join(root, to), text);
+    } else renameSync(join(root, from), join(root, to));
+  }
+  const point = (page: unknown) => {
+    if (typeof page !== "string") return page;
+    const [file, ...state] = page.split("#");
+    const next = file === from ? to : file.startsWith(from + "/") ? to + file.slice(from.length) : file;
+    return [next, ...state].join("#");
+  };
+  const flows: { id: string; frames: number }[] = [];
+  for (const { f, raw } of parsed) {
+    let frames = 0;
+    for (const frame of [raw?.frames, raw?.steps].flatMap((list) => Array.isArray(list) ? list : [])) {
+      if (!frame || typeof frame !== "object") continue;
+      const before = JSON.stringify(frame);
+      for (const holder of [frame, ...(Array.isArray(frame.stack) ? frame.stack : [])]) if (holder?.page) holder.page = point(holder.page);
+      if (frame.originalPage) frame.originalPage = point(frame.originalPage);
+      if (JSON.stringify(frame) !== before) frames++;
+    }
+    if (!frames) continue;
+    writeFileSync(join(root, FLOWS_DIR, f), JSON.stringify(raw, null, 2) + "\n");
+    flows.push({ id: f.slice(0, -5), frames });
+  }
+  return { moved: !!source, flows, importers };
+}
+
 /** Adds a page into an existing frame's stack on a flow canvas (promoting single frames into a stack). */
 export function stackFrame(root: string, id: string, frameRef: string, page: string, title?: string, rationale?: string): FlowFrame {
   const cur = readFlow(root, id);
-  const index = cur.frames.findIndex((f) => f.id === frameRef || f.page === frameRef || baseFile(f.page) === frameRef);
-  if (index < 0) {
-    const known = cur.frames.map((f) => f.id).join(", ");
-    throw new Error(`No frame "${frameRef}" in flow "${id}".${known ? ` Available frames: ${known}` : ""}`);
-  }
+  const index = frameIndex(cur, frameRef);
   const target = cur.frames[index];
   const originalPage = target.originalPage ?? target.page;
   const stack: StackItem[] = target.stack?.length

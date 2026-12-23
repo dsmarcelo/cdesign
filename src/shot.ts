@@ -95,6 +95,47 @@ export function renderPages(targets: RenderTarget[], tabs = Math.max(1, Math.min
   });
 }
 
+/** Stands in for a page that did not render, so the sheet keeps its place and says why. */
+function failedTile({ width, height }: RenderTarget, message: string): ShotResult {
+  const text = message.split("\n")[0].slice(0, 400).match(/.{1,40}/g)!.map((line, i) => `<tspan x="24" y="${60 + i * 26}">${line.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</tspan>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fee2e2"/><text font-family="sans-serif" font-size="18" fill="#991b1b">${text}</text></svg>`;
+  return { data: Buffer.from(svg), mime: "image/svg+xml", width, height, note: "", cssWidth: width, cssHeight: height };
+}
+
+export type SheetItem = RenderTarget & { label: string };
+export type Sheet = { shot: ShotResult; items: (SheetItem & RenderOutcome)[] };
+
+/** Numbered contact sheets of many screens: six phones or four wider screens each, so every one stays readable. */
+export function contactSheets(items: SheetItem[], theme?: "light" | "dark"): Promise<Sheet[]> {
+  return launch({}, async (ws, stop) => {
+    const browser = await connect(ws, stop);
+    try {
+      const shots: { shot: ShotResult; outcome: RenderOutcome }[] = [];
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+        while (next < items.length) {
+          const i = next++, t = items[i];
+          try {
+            const shot = await browser.shoot({ url: t.url, width: t.width, theme, format: "png", maxEdge: Infinity, maxHeight: t.height, y: 0, validate: true, stateCheck: true }, t.height);
+            shots[i] = { shot: { ...shot, note: "" }, outcome: { issues: shot.issues ?? [], elements: shot.elements ?? [] } };
+          } catch (e) { shots[i] = { shot: failedTile(t, (e as Error).message), outcome: { issues: [], elements: [], error: (e as Error).message } }; }
+        }
+      }));
+      const sheets: Sheet[] = [];
+      const all = items.map((item, i) => ({ ...item, ...shots[i].outcome, shot: shots[i].shot, n: i + 1 }));
+      for (const phones of [true, false]) {
+        const group = all.filter((x) => x.width <= 500 === phones), per = phones ? 6 : 4;
+        for (let i = 0; i < group.length; i += per) {
+          const part = group.slice(i, i + per);
+          const shot = await compose(browser.send, part.map((x) => ({ label: `${x.n}. ${x.label}`, width: x.width, shot: x.shot })), { format: "webp", maxEdge: 1568 }, phones ? 3 : 2);
+          sheets.push({ shot, items: part.map(({ shot: _, n, ...x }) => ({ ...x, label: `${n}. ${x.label}` })) });
+        }
+      }
+      return sheets;
+    } finally { browser.close(); }
+  });
+}
+
 /** Runs `use` against a throwaway headless Chrome, which is always killed and its profile removed. */
 async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (ws: string, stop?: AbortSignal) => Promise<T>): Promise<T> {
   o.signal?.throwIfAborted();
@@ -365,7 +406,7 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
 type Send = (method: string, params?: object, sessionId?: string) => Promise<any>;
 
 /** Lay the device shots side by side (top aligned, labelled) on a canvas inside Chrome and export one image. */
-async function compose(send: Send, parts: { label: string; width: number; shot: ShotResult }[], o: ShotOpts): Promise<ShotResult> {
+async function compose(send: Send, parts: { label: string; width: number; shot: ShotResult }[], o: Pick<ShotOpts, "format" | "maxEdge">, maxCols = 3): Promise<ShotResult> {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const items = parts.map((p) => ({ label: `${p.label} ${p.width}px`, src: `data:${p.shot.mime};base64,${p.shot.data.toString("base64")}`, w: p.shot.cssWidth, h: p.shot.cssHeight }));
@@ -373,7 +414,7 @@ async function compose(send: Send, parts: { label: string; width: number; shot: 
     expression: `(async () => {
       const items = ${JSON.stringify(items)}, gap = 40, pad = 24, maxEdge = ${o.maxEdge}, mime = ${JSON.stringify(`image/${o.format}`)};
       const imgs = await Promise.all(items.map((it) => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('compose failed')); i.src = it.src; })));
-      const cols = Math.min(3, items.length), rows = Math.ceil(items.length / cols);
+      const cols = Math.min(${maxCols}, items.length), rows = Math.ceil(items.length / cols);
       const widths = Array.from({length:cols}, (_, i) => Math.max(...items.filter((_, k) => k % cols === i).map(it => it.w)));
       const rowHeight = Math.max(...items.map(it => it.h));
       const W = pad * 2 + gap * (cols - 1) + widths.reduce((sum,w) => sum + w, 0);

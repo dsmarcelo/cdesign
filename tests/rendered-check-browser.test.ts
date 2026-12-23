@@ -48,6 +48,26 @@ test.skipIf(!chrome)("check --render finds pages that build but crash, and state
   expect(run("shot", "design/pages/Good.tsx#open").out).not.toContain("State looks ignored");
 }, 90000);
 
+test.skipIf(!chrome)("shot --flow returns every frame and state on numbered sheets, failures included", () => {
+  put("design/flows/all.json", JSON.stringify({ title: "All", frames: [
+    { id: "good", title: "Shop", page: "design/pages/Good.tsx", x: 0, y: 0, w: 402, h: 874, states: { "": "Default", open: "Open" } },
+    { id: "crash", page: "design/pages/Crash.tsx", x: 500, y: 0, w: 402, h: 874 },
+    { id: "wide", page: "design/pages/Good.tsx#open", x: 1000, y: 0, w: 1440, h: 900 },
+  ] }));
+  const r = run("shot", "--flow", "all", "--json");
+  expect(r.code, r.out).toBe(0);
+  const { sheets } = JSON.parse(r.out);
+  expect(sheets).toHaveLength(2); // phones, then wide screens
+  expect(sheets[0].note).toContain("1. Shop · Default — design/pages/Good.tsx: ");
+  expect(sheets[0].note).toContain("2. Shop · Open — design/pages/Good.tsx#open");
+  expect(sheets[0].note).toMatch(/3\. crash — design\/pages\/Crash\.tsx: failed: .*Missing is not defined/);
+  expect(sheets[1].note).toContain("4. wide");
+  for (const s of sheets) expect(existsSync(s.path)).toBe(true);
+  expect(run("shot", "--flow", "none").code).toBe(1);
+  expect(run("shot", "--flow", "all", "--full").code).toBe(1);
+  rmSync(join(root, "design/flows/all.json"));
+}, 60000);
+
 test.skipIf(!chrome)("an obscured control is one the user cannot reach, and its element is named", async () => {
   const button = '<button data-cd-file="p.html" data-cd-id="3:1" style="position:absolute;top:100px;left:20px;width:120px;height:40px">Pay</button>';
   const layer = (style: string, attrs = "") => `<div ${attrs} style="background:#fff;${style}">Layer</div>`;
