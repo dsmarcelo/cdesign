@@ -1185,7 +1185,7 @@ export async function serveDaemon(preferred = DEFAULT_PORT) {
       let html: string;
       try {
         if (capture) {
-          const bundle = await buildReact(root, rel, undefined, capture.readBundleInput, capture.generatedPreview);
+          const bundle = await capture.build(rel, (read) => buildReact(root, rel, undefined, read, capture.generatedPreview));
           for (const [url, asset] of bundle.assets) capture.assets.set(url, asset);
           html = bundle.html;
         } else html = await renderPage(root, rel);

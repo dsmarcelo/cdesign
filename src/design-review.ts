@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, linkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { placementVersion } from "./board-layout";
-import { beginReviewCapture, inputVersion, PREVIEW_OWNER, privatePreviewFolder, type EvidenceInputs } from "./review-capture";
+import { beginReviewCapture, inputVersion, PREVIEW_OWNER, privatePreviewFolder, type EvidenceInputs, type ReviewBuilds } from "./review-capture";
 import { readReviewedSource, sourceDigest } from "./review-sources";
 import { ChatError, ProjectChat, type Conversation } from "./chat";
 import { imageFile, saveImage } from "./chat-images";
@@ -15,7 +15,7 @@ import { readComments, update as updateComments, type Comment } from "./store";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { pruneSites, saveSite, siteCode, type SiteFiles } from "./review-sites";
 import type { IssueElement } from "./page-checks";
-import { RESPONSIVE_SIZES, screenshot } from "./shot";
+import { RESPONSIVE_SIZES, screenshot, sharedChrome, type SharedChrome } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
@@ -487,6 +487,9 @@ export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdi
   }
 }
 
+/** What the captures of one batch share: page builds, and one Chrome unless they render generated code. */
+type SharedCaptures = { builds: ReviewBuilds; chrome?: SharedChrome };
+
 export class DesignReview {
   private sessions = new Map<string, Session>();
   private lastChange?: LastReviewChange;
@@ -676,15 +679,16 @@ export class DesignReview {
 
   /** `generated` renders a review preview copy: abortable, under a hard deadline, reading only `allow`ed design files. */
   private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false,
-    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, stateCheck = false): Promise<ReviewEvidence> {
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, stateCheck = false, shared?: SharedCaptures): Promise<ReviewEvidence> {
     const variant = variantDir(frame.page);
-    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow);
+    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow, shared?.builds);
     try {
-      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate, stateCheck,
-        ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : { deadline: 45_000 }),
+      const shot = { url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate, stateCheck,
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
-        format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
+        format: "webp" as const, maxEdge: 1400, maxHeight: 0, y: 0 };
+      const result = generated ? await screenshot({ ...shot, signal: generated.signal, deadline: PREVIEW_CAPTURE_MS })
+        : shared?.chrome ? await shared.chrome.shoot({ ...shot, deadline: 45_000 }) : await screenshot({ ...shot, deadline: 45_000 });
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
       const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...imagesOf(s.evidence), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
@@ -696,14 +700,23 @@ export class DesignReview {
 
   /** A frame at its own size, then at each standard width it does not already have. */
   private async captureSizes(origin: string, frame: ReviewFrame, primary?: ReviewEvidence,
-    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
-    const main = primary ?? await this.capture(origin, frame, false, true, generated);
-    const sizes: ReviewEvidence[] = [];
-    if (!main.error) for (const { width, height } of RESPONSIVE_SIZES) {
-      generated?.signal.throwIfAborted();
-      if (width !== frame.w) sizes.push(await this.capture(origin, { ...frame, w: width, h: height }, false, true, generated));
-    }
-    return { ...main, sizes };
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, shared?: SharedCaptures): Promise<ReviewEvidence> {
+    // Preview copies run generated code, so each of their captures keeps a Chrome of its own.
+    const own: SharedCaptures | undefined = shared ? undefined : { builds: new Map(), chrome: generated ? undefined : sharedChrome() };
+    const using = shared ?? own;
+    try {
+      const main = primary ?? await this.capture(origin, frame, false, true, generated, false, using);
+      if (main.error) return { ...main, sizes: [] };
+      const wanted = RESPONSIVE_SIZES.filter(({ width }) => width !== frame.w);
+      const size = ({ width, height }: (typeof wanted)[number]) => this.capture(origin, { ...frame, w: width, h: height }, false, true, generated, false, using);
+      if (!generated) return { ...main, sizes: await Promise.all(wanted.map(size)) };
+      const sizes: ReviewEvidence[] = [];
+      for (const one of wanted) {
+        generated.signal.throwIfAborted();
+        sizes.push(await size(one));
+      }
+      return { ...main, sizes };
+    } finally { await own?.chrome?.close(); }
   }
 
   /** The notes a start request names, or the open review that already holds them for this same scope. */
@@ -852,6 +865,10 @@ export class DesignReview {
 
   private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = [], scope: ReviewFrame[] = s.frames) {
     const collect = async (wanted: ReviewFrame[]) => {
+      const shared = { builds: new Map(), chrome: sharedChrome() } satisfies SharedCaptures;
+      try { await collectWith(wanted, shared); } finally { await shared.chrome.close(); }
+    };
+    const collectWith = async (wanted: ReviewFrame[], shared: SharedCaptures) => {
       const frames = [...new Set(wanted)];
       s.frames = [...s.frames, ...frames.filter((f) => !s.frames.some((x) => x.id === f.id))];
       for (const batch of chunks(frames.filter((f) => !s.evidence.some((x) => x.id === f.id)), 3)) {
@@ -864,7 +881,7 @@ export class DesignReview {
         const captured = await Promise.all(batch.map((f) => {
           const ready = prepared.find((x) => x.id === f.id && x.page === f.page);
           // A note is read at the size it was written on; other widths would only slow the review down.
-          return s.noteLinks ? ready ?? this.capture(origin, f, false, true) : this.captureSizes(origin, f, ready);
+          return s.noteLinks ? ready ?? this.capture(origin, f, false, true, undefined, false, shared) : this.captureSizes(origin, f, ready, undefined, shared);
         }));
         if (s.canceled || s.closed) return;
         s.evidence.push(...captured);

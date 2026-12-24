@@ -13,6 +13,13 @@ export function reviewResource(path: string, method: string) {
 
 export type EvidenceInputs = Map<string, string | null>;
 
+type Bundle = { html: string; assets: Map<string, Blob> };
+/**
+ * Page builds shared by the captures of one review: most frames are states or sizes of the same page. It lives only as
+ * long as that review's captures, since a build also depends on things no input names (new files, what a CSS plugin reads).
+ */
+export type ReviewBuilds = Map<string, Promise<{ bundle: Bundle; inputs: EvidenceInputs }>>;
+
 /** Owner prefix in `_variant.json` that marks a folder as a private review preview copy. */
 export const PREVIEW_OWNER = "review-preview:";
 const VARIANT_FOLDER = /^design\/prototype\/variants\/[a-f0-9-]{36}\//i;
@@ -59,7 +66,7 @@ class ReviewCapture {
    * `allow` marks a generated-preview capture: HTTP assets and bundler inputs are limited to the design
    * dependencies it names, and the compilers run with module loading disabled.
    */
-  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string, readonly allow?: (file: string) => boolean) {
+  constructor(readonly root: string, readonly stagedEntry?: string, readonly variantFolder?: string, readonly allow?: (file: string) => boolean, readonly builds: ReviewBuilds = new Map()) {
     if (allow) this.served = new Map();
   }
 
@@ -107,6 +114,20 @@ class ReviewCapture {
     return bytes;
   };
 
+  /** Reuses a page build only while every file it read is unchanged, and reads those files again as this capture's own evidence. */
+  async build(file: string, run: (read: (absolute: string) => Buffer | undefined) => Promise<Bundle>): Promise<Bundle> {
+    const earlier = await this.builds.get(file)?.catch(() => undefined);
+    if (earlier && [...earlier.inputs].every(([input, version]) => { this.read(input); return this.inputs.get(input) === version; })) return earlier.bundle;
+    const inputs: EvidenceInputs = new Map();
+    const next = run((absolute) => {
+      const bytes = this.readBundleInput(absolute);
+      if (bytes) { const input = relative(this.root, resolve(absolute)).split(sep).join("/"); inputs.set(input, this.inputs.get(input)!); }
+      return bytes;
+    }).then((bundle) => ({ bundle, inputs }));
+    this.builds.set(file, next);
+    return (await next).bundle;
+  }
+
   generated(key: string, bytes: Buffer | string) {
     this.record(this.outputs, key, sourceDigest(bytes));
   }
@@ -114,9 +135,9 @@ class ReviewCapture {
 
 const active = new Map<string, ReviewCapture>();
 
-export function beginReviewCapture(root: string, stagedEntry?: string, variantFolder?: string, allow?: (file: string) => boolean) {
+export function beginReviewCapture(root: string, stagedEntry?: string, variantFolder?: string, allow?: (file: string) => boolean, builds?: ReviewBuilds) {
   const token = randomUUID();
-  const capture = new ReviewCapture(root, stagedEntry, variantFolder, allow);
+  const capture = new ReviewCapture(root, stagedEntry, variantFolder, allow, builds);
   active.set(token, capture);
   return { token, capture, close: () => active.delete(token) };
 }

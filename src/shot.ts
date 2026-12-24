@@ -70,6 +70,51 @@ export const ignoredState = (hash: string) => `${IGNORED_STATE}: ${hash} renders
 
 export const screenshot = (o: ShotOpts) => launch(o, (ws, stop) => capture(ws, o, stop));
 
+export type SharedChrome = ReturnType<typeof sharedChrome>;
+
+/**
+ * One Chrome for many trusted captures, started by the first one. Each capture gets its own browser context, so storage
+ * never leaks between them, and its own `deadline`. If Chrome dies, the next capture starts another.
+ */
+export function sharedChrome(tabs = Math.max(3, Math.min(6, Math.floor(availableParallelism() / 2)))) {
+  type Browser = Awaited<ReturnType<typeof connect>>;
+  let current: { browser: Promise<Browser>; stop: () => Promise<unknown> } | undefined, closed = false, free = tabs;
+  const queue: (() => void)[] = [];
+  const start = () => {
+    const ready = Promise.withResolvers<Browser>(), end = Promise.withResolvers<void>();
+    const life = launch({}, async (ws) => {
+      const browser = await connect(ws);
+      browser.lost.then(() => { if (current === mine) current = undefined; end.resolve(); });
+      ready.resolve(browser);
+      try { await end.promise; } finally { browser.close(); }
+    });
+    const mine = { browser: ready.promise, stop: () => { end.resolve(); return life.catch(() => {}); } };
+    life.catch((e) => { if (current === mine) current = undefined; ready.reject(e); });
+    ready.promise.catch(() => {});
+    return mine;
+  };
+  return {
+    async shoot(o: ShotOpts & { deadline: number }): Promise<ShotResult> {
+      if (free > 0) free--; else await new Promise<void>((ok) => queue.push(ok));
+      let timer: Timer | undefined;
+      try {
+        if (closed) throw new Error("The capture was stopped.");
+        const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(`The capture did not finish within ${Math.round(o.deadline / 1000)}s.`)), o.deadline); });
+        late.catch(() => {});
+        const browser = await Promise.race([late, (current ??= start()).browser]);
+        const { browserContextId } = await Promise.race([late, browser.send("Target.createBrowserContext")]);
+        try { return await Promise.race([late, browser.shoot(o, o.captureReview?.height ?? o.height ?? 900, browserContextId)]); }
+        finally { browser.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {}); }
+      } finally {
+        clearTimeout(timer);
+        const next = queue.shift();
+        if (next) next(); else free++;
+      }
+    },
+    async close() { closed = true; await current?.stop(); },
+  };
+}
+
 export type RenderTarget = { url: string; width: number; height: number };
 export type RenderOutcome = { issues: string[]; elements: IssueElement[]; error?: string };
 
@@ -208,7 +253,9 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
   await new Promise<void>((ok, fail) => { sock.onopen = () => ok(); sock.onerror = () => fail(new Error("cannot connect to Chrome")); });
   let n = 0;
   const waiting = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  const lost = Promise.withResolvers<void>();
   sock.onclose = () => {
+    lost.resolve();
     for (const w of waiting.values()) w.fail(new Error("The connection to Chrome closed."));
     waiting.clear();
   };
@@ -234,8 +281,8 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
   });
 
   // One page load + capture at a given viewport, in its own tab.
-  const load = async (o: ShotOpts, height: number): Promise<ShotResult> => {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const load = async (o: ShotOpts, height: number, browserContextId?: string): Promise<ShotResult> => {
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const cmd = (method: string, params: object = {}) => send(method, params, sessionId);
     const ev = async (expression: string) => {
@@ -378,26 +425,26 @@ async function connect(wsUrl: string, stop?: AbortSignal) {
 
   /** Pages without their state, kept so several states of one page load it once. */
   const plain = new Map<string, Promise<ShotResult | null>>();
-  const shoot = async (o: ShotOpts, height: number): Promise<ShotResult> => {
-    const shot = await load(o, height);
+  const shoot = async (o: ShotOpts, height: number, context?: string): Promise<ShotResult> => {
+    const shot = await load(o, height, context);
     const [url, hash] = [o.url.split("#")[0], new URL(o.url).hash];
     if (!o.stateCheck || hash.length < 2) return shot;
     const without = (findingsOnly?: boolean) => {
-      const key = JSON.stringify([url, o.width, height, o.theme, o.selector, o.format, findingsOnly]);
-      if (!plain.has(key)) plain.set(key, load({ ...o, url, validate: false, findingsOnly }, height).catch(() => null)); // e.g. the selector exists only in the state
+      const key = JSON.stringify([url, o.width, height, o.theme, o.selector, o.format, findingsOnly, context]);
+      if (!plain.has(key)) plain.set(key, load({ ...o, url, validate: false, findingsOnly }, height, context).catch(() => null)); // e.g. the selector exists only in the state
       return plain.get(key)!;
     };
     // both must match: a CSS :target changes only the pixels, and content below the crop only the document
     let base = await without(o.findingsOnly), image: ShotResult | null = shot;
     if (base?.dom !== shot.dom) return shot;
-    if (o.findingsOnly) [base, image] = await Promise.all([without(), load({ ...o, validate: false, findingsOnly: false }, height)]);
+    if (o.findingsOnly) [base, image] = await Promise.all([without(), load({ ...o, validate: false, findingsOnly: false }, height, context)]);
     if (base && image && base.data.equals(image.data)) {
       shot.issues?.push(ignoredState(hash));
       if (!o.validate) shot.note = [shot.note, ignoredState(hash)].filter(Boolean).join("\n");
     }
     return shot;
   };
-  return { send, shoot, close: () => { stop?.removeEventListener("abort", onStop); sock.close(); } };
+  return { send, shoot, lost: lost.promise, close: () => { stop?.removeEventListener("abort", onStop); sock.close(); } };
 }
 
 async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {

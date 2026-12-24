@@ -46,7 +46,7 @@ src/
   act.ts        `cdesign act`: finds controls by visible name and drives them with real input over DevTools
   render-check.ts  `check --render`: which pages and states to open, and what is reported
   page-checks.ts   layout heuristics evaluated inside the page (`pageIssues`), shared by inspect, generation and `check --render`
-  shot.ts       headless-Chrome screenshots (talks to Chrome over DevTools; `--responsive` = 390/768/1280px)
+  shot.ts       headless-Chrome screenshots (talks to Chrome over DevTools; `--responsive` = 390/768/1280px); `sharedChrome` runs a review batch in one Chrome, one browser context per capture
   export.ts     standalone website export;  publish.ts: deploys an export to a Vercel project (needs `vercel link` and an HTTPS publisher origin)
   store.ts      per-project `.cdesign/` state (comments.json, agent.json heartbeat) and `~/.cdesign` daemon/tunnel files
 ui/             viewer front end: index.html (shell), Canvas.tsx/canvas.css (free canvas of draggable page frames, Design/Preview modes), StackViewer.tsx (desktop stack overlay) + StackSheet.tsx (phone stack sheet) + StackButton.tsx (`#mdock-stack`: tap opens the sheet, hold shows the original, swipe switches) over the shared helpers in stack.ts, Components.tsx/components.css (`#components` sheet + Inspector), Chat.tsx (chat state, server protocol, composer on assistant-ui `ComposerPrimitive`) + ChatThread.tsx (assistant-ui external-store runtime over the chat's items, transcript, image upload adapter), overlay.js (injected into previews; selection + comments)
