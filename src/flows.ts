@@ -250,7 +250,7 @@ export function movePage(root: string, from: string, to: string): { moved: boole
   if (!source && !target) throw new Error(`Neither ${from} nor ${to} exists`);
   if (source?.isDirectory()) throw new Error(`${from} is a folder: move it yourself, then run this command again to update the flows`);
   if (source && !rebuilt && (!from.endsWith(".tsx") || !to.endsWith(".tsx"))) throw new Error("Only .tsx pages can be moved, and they keep that extension");
-  const files = existsSync(join(root, FLOWS_DIR)) ? readdirSync(join(root, FLOWS_DIR)).filter((f) => f.endsWith(".json")) : [];
+  const files = existsSync(join(root, FLOWS_DIR)) ? readdirSync(join(root, FLOWS_DIR)).filter((f) => f.endsWith(".json")).sort() : [];
   const parsed = files.map((f) => {
     try { return { f, raw: JSON.parse(readFileSync(join(root, FLOWS_DIR, f), "utf8")) }; }
     catch (e) { throw new Error(`${FLOWS_DIR}/${f}: invalid JSON: ${(e as Error).message}`); } // before anything moves
