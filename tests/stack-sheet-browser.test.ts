@@ -155,6 +155,9 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
     expect(await isOpen()).toBe(false);
     await touch("touchStart");
     await touch("touchMove", 40);
+    // Rest before lifting: Chrome treats an instant swipe as a fling and swallows the next tap while it lasts.
+    await Bun.sleep(300);
+    await touch("touchMove", 40.5);
     if (process.env.SHOT_DIR) { await Bun.sleep(300); writeFileSync(join(process.env.SHOT_DIR, "swipe.png"), await b.screenshot()); }
     await touch("touchEnd");
     await heading("Original cart");
