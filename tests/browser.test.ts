@@ -67,10 +67,10 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await cmd("Page.enable");
     if (mobile) {
       // A viewport-dependent page with a bottom CTA, as in a phone checkout flow.
-      const phonePage = (name: string) => `<style>body{margin:0}</style><main style="height:100vh;display:flex;flex-direction:column"><h1>${name}</h1><button id="cta" style="margin-top:auto;height:56px">Continue</button></main>`;
-      for (const name of ["Cart", "Payment", "Edit"]) put(`design/pages/${name}.html`, phonePage(name));
-      put("design/flows/other.json", JSON.stringify({title: "Other", frames: [{id: "cart", page: "design/pages/Cart.html", x: 0, y: 0, w: 402, h: 874}]}));
-      put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), states: i ? undefined : {"": "Default", empty: "Empty"}, title: name, page: `design/pages/${name}.html`, x: i * 482, y: 0, w: 402, h: 874}))}));
+      const phonePage = (name: string) => `export default () => <><style>{"body{margin:0}"}</style><main style={{height:"100vh",display:"flex",flexDirection:"column"}}><h1>${name}</h1><button id="cta" style={{marginTop:"auto",height:56}}>Continue</button></main></>;`;
+      for (const name of ["Cart", "Payment", "Edit"]) put(`design/pages/${name}.tsx`, phonePage(name));
+      put("design/flows/other.json", JSON.stringify({title: "Other", frames: [{id: "cart", page: "design/pages/Cart.tsx", x: 0, y: 0, w: 402, h: 874}]}));
+      put("design/flows/sale.json", JSON.stringify({title: "Sale", frames: ["Cart", "Payment", "Edit"].map((name, i) => ({id: name.toLowerCase(), states: i ? undefined : {"": "Default", empty: "Empty"}, title: name, page: `design/pages/${name}.tsx`, x: i * 482, y: 0, w: 402, h: 874}))}));
       const saleFile = readFileSync(join(root, "design/flows/sale.json"), "utf8");
       // Touch canvas: tablets keep it (phones open pages full-screen, checked at the end).
       await cmd("Emulation.setDeviceMetricsOverride", {width: 768, height: 1024, deviceScaleFactor: 2, mobile: true});
@@ -223,7 +223,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
 
       // Phones: no canvas and no top bars. A flow opens its first screen full-screen above a black bottom bar.
       await cmd("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 2, mobile: true});
-      await until(() => ev(`location.hash === "#design/pages/Cart.html" && !!document.querySelector('#mdock')`));
+      await until(() => ev(`location.hash === "#design/pages/Cart.tsx" && !!document.querySelector('#mdock')`));
       expect(await ev(`[".viewer-bar", "#bar", "#map"].map(s => getComputedStyle(document.querySelector(s)).display)`)).toEqual(["none", "none", "none"]);
       expect(await ev(`(() => { const d = document.querySelector('#mdock').getBoundingClientRect(), f = document.querySelector('#fr').getBoundingClientRect(), c = document.querySelector('#lside').getBoundingClientRect();
         return {bottom: Math.round(d.bottom) === innerHeight, above: f.bottom <= d.top + 1, wide: f.width >= 380, pill: c.top >= d.top && c.right <= innerWidth && c.left > 80, black: getComputedStyle(document.querySelector('#mdock')).backgroundColor}; })()`))
@@ -242,12 +242,12 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       expect(await ev(`[...document.querySelectorAll('#project-tools .pt-screen')].map(b => [b.textContent, b.getAttribute('aria-current')])`))
         .toEqual([["1Cart", "page"], ["2Payment", null], ["3Edit", null]]);
       await ev(`[...document.querySelectorAll('#project-tools .pt-screen')][1].click()`);
-      await until(() => ev(`location.hash === "#design/pages/Payment.html" && !document.querySelector('#project-tools').matches(':popover-open') && document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent === "Payment"`));
+      await until(() => ev(`location.hash === "#design/pages/Payment.tsx" && !document.querySelector('#project-tools').matches(':popover-open') && document.querySelector('#fr').contentDocument?.querySelector('h1')?.textContent === "Payment"`));
       expect(await ev("!!document.querySelector('#mdock select')")).toBe(false);
       // Another flow from the menu opens its first screen.
       await click("#mdock-menu");
       await ev(`[...document.querySelectorAll('#project-tools [role=menuitem]')].find(b => b.textContent.startsWith("Other")).click()`);
-      await until(() => ev(`location.hash === "#design/pages/Cart.html"`));
+      await until(() => ev(`location.hash === "#design/pages/Cart.tsx"`));
       // One button switches Select and Play.
       const pressed = () => ev(`document.querySelector('#mdock-mode').getAttribute('aria-pressed')`);
       const startPlay = await pressed();
@@ -267,8 +267,8 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     if (mapsOnly) {
       // Keep the pan and pinch origins clear of frames across headless Chrome defaults.
       await cmd("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
-      put("design/pages/Unassigned.html", "<main><h1>Unassigned page</h1></main>");
-      put("design/pages/AnotherFlow.html", "<main><h1>Another flow</h1></main>");
+      put("design/pages/Unassigned.tsx", "export default () => <main><h1>Unassigned page</h1></main>;");
+      put("design/pages/AnotherFlow.tsx", "export default () => <main><h1>Another flow</h1></main>;");
       put("design/components/ui/FilterDialog.tsx", "export function Preview(){return <dialog open>Filters</dialog>}");
       put("design/flows/home.json", JSON.stringify({
         title: "Home",
@@ -280,7 +280,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       // An old step/link flow still opens, as frames of its pages.
       put("design/flows/other.json", JSON.stringify({
         title: "Other Flow",
-        steps: [{id: "start", page: "design/pages/AnotherFlow.html"}, {id: "q", decision: "?"}],
+        steps: [{id: "start", page: "design/pages/AnotherFlow.tsx"}, {id: "q", decision: "?"}],
         links: [{from: "start", to: "q"}],
       }));
       const flowFile = () => JSON.parse(readFileSync(join(root, "design/flows/home.json"), "utf8"));
@@ -482,14 +482,14 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
       await until(() => ev(`!!document.querySelector(".cv-menu")`));
       await ev(`[...document.querySelectorAll(".cv-menu [role=menuitem]")].find(b => b.textContent === "Add page").click()`);
       await until(() => ev(`!!document.querySelector(".cv-add input")`));
-      await ev(`[...document.querySelectorAll(".cv-add .f")].find(b => b.title === "design/pages/Unassigned.html").click()`);
+      await ev(`[...document.querySelectorAll(".cv-add .f")].find(b => b.title === "design/pages/Unassigned.tsx").click()`);
       await until(() => flowFile().frames.length === 3);
-      expect(flowFile().frames[2]).toMatchObject({page: "design/pages/Unassigned.html", w: 768, h: 1024});
-      await until(() => ev(`document.querySelector(".frame.sel")?.dataset.screen === "design/pages/Unassigned.html"`));
+      expect(flowFile().frames[2]).toMatchObject({page: "design/pages/Unassigned.tsx", w: 768, h: 1024});
+      await until(() => ev(`document.querySelector(".frame.sel")?.dataset.screen === "design/pages/Unassigned.tsx"`));
       await key("Delete", "Delete");
       await until(() => flowFile().frames.length === 2);
       await ev(`[...document.querySelectorAll(".tabs .tab")].find(t => t.textContent === "Other Flow").click()`);
-      await until(() => ev(`location.hash === "#flow:other" && [...document.querySelectorAll("#map [data-screen]")].map(f => f.dataset.screen).join() === "design/pages/AnotherFlow.html"`));
+      await until(() => ev(`location.hash === "#flow:other" && [...document.querySelectorAll("#map [data-screen]")].map(f => f.dataset.screen).join() === "design/pages/AnotherFlow.tsx"`));
       return;
     }
     await navigate("/p/design/pages/Home.tsx", "button");
@@ -747,34 +747,13 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await until(() => ev("document.querySelector('#fr').contentDocument?.querySelector('#__cd-error')?.textContent.includes('Deliberate runtime failure')"));
     put("design/components/ui/Button.tsx", button);
     await until(() => ev("document.querySelector('#fr').contentDocument?.querySelector('button')?.textContent==='Count 0'"));
-    // Representative HTML → TSX → HTML fixtures: scalar/default props, named/default content, styles and state.
-    const css = 'body{margin:0;font-family:Arial;background:white;color:black} [data-theme=dark] body{background:black;color:white} button{padding:12px}';
-    put("design/_head.html", `<style>${css}</style>`);
-    put("design/styles.css", css);
-    put("design/components/ui/card.html", '<!-- Props: title. Slots: heading, default. --><article><h1>{{title|Hello}}</h1><slot name="heading"></slot><slot></slot></article>');
-    const html = '<c-card><span slot="heading">Subtitle</span><button onclick="this.textContent=\'Clicked\'">Save</button></c-card>';
-    put("design/pages/Original.html", html); put("design/pages/Roundtrip.html", html);
-    put("design/components/ui/Card.tsx", 'import type {ReactNode} from "react"; interface CardProps {title?:string;heading:ReactNode;children:ReactNode} export default function Card({title="Hello",heading,children}:CardProps){return <article><h1>{title}</h1>{heading}{children}</article>}');
-    put("design/pages/Converted.tsx", 'import Card from "../components/ui/Card";import {useState} from "react";export default function Page(){const [saved,setSaved]=useState(false);return <Card heading={<span>Subtitle</span>}><button onClick={()=>setSaved(true)}>{saved?"Clicked":"Save"}</button></Card>}');
-    for (const width of [390,1280]) for (const theme of ["light","dark"]) {
-      await cmd("Emulation.setDeviceMetricsOverride", {width,height:900,deviceScaleFactor:1,mobile:false});
-      const captures: string[] = [];
-      for (const [mode, page] of [["html","Original.html"],["react","Converted.tsx"],["html","Roundtrip.html"]]) {
-        put("design/cdesign.json",JSON.stringify({version:1,mode,tailwind:false})); await Bun.sleep(100);
-        await navigate(`/p/design/pages/${page}?raw=1`, "button");
-        await ev(`document.documentElement.setAttribute('data-theme',${JSON.stringify(theme)})`);
-        await ev("document.querySelector('button').click()"); await until(() => ev("document.querySelector('button').textContent==='Clicked'"));
-        captures.push((await cmd("Page.captureScreenshot", {format:"png"})).data);
-      }
-      expect(captures[1]).toBe(captures[0]); expect(captures[2]).toBe(captures[0]);
-    }
     await navigate("/#design/components/ui/Button.tsx", "#fr");
     expect(await ev("document.querySelector('.viewer-bar .update-app').hidden")).toBe(true);
     const runtimeSource = readFileSync(runtimeCli, "utf8");
     appendFileSync(runtimeCli, "\nconst = broken;\n");
     await cmd("Page.navigate", { url: `http://localhost:${port}/` });
     await until(() => ev("document.querySelector('#pick .update-app:not([hidden])')?.offsetWidth > 0"));
-    await navigate("/#design/pages/Roundtrip.html", "#fr");
+    await navigate("/#design/pages/Home.tsx", "#fr");
     const click = async (selector: string) => {
       const { x, y } = await ev(`(() => {
         const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
@@ -791,7 +770,7 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
     await until(() => ev("!document.querySelector('#update-dialog').open && document.querySelector('.viewer-bar .update-app:not([hidden])')?.offsetWidth > 0"));
     writeFileSync(runtimeCli, runtimeSource + "\n// reload browser fixture\n");
     await click(".viewer-bar .update-app");
-    await until(() => ev("window.beforeUpdate === undefined && location.hash === '#design/pages/Roundtrip.html' && !!document.querySelector('#fr')?.contentDocument?.querySelector('button')")).catch(async (error) => {
+    await until(() => ev("window.beforeUpdate === undefined && location.hash === '#design/pages/Home.tsx' && !!document.querySelector('#fr')?.contentDocument?.querySelector('button')")).catch(async (error) => {
       const state = await ev("({ beforeUpdate: window.beforeUpdate, url: location.href, message: document.querySelector('#update-message')?.textContent, frame: document.querySelector('#fr')?.src })");
       const daemonState = readFileSync(join(home, "daemon.json"), "utf8");
       const status = await fetch(base + "/__cd/update").then((r) => r.text()).catch(String);
@@ -810,4 +789,4 @@ async function runBrowserChecks(mapsOnly = false, mobile = false) {
 
 test.skipIf(!chrome)("browser: canvas tabs, frame drag/resize/size, Design and Preview modes, element comments", () => runBrowserChecks(true), 60000);
 test.skipIf(!chrome)("browser: touch canvas on tablets, full-screen pages and bottom bar on phones", () => runBrowserChecks(true, true), 60000);
-test.skipIf(!chrome)("browser: React hooks, styling, original source comments, reloads, errors, screenshots and conversion parity", () => runBrowserChecks(), 60000);
+test.skipIf(!chrome)("browser: React hooks, styling, original source comments, reloads, errors, screenshots and updates", () => runBrowserChecks(), 60000);

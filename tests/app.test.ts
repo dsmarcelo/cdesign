@@ -227,9 +227,9 @@ test("comments: detachment detection, manual reattachment, edit, bulk send, reop
   const home = join(dir, "home");
   const root = join(dir, "project");
   mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
-  const page = join(root, "design/pages/Home.html");
-  writeFileSync(page, "<!doctype html><html><body>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</body></html>\n");
+  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
+  const page = join(root, "design/pages/Home.tsx");
+  writeFileSync(page, "export default () => <main>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</main>;\n");
   const env = { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" };
   let daemon: ReturnType<typeof Bun.spawn> | null = null;
   try {
@@ -246,12 +246,12 @@ test("comments: detachment detection, manual reattachment, edit, bulk send, reop
     const c1 = await (await fetch(base + "/__cd/comments", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "2:1", selector: "h1", tag: "h1", targetText: "Hero title", text: "Tighten hero" }),
+      body: JSON.stringify({ file: "design/pages/Home.tsx", cdId: "2:1", selector: "h1", tag: "h1", targetText: "Hero title", text: "Tighten hero" }),
     })).json() as any;
     const c2 = await (await fetch(base + "/__cd/comments", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "3:1", selector: "p", tag: "p", targetText: "Subtitle copy", text: "Darken subtitle" }),
+      body: JSON.stringify({ file: "design/pages/Home.tsx", cdId: "3:1", selector: "p", tag: "p", targetText: "Subtitle copy", text: "Darken subtitle" }),
     })).json() as any;
 
     // Edit draft text
@@ -278,7 +278,7 @@ test("comments: detachment detection, manual reattachment, edit, bulk send, reop
     expect(sentAgain.queued).toBe(0);
 
     // Move source lines: put <p> on line 2 and <h1> on line 3 -> c1 must become detached, never silently retargeted to <p>
-    writeFileSync(page, "<!doctype html><html><body>\n<p>Moved above</p>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</body></html>\n");
+    writeFileSync(page, "export default () => <main>\n<p>Moved above</p>\n<h1>Hero title</h1>\n<p>Subtitle copy</p>\n</main>;\n");
     const afterMove = await (await fetch(base + "/__cd/comments")).json() as any[];
     const movedC1 = afterMove.find((x) => x.id === c1.id);
     expect(movedC1.detached).toBe(true);
@@ -289,7 +289,7 @@ test("comments: detachment detection, manual reattachment, edit, bulk send, reop
     const reattached = await fetch(`${base}/__cd/comments/${c1.id}/reattach`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ file: "design/pages/Home.html", cdId: "3:1", selector: "h1", tag: "h1", targetText: "Hero title" }),
+      body: JSON.stringify({ file: "design/pages/Home.tsx", cdId: "3:1", selector: "h1", tag: "h1", targetText: "Hero title" }),
     });
     expect(reattached.ok).toBe(true);
     const afterReattach = await (await fetch(base + "/__cd/comments")).json() as any[];

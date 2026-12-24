@@ -27,7 +27,7 @@ export const thumbPath = (file: string) => {
   const [base, state] = splitState(file);
   return "/p/" + pagePath(base) + "?thumb=1" + (state ? "#" + state : "");
 };
-export const baseName = (file: string) => file.split("/").pop()!.replace(/\.(tsx|html)$/, "");
+export const baseName = (file: string) => file.split("/").pop()!.replace(/\.tsx$/, "");
 
 export const DEVICES: Record<string, [number, number]> = {
   "iPhone 18": [402, 874],

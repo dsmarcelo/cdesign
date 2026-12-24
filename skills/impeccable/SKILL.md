@@ -6,7 +6,7 @@ metadata:
   source: "Adapted from Impeccable by Paul Bakaus (github.com/pbakaus/impeccable), Apache-2.0. Trimmed to web design and review inside cdesign; the Impeccable CLI, live mode, hooks and native platforms are removed."
 ---
 
-Make design that earns the name craft. Work as a strong design director would: production-grade TSX/HTML, a clear point of view, a deep grasp of what the product and its users need.
+Make design that earns the name craft. Work as a strong design director would: production-grade TSX, a clear point of view, a deep grasp of what the product and its users need.
 
 - Finish the job: the deliverable is complete, except assets the user must provide.
 - Scale ambition to the surface's mode (below).
@@ -25,7 +25,9 @@ These references were written for the Impeccable CLI, which is not installed. Tr
 | Links to `init`, `document`, `live`, `visualize`, `region-map`, `ios`, `android`, `*.native` | Removed on purpose (no CLI, no native targets); skip them. |
 | Sub-agent prompts (`agents/*`) | Use `reference/degraded/*` and do the work in this context. |
 
-cdesign rules win over this skill: React+Tailwind or HTML per `design/cdesign.json`, complete Tailwind class strings, tokens via `design/tailwind.css`/`tokens`, component previews, `cdesign check`.
+cdesign rules win over this skill: React TSX, with Tailwind when `design/cdesign.json` has it on, complete Tailwind class strings, tokens via `design/tailwind.css`/`tokens`, component previews, `cdesign check`.
+
+Without file access to this skill, read a reference with `cdesign skills get impeccable/<name>`, for example `impeccable/polish`.
 
 ## Setup
 

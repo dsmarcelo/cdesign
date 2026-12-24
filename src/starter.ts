@@ -7,14 +7,11 @@ import { readConfig } from "./project";
 
 export function createStarterPage(root: string): { page: string; flow: string } {
   if (listPages(root).length) throw new Error("This project already has pages.");
-  const { mode, tailwind } = readConfig(root);
-  const page = `design/pages/Home.${mode === "react" ? "tsx" : "html"}`;
-  const text = "Edit this page, or ask your agent to design it.";
-  const main = tailwind ? 'class="mx-auto max-w-md p-8"' : 'style="max-width: 28rem; margin: 0 auto; padding: 2rem;"';
-  const title = tailwind ? ' class="text-2xl font-semibold"' : "";
-  const body = mode === "react"
-    ? `export default function Home() {\n  return (\n    <main ${tailwind ? main.replace("class=", "className=") : 'style={{ maxWidth: "28rem", margin: "0 auto", padding: "2rem" }}'}>\n      <h1${title.replace("class=", "className=")}>Home</h1>\n      <p>${text}</p>\n    </main>\n  );\n}\n`
-    : `<!doctype html>\n<html>\n<head></head>\n<body>\n  <main ${main}>\n    <h1${title}>Home</h1>\n    <p>${text}</p>\n  </main>\n</body>\n</html>\n`;
+  const page = "design/pages/Home.tsx";
+  const [main, title] = readConfig(root).tailwind
+    ? ['className="mx-auto max-w-md p-8"', ' className="text-2xl font-semibold"']
+    : ['style={{ maxWidth: "28rem", margin: "0 auto", padding: "2rem" }}', ""];
+  const body = `export default function Home() {\n  return (\n    <main ${main}>\n      <h1${title}>Home</h1>\n      <p>Edit this page, or ask your agent to design it.</p>\n    </main>\n  );\n}\n`;
   mkdirSync(dirname(join(root, page)), { recursive: true });
   writeFileSync(join(root, page), body, { flag: "wx" });
   const flow = listFlows(root)[0]?.id ?? createFlow(root, "Main").id;

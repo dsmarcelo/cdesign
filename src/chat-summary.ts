@@ -1,9 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { componentCatalog } from "./catalog";
 import { baseFile, listFlows, readFlow } from "./flows";
-import { components, listPages } from "./modes";
-import { readConfig } from "./project";
+import { listPages } from "./modes";
 import type { TakesAttempt } from "./review-variants";
 import { readComments } from "./store";
 import type { Item, TurnStatus } from "./chat-providers";
@@ -72,44 +71,7 @@ export function filesFromItem(root: string, item: Item): string[] {
 }
 
 const isDesignPagePath = (f: string) =>
-  (/^design\/(pages|prototype)\/.+\.tsx$/.test(f) && !f.split("/").pop()!.startsWith("_")) ||
-  (/^design\/.+\.html$/.test(f) && !f.startsWith("design/components/") && !f.split("/").pop()!.startsWith("_"));
-
-/** Find HTML pages that use a given `<c-name>` component (directly or transitively through other HTML components). */
-function htmlComponentConsumers(root: string, compFile: string): { name: string; pages: string[] } | null {
-  const index = components(root);
-  let targetName: string | null = null;
-  for (const [name, file] of index) {
-    if (file === compFile) { targetName = name; break; }
-  }
-  if (!targetName) return null;
-  // Build reverse dependency graph: component name -> components/pages that reference `<c-name`
-  const usedTags = (file: string): string[] => {
-    try {
-      const src = readFileSync(join(root, file), "utf8");
-      const found = new Set<string>();
-      for (const m of src.matchAll(/<c-([a-z0-9-]+)(?=[\s/>])/gi)) found.add(m[1].toLowerCase());
-      return [...found];
-    } catch { return []; }
-  };
-  const affectedNames = new Set<string>([targetName.toLowerCase()]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const [name, file] of index) {
-      const low = name.toLowerCase();
-      if (affectedNames.has(low)) continue;
-      if (usedTags(file).some((t) => affectedNames.has(t))) {
-        affectedNames.add(low);
-        grew = true;
-      }
-    }
-  }
-  const pages = listPages(root)
-    .filter((p) => p.endsWith(".html") && usedTags(p).some((t) => affectedNames.has(t)))
-    .sort();
-  return { name: targetName, pages };
-}
+  /^design\/(pages|prototype)\/.+\.tsx$/.test(f) && !f.split("/").pop()!.startsWith("_");
 
 /** Map page path -> first matching canvas flow & frame so the card can link directly to the board. */
 function pageFrameIndex(root: string): Map<string, { flowId: string; frameId: string }> {
@@ -165,15 +127,12 @@ export function buildTurnSummary(input: SummaryInput): TurnSummary {
 
   const knownPages = new Set(listPages(root));
   const frameByPage = pageFrameIndex(root);
-  const mode = readConfig(root).mode;
   const reactCompByFile = new Map<string, { name: string; usedIn: string[] }>();
-  if (mode === "react") {
-    try {
-      for (const g of componentCatalog(root).groups) {
-        for (const c of g.components) reactCompByFile.set(c.file, { name: c.name, usedIn: c.usedIn });
-      }
-    } catch { /* catalog unavailable */ }
-  }
+  try {
+    for (const g of componentCatalog(root).groups) {
+      for (const c of g.components) reactCompByFile.set(c.file, { name: c.name, usedIn: c.usedIn });
+    }
+  } catch { /* catalog unavailable */ }
 
   const affectedMap = new Map<string, AffectedDesign>();
   const addAffected = (file: string, via?: string) => {
@@ -197,13 +156,6 @@ export function buildTurnSummary(input: SummaryInput): TurnSummary {
     if (reactComp) {
       for (const page of reactComp.usedIn) addAffected(page, reactComp.name);
       continue;
-    }
-    if (mode === "html" && file.startsWith("design/components/") && file.endsWith(".html")) {
-      const htmlComp = htmlComponentConsumers(root, file);
-      if (htmlComp) {
-        for (const page of htmlComp.pages) addAffected(page, htmlComp.name);
-        continue;
-      }
     }
     if (knownPages.has(file) || isDesignPagePath(file)) {
       addAffected(file);

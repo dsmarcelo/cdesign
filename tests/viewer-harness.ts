@@ -23,7 +23,6 @@ export async function until<T>(fn: () => T | Promise<T>, timeout = 15000, what =
 }
 
 export type FixtureOptions = {
-  mode: "react" | "html";
   /** Number of frames on the main flow (pages are generated round-robin from a small set). */
   frames?: number;
   /** Seed draft comments on the first page. */
@@ -37,37 +36,30 @@ export type Fixture = { dir: string; root: string; home: string; bin: string; pr
 const LONG = "A Deliberately Very Long Label That Should Truncate Rather Than Push Controls Off Screen";
 
 /** Builds a temp project with long labels, nested frames (scroll areas inside fixed shells), state fragments and component previews. */
-export function makeFixture(o: FixtureOptions): Fixture {
+export function makeFixture(o: FixtureOptions = {}): Fixture {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-vh-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome");
   for (const d of [root, home, bin]) mkdirSync(d, { recursive: true });
   const put = (file: string, body: string) => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), body); };
   const pages: string[] = [];
-  if (o.mode === "react") {
-    if (Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode !== 0) throw new Error("cdesign init failed");
-    put("design/components/Card.tsx", `export function Card({ title }: { title: string }) { return <section style={{border:"1px solid #ccc",padding:12,borderRadius:8}}><h3 style={{margin:0}}>{title}</h3><div style={{maxHeight:80,overflow:"auto"}}>{Array.from({length:12},(_,i)=><p key={i}>Row {i}</p>)}</div></section>; }
+  if (Bun.spawnSync([process.execPath, cli, "init"], { cwd: root }).exitCode !== 0) throw new Error("cdesign init failed");
+  put("design/components/Card.tsx", `export function Card({ title }: { title: string }) { return <section style={{border:"1px solid #ccc",padding:12,borderRadius:8}}><h3 style={{margin:0}}>{title}</h3><div style={{maxHeight:80,overflow:"auto"}}>{Array.from({length:12},(_,i)=><p key={i}>Row {i}</p>)}</div></section>; }
 export const Preview = () => <Card title="${LONG}" />;
 `);
-    put("design/components/Badge.tsx", `export function Badge({ label }: { label: string }) { return <span style={{padding:"2px 6px",background:"#eef"}}>{label}</span>; }
+  put("design/components/Badge.tsx", `export function Badge({ label }: { label: string }) { return <span style={{padding:"2px 6px",background:"#eef"}}>{label}</span>; }
 `);
-    const kinds = [
-      ["Home", `import {Card} from "../components/Card"; import {Badge} from "../components/Badge"; import {useEffect,useState} from "react";
+  const kinds = [
+    ["Home", `import {Card} from "../components/Card"; import {Badge} from "../components/Badge"; import {useEffect,useState} from "react";
 export default function Home(){const [h,setH]=useState(location.hash);useEffect(()=>{const f=()=>setH(location.hash);addEventListener("hashchange",f);return()=>removeEventListener("hashchange",f)},[]);
 return <main style={{minHeight:"120vh",fontFamily:"sans-serif"}}><header style={{position:"sticky",top:0,background:"#fff"}}><h1 id="title">${LONG}</h1><Badge label="New"/></header><button id="cta">Action</button>{h==="#dialog"&&<div role="dialog" id="dlg" style={{position:"fixed",inset:40,background:"#fff",border:"1px solid"}}>Dialog state</div>}<Card title="Nested scroll"/></main>}`],
-      ["Settings", `export default function Settings(){return <main style={{background:"#111",color:"#eee",minHeight:"100vh"}}><h1>Settings</h1><input id="name" defaultValue="${LONG}"/></main>}`],
-      ["List", `export default function List(){return <main><ul>{Array.from({length:40},(_,i)=><li key={i}>Item {i}</li>)}</ul></main>}`],
-    ] as const;
-    for (const [n, body] of kinds) { put(`design/pages/${n}.tsx`, body); pages.push(`design/pages/${n}.tsx`); }
-  } else {
-    put("design/index.html", `<!doctype html><html><head><meta charset="utf-8"><title>Home</title></head><body><h1 id="title">${LONG}</h1><button id="cta">Action</button><div style="max-height:80px;overflow:auto">${Array.from({ length: 12 }, (_, i) => `<p>Row ${i}</p>`).join("")}</div></body></html>`);
-    put("design/settings.html", `<!doctype html><html><body style="background:#111;color:#eee"><h1>Settings</h1><input id="name" value="${LONG}"></body></html>`);
-    put("design/list.html", `<!doctype html><html><body><ul>${Array.from({ length: 40 }, (_, i) => `<li>Item ${i}</li>`).join("")}</ul></body></html>`);
-    pages.push("design/index.html", "design/settings.html", "design/list.html");
-  }
+    ["Settings", `export default function Settings(){return <main style={{background:"#111",color:"#eee",minHeight:"100vh"}}><h1>Settings</h1><input id="name" defaultValue="${LONG}"/></main>}`],
+    ["List", `export default function List(){return <main><ul>{Array.from({length:40},(_,i)=><li key={i}>Item {i}</li>)}</ul></main>}`],
+  ] as const;
+  for (const [n, body] of kinds) { put(`design/pages/${n}.tsx`, body); pages.push(`design/pages/${n}.tsx`); }
   const n = o.frames ?? 2, cols = Math.max(1, Math.ceil(Math.sqrt(n)));
   const frames = Array.from({ length: n }, (_, i) => ({
     id: `f${i}`, title: i === 0 ? LONG : `Frame ${i}`,
-    page: pages[i % pages.length] + (i === 3 && o.mode === "react" ? "#dialog" : ""),
+    page: pages[i % pages.length] + (i === 3 ? "#dialog" : ""),
     x: (i % cols) * 480, y: Math.floor(i / cols) * 940, w: 402, h: 874,
   }));
   put("design/flows/main.json", JSON.stringify({ title: `Main Flow ${LONG}`, frames }, null, 2));

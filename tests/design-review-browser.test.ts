@@ -10,7 +10,8 @@ const cli = join(import.meta.dir, "../src/cli.ts");
 const fixture = join(import.meta.dir, "fixtures/fake-codex.ts");
 const claudeFixture = join(import.meta.dir, "fixtures/fake-claude.ts");
 
-async function until<T>(fn: () => T | Promise<T>, message: string, timeout = 30_000): Promise<NonNullable<T>> {
+/** A flow review takes 28 captures and builds the page for each one, which is slow on a busy machine. */
+async function until<T>(fn: () => T | Promise<T>, message: string, timeout = 90_000): Promise<NonNullable<T>> {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     try {
@@ -56,43 +57,49 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
   put(imageFile, bitmap(1));
   put(styleFile, style("red"));
   put("design/fixture.json", JSON.stringify({ label: "Fixture ready" }));
-  const initialHtml = `<link rel="stylesheet" href="/p/${styleFile}"><main><c-button label="First" /><c-button label="Second" />
-<output id="state-probe"></output><output id="fixture-probe">Loading</output></main>
-<script>
-  const image = new Image();
-  image.onload = () => document.querySelector("button").style.backgroundColor = image.naturalWidth === 1 ? "pink" : "lime";
-  image.src = "/${imageFile}";
-  fetch("/design/action-label.txt").then(r=>r.text()).then(label=>{
-    const button = document.querySelector("button");
-    if (label) button.textContent = label;
-    else button.remove();
-  });
-  const paint = () => document.getElementById("state-probe").textContent = location.hash === "#open" ? "Open" : "Saved";
-  addEventListener("hashchange", paint); paint();
-  const captured = new URLSearchParams(location.search).has("cd-capture");
-  const status = (path, options) => fetch(path,options).then(r=>r.ok?"allowed":"failed").catch(()=>"blocked");
-  Promise.all([
-    fetch("/design/fixture.json").then(r=>r.json()).then(x=>x.label),
-    status("/design/fixture.json",{method:"HEAD"}),
-    captured ? status("/design/fixture.json",{method:"POST",body:"attempt"}) : "",
-    captured ? status("http://127.0.0.1:${foreign.port}/fixture") : "",
-    captured ? status("/__cd/files") : ""
-  ]).then(result => document.getElementById("fixture-probe").textContent = result.join("|"))
-    .catch(() => document.getElementById("fixture-probe").textContent = "Fixture failed");
-</script>`;
-  const initialComponent = '<button style="color:#777">{{label}}</button>';
-  const first = "design/pages/First.html", component = "design/components/button.html", second = "design/pages/Second.tsx";
-  put("design/cdesign.json", JSON.stringify({ version: 1, mode: "html", tailwind: false }));
-  put(first, initialHtml);
+  const initialPage = `import { useEffect } from "react";
+import Button from "../components/Button";
+const status = (path: string, options?: RequestInit) => fetch(path, options).then((r) => r.ok ? "allowed" : "failed").catch(() => "blocked");
+export default function First() {
+  useEffect(() => {
+    const button = document.querySelector("button")!, output = (id: string) => document.getElementById(id)!;
+    const image = new Image();
+    image.onload = () => { button.style.backgroundColor = image.naturalWidth === 1 ? "pink" : "lime"; };
+    image.src = "/${imageFile}";
+    fetch("/design/action-label.txt").then((r) => r.text()).then((label) => { if (label) button.textContent = label; else button.remove(); });
+    const paint = () => { output("state-probe").textContent = location.hash === "#open" ? "Open" : "Saved"; };
+    addEventListener("hashchange", paint); paint();
+    const captured = new URLSearchParams(location.search).has("cd-capture");
+    Promise.all([
+      fetch("/design/fixture.json").then((r) => r.json()).then((x) => x.label),
+      status("/design/fixture.json", { method: "HEAD" }),
+      captured ? status("/design/fixture.json", { method: "POST", body: "attempt" }) : "",
+      captured ? status("http://127.0.0.1:${foreign.port}/fixture") : "",
+      captured ? status("/__cd/files") : "",
+    ]).then((result) => { output("fixture-probe").textContent = result.join("|"); }, () => { output("fixture-probe").textContent = "Fixture failed"; });
+  }, []);
+  return <><link rel="stylesheet" href="/p/${styleFile}" /><main><Button label="First" /><Button label="Second" />
+    <output id="state-probe" /><output id="fixture-probe" /></main></>;
+}
+`;
+  const buttonSource = (before = "") => `import type { CSSProperties } from "react";
+export default function Button({ label, style }: { label: string; style?: CSSProperties }) {
+  return <>${before}<button style={{ color: "#777", ...style }}>{label}</button></>;
+}
+`;
+  const initialComponent = buttonSource();
+  const first = "design/pages/First.tsx", component = "design/components/Button.tsx", second = "design/pages/Second.tsx";
+  put("design/cdesign.json", JSON.stringify({ version: 1, mode: "react", tailwind: false }));
+  put(first, initialPage);
   put(component, initialComponent);
-  put("design/pages/Compatible.html", '<main><c-button label="Same pattern" /><button>Same pattern</button></main>');
+  put("design/pages/Compatible.tsx", 'import Button from "../components/Button";\nexport default () => <main><Button label="Same pattern" /><button>Same pattern</button></main>;');
   put("design/pages/LocalButton.tsx", 'export default function LocalButton({label}:{label:string}) {return <button>{label}</button>}');
   const bundledImage = readFileSync(join(import.meta.dir, "../ui/icon-192.png"));
   put("design/pages/action-preview.png", bundledImage);
   put(second, 'import LocalButton from "./LocalButton";\nimport image from "./action-preview.png";\nexport default function Page(){return <main style={{paddingTop:1600}}><LocalButton label={"Action at " + location.hash}/><img src={image} alt="Bundled fixture" width={16}/></main>}');
   const frames = [
-    { id: "html", page: first, x: 0, y: 0, w: 430, h: 700 },
-    { id: "compatible", page: "design/pages/Compatible.html", x: 530, y: 0, w: 430, h: 700 },
+    { id: "first", page: first, x: 0, y: 0, w: 430, h: 700 },
+    { id: "compatible", page: "design/pages/Compatible.tsx", x: 530, y: 0, w: 430, h: 700 },
     ...Array.from({ length: 3 }, (_, i) => ({ id: "context-" + i, page: first, x: 1200 + i * 600, y: 0, w: 430, h: 700 })),
     { id: "tsx", page: second + "#actions-menu-open", x: 12_000, y: 600, w: 430, h: 620 },
     { id: "closed", page: second, x: 12_800, y: 600, w: 430, h: 620 },
@@ -174,13 +181,13 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     const click = (label: string) => ev(`${button(label)}.click()`);
     const ready = (label: string) => until(() => ev(`!!(${button(label)})`), `Missing button: ${label}`);
     const reviewId = () => ev(`localStorage.getItem("cd-review:flow:main")`) as Promise<string>;
-    const pageColor = () => ev(`(() => { const f=document.querySelector('[data-frame="html"] iframe'); return [...f.contentDocument.querySelectorAll('button')].map(x=>f.contentWindow.getComputedStyle(x).color); })()`);
+    const pageColor = () => ev(`(() => { const f=document.querySelector('[data-frame="first"] iframe'); return [...f.contentDocument.querySelectorAll('button')].map(x=>f.contentWindow.getComputedStyle(x).color); })()`);
     await cmd("Page.enable");
     await cmd("Page.navigate", { url: base + "/" });
-    await until(() => ev(`document.querySelector("#map")?.hidden===false && !!document.querySelector('[data-frame="html"]')`), "Canvas was not the default");
+    await until(() => ev(`document.querySelector("#map")?.hidden===false && !!document.querySelector('[data-frame="first"]')`), "Canvas was not the default");
     expect(await ev(`document.querySelector('.review-launch').getAttribute('aria-expanded')`)).toBe("false");
     expect(await ev(`document.querySelector('.cv-viewport').clientWidth > innerWidth - 24`)).toBe(true);
-    const selection = [{ frameId: "html", label: "First" }];
+    const selection = [{ frameId: "first", label: "First" }];
     const readFrames = () => JSON.parse(readFileSync(join(root, flowFile), "utf8")).frames;
     const snapshot = async (cid: string) => (await fetch(base + "/__cd/chat?c=" + cid)).json();
     const stagedFolders = (run: { takes: { deck: { stack: { page: string }[] } } }) => run.takes.deck.stack.map((s: { page: string }) => s.page.split("/").slice(0, 4).join("/")) as string[];
@@ -214,14 +221,14 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       };
       await ev(`sessionStorage.setItem("cd-flow-chat", "1")`);
       await reload();
-      const first_ = await note("html", "Make First stronger", "First", { page: first });
+      const first_ = await note("first", "Make First stronger", "First", { page: first });
       const same = await note("compatible", "Tone down Same pattern", "Same pattern");
       await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 2 notes into a review?"`), "Notes card missing");
       expect(await ev(`${card}.querySelector("small").textContent`)).toBe("On 2 frames");
       await shoot("card");
       await click("Not now");
       await until(() => ev(`!${card}`), "Not now did not hide the card");
-      const third = await note("html", "Second needs work", "Second");
+      const third = await note("first", "Second needs work", "Second");
       await until(() => ev(`${card}?.querySelector("strong")?.textContent === "Turn your 3 notes into a review?"`), "A new note did not offer the review again");
       await click("Start a review");
       await ready("Start review");
@@ -268,7 +275,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       await click("Retry");
       await until(async () => (await radios()).every((s) => s === "ready"), "Retry did not fill the failed version");
       expect((await api("/" + id)).findings[0]).toMatchObject({ correction: "Address: Make First stronger", revision: 1, activeVersion: "original" });
-      expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+      expect(readFileSync(join(root, first), "utf8")).toBe(initialPage);
       await click("Use this version");
       await until(async () => (await api("/" + id)).findings[0].correction === "Alternative 1 of 3", "Selection was not saved");
 
@@ -361,7 +368,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       // The viewer's flow save refuses the live copy as a frame or a stack item, in any spelling.
       for (const ref of [meta.entry, meta.entry.replace(live, live.toUpperCase()), `design/prototype/variants/${live}/../${live}/${meta.entry.slice(liveFolder.length)}`]) {
         for (const frames of [[...framesBefore, { id: "copy", page: ref, x: 40_000, y: 0, w: 430, h: 700 }],
-          framesBefore.map((f: { id: string; page: string }) => f.id === "html" ? { ...f, originalPage: f.page, stack: [{ page: f.page }, { page: ref }] } : f)]) {
+          framesBefore.map((f: { id: string; page: string }) => f.id === "first" ? { ...f, originalPage: f.page, stack: [{ page: f.page }, { page: ref }] } : f)]) {
           const r = await fetch(base + "/__cd/flows/main", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ frames }) });
           expect(r.status).toBe(400);
           expect((await r.json()).error).toContain("private review preview copy");
@@ -370,8 +377,8 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       expect(readFrames()).toEqual(framesBefore);
       expect(await ev(`[...document.querySelectorAll("iframe")].filter((f) => (f.getAttribute("src") ?? "").includes("prototype/variants/")).length`)).toBe(0);
       // A variant folder whose metadata is not written yet is refused too (fail closed).
-      const pending = "design/prototype/variants/00000000-0000-4000-8000-000000000000/Pending.html";
-      put(pending, "<main>pending</main>");
+      const pending = "design/prototype/variants/00000000-0000-4000-8000-000000000000/Pending.tsx";
+      put(pending, "export default () => <main>pending</main>;");
       await unreachable(pending);
       rmSync(join(root, "design/prototype/variants/00000000-0000-4000-8000-000000000000"), { recursive: true });
       rmSync(join(root, "takes-test-hold"));
@@ -410,7 +417,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       expect(await ev(`!!document.querySelector('.review-card')`)).toBe(true);
       expect(await ev(`window.__cdPollFailures`)).toBeGreaterThanOrEqual(2);
       await ev(`window.fetch = window.__cdFetch`);
-      const variant = `document.querySelector('[data-frame="html"] .cv-review-variant')`;
+      const variant = `document.querySelector('[data-frame="first"] .cv-review-variant')`;
       /** The live copy is shown from its own sandboxed origin, never from a viewer or project route. */
       const shows = (overlay: string, live: string) => `(() => { const o = ${overlay}, frame = o?.querySelector("iframe[data-review-live]");
         return !!frame && !o.hidden && frame.src.startsWith("http://rp-" + ${JSON.stringify(live)} + ".") && frame.getAttribute("sandbox") === "allow-scripts allow-same-origin"; })()`;
@@ -457,7 +464,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       await key("Escape", "Escape");
       await until(() => ev(`!document.querySelector('.review-card') && !document.querySelector('.cv-review-variant')`), "Escape did not close the stepper");
 
-      expect(await ev(`!!document.querySelector('[data-frame="html"] [title="Open stack viewer"]')`)).toBe(false);
+      expect(await ev(`!!document.querySelector('[data-frame="first"] [title="Open stack viewer"]')`)).toBe(false);
       expect(await ev(generatedFrames)).toBe(0);
 
       // Two suggestions share one turn. The copy without edits fails on its own and is retried from the stepper.
@@ -566,7 +573,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     if (scenario === "takes") {
       const chatClick = (label: string) => ev(`[...document.querySelectorAll("#chat button")].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
       put("takes-test-mode", "fail");
-      const takes = await api("/main/action", { actionId: "takes", targetId: "html", picks: selection, intent: "Use the original content" });
+      const takes = await api("/main/action", { actionId: "takes", targetId: "first", picks: selection, intent: "Use the original content" });
       expect(takes.conversationId).toBeTruthy();
       const cid = takes.conversationId;
       const failed = await until(async () => {
@@ -616,7 +623,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       };
       expect(canRun(pids.provider)).toBe(true);
       expect(canRun(pids.child)).toBe(true);
-      const changed = readFrames().map((f: { id: string; title?: string }) => f.id === "html" ? { ...f, title: "Concurrent board edit" } : f);
+      const changed = readFrames().map((f: { id: string; title?: string }) => f.id === "first" ? { ...f, title: "Concurrent board edit" } : f);
       put(flowFile, JSON.stringify({ title: "Checkout", frames: changed }));
       await until(() => ev("!!document.querySelector('#chat .cc-form .stop')?.offsetParent"), "Stop was not available");
       await ev("document.querySelector('#chat .cc-form .stop').click()");
@@ -638,7 +645,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       // Reload the board, retry explicitly, and reject another request for the same old attempt.
       await cmd("Page.navigate", { url: base + "/?fixtureReload=takes#flow:main" });
       const savedChoice = JSON.stringify(`[data-id="${cid}"] .cc-open`);
-      await until(() => ev(`location.search === "?fixtureReload=takes" && !!document.querySelector('[data-frame="html"]') && !!document.querySelector(${savedChoice})`), "The board and chat history did not load after reload");
+      await until(() => ev(`location.search === "?fixtureReload=takes" && !!document.querySelector('[data-frame="first"]') && !!document.querySelector(${savedChoice})`), "The board and chat history did not load after reload");
       await until(() => ev(`(() => {
         const choice = document.querySelector(${savedChoice});
         if (choice?.getClientRects().length) { choice.click(); return true; }
@@ -678,9 +685,9 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
         expect(JSON.stringify(completed.items)).toContain(run.takes.deck.page);
         expect(readFileSync(join(root, run.takes.deck.page), "utf8")).toContain("fixture staged work");
       }
-      expect(readFrames().find((f: { id: string }) => f.id === "html").title).toBe("Concurrent board edit");
+      expect(readFrames().find((f: { id: string }) => f.id === "first").title).toBe("Concurrent board edit");
       const deck: { id: string; page: string; title?: string; originalPage?: string; stack?: { page: string; title?: string }[] } =
-        readFrames().find((f: { id: string }) => f.id === "html");
+        readFrames().find((f: { id: string }) => f.id === "first");
       expect(deck.originalPage).toBe(first);
       expect(deck.stack).toHaveLength(6);
       expect(deck.stack![0].page).toBe(first);
@@ -700,10 +707,10 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       expect(designTurn).toHaveLength(2);
       expect(designTurn[0].text).not.toContain("Always make changes in the shared component itself");
       expect(prompts.find(input => input[0].text.startsWith("Compare rendered designs"))).toHaveLength(8);
-      const inspect = await api("/inspect", { pages: [first, deck.stack![1].page], w: 430, h: 700 });
+      const inspect = await api("/inspect", { pages: [first, deck.stack![1].page], w: 430, h: 700, nodes: true });
       expect(inspect.frames[0].nodes.some((n: any) => n.tag === "button")).toBe(true);
       expect(inspect.width).toBeGreaterThan(430);
-      await api("/inspect", { pages: ["../private.html"], w: 430, h: 700 }, 400);
+      await api("/inspect", { pages: ["../private.tsx"], w: 430, h: 700 }, 400);
 
       await until(() => ev(`!!document.querySelector('[data-frame="${deck.id}"] [title="Open stack viewer"]')`), "Deck missing from canvas");
       await ev(`document.querySelector('[data-frame="${deck.id}"] [title="Open stack viewer"]').click()`);
@@ -750,17 +757,17 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     const mouse = (type: string, point: { x: number; y: number }, shift = false) => cmd("Input.dispatchMouseEvent", {
       type, ...point, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, modifiers: shift ? 8 : 0,
     });
-    for (const [frame, shift] of [["html", false], ["compatible", true]] as const) {
+    for (const [frame, shift] of [["first", false], ["compatible", true]] as const) {
       const point = await pos(frame);
       await mouse("mousePressed", point, shift);
       await mouse("mouseReleased", point, shift);
     }
     await until(() => ev(`document.querySelectorAll(".frame.sel").length === 2`), "Shift did not select multiple frames");
-    const anchor = await pos("html");
+    const anchor = await pos("first");
     const zoom = await ev(`new DOMMatrix(getComputedStyle(document.querySelector(".cv-canvas")).transform).a`);
     await mouse("mousePressed", anchor);
     await mouse("mouseMoved", { x: anchor.x + 100 * zoom, y: anchor.y });
-    await until(() => ev(`parseInt(document.querySelector('[data-frame="html"]').style.left)===100`), "Group did not move at the current zoom");
+    await until(() => ev(`parseInt(document.querySelector('[data-frame="first"]').style.left)===100`), "Group did not move at the current zoom");
     await mouse("mouseMoved", { x: anchor.x + 300 * zoom, y: anchor.y });
     await until(() => ev(`!!document.querySelector(".cv-blocked")`), "Moving the group into a neighbor did not block");
     expect(await ev(`[...document.querySelectorAll(".frame")].slice(0,3).map(f=>parseInt(f.style.left))`)).toEqual([100, 630, 1200]);
@@ -769,7 +776,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await until(() => ev("!document.querySelector('.flow-save')"), "Flow save indicator did not clear");
     await ev("window.__beforeReviewReload = true");
     await reload();
-    await until(() => ev(`!window.__beforeReviewReload && document.querySelectorAll(".frame.sel").length === 2 && parseInt(document.querySelector('[data-frame="html"]').style.left)===100`), "Geometry or multi-selection was not restored");
+    await until(() => ev(`!window.__beforeReviewReload && document.querySelectorAll(".frame.sel").length === 2 && parseInt(document.querySelector('[data-frame="first"]').style.left)===100`), "Geometry or multi-selection was not restored");
     await ev(`document.querySelector(".review-launch").click()`);
     await ready("Review selection");
     await ev("document.querySelector('.review-settings summary').click()");
@@ -778,11 +785,11 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", cancelable: true }))`); // Escape clears the frame selection
     await ready("Review this flow");
     expect(await ev(`!document.querySelector('#ltabs') && !!document.querySelector('#chat .cc-suggest .review-actions')`)).toBe(true); // suggestions sit inside the chat
-    const liveFrame = `document.querySelector('[data-frame="html"] iframe')`;
+    const liveFrame = `document.querySelector('[data-frame="first"] iframe')`;
     await until(() => ev(`${liveFrame}?.contentDocument?.getElementById("fixture-probe")?.textContent.startsWith("Fixture ready|allowed")`), "Live fixture did not load");
     await ev(`${liveFrame}.contentWindow.location.hash = "open"`);
     await until(() => ev(`${liveFrame}.contentDocument.getElementById("state-probe")?.textContent === "Open"`), "Live hash did not reach Open");
-    await api("", { flowId: "main", liveStates: [{ frameId: "html", configuredPage: second, hash: "#open" }] }, 409);
+    await api("", { flowId: "main", liveStates: [{ frameId: "first", configuredPage: second, hash: "#open" }] }, 409);
     await api("", { flowId: "main", liveStates: [{ frameId: "missing", configuredPage: first, hash: "#open" }] }, 409);
     const unloaded = `document.querySelector('[data-frame="tsx"] iframe')`;
     await ev(`${unloaded}.removeAttribute("src")`);
@@ -796,7 +803,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     const s: ReviewSession = await api("/" + id);
     expect(s.status).toBe("complete");
     expect(s.frames.filter((f) => f.image).map((f) => f.id)).toEqual(frames.map((f) => f.id));
-    expect(s.findings.map((f) => f.frameId)).toEqual(["html", "tsx"]);
+    expect(s.findings.map((f) => f.frameId)).toEqual(["first", "tsx"]);
     expect(s.warnings.join(" ")).toContain("invalid or ambiguous");
     expect(s.findings[0].elementId).not.toBe(s.findings[1].elementId);
     const turns = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.method === "turn/start");
@@ -804,7 +811,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(turns[0].params.input[0].text).toContain("Focus on the ordering task");
     const evidence = (turn: any) => JSON.parse(turn.params.input[0].text.split("Captured evidence JSON:\n")[1]).manifest;
     const probe = (frame: any, id: string) => frame.nodes.find((n: any) => n.tag === "output" && JSON.parse(n.id)[4][0] === id).text;
-    const capturedHtml = evidence(turns[0]).find((f: any) => f.id === "html");
+    const capturedHtml = evidence(turns[0]).find((f: any) => f.id === "first");
     expect(capturedHtml.page).toBe(first + "#open");
     expect(probe(capturedHtml, "state-probe")).toBe("Open");
     expect(probe(capturedHtml, "fixture-probe")).toBe("Fixture ready|allowed|blocked|blocked|blocked");
@@ -814,7 +821,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(dedicatedThreads.every((t) => t.params.ephemeral && t.params.config["mcp_servers.fixture.enabled"] === false)).toBe(true);
     expect(turns.every((t) => t.params.approvalPolicy === "never" && t.params.sandboxPolicy.type === "readOnly" && !t.params.sandboxPolicy.networkAccess)).toBe(true);
     expect(existsSync(join(root, "review-should-never-write.txt"))).toBe(false);
-    expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+    expect(readFileSync(join(root, first), "utf8")).toBe(initialPage);
     expect(readFileSync(join(root, component), "utf8")).toBe(initialComponent);
     await until(async () => (await pageColor())[0] === "rgb(185, 28, 28)", "Proposed color was not rendered");
     await cmd("Input.dispatchKeyEvent", { type: "keyDown", code: "KeyO", key: "o" });
@@ -872,7 +879,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await until(async () => (await ev(liveStyles))?.[2] === "rgb(0, 255, 0)", "The replacement image did not affect rendering");
     expect((await ev(liveStyles)).slice(0, 2)).toEqual(beforeImageChange.slice(0, 2));
     expect((await api("/" + id + "/apply", applyRequest, 409)).error).toContain("Rendered evidence changed");
-    expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+    expect(readFileSync(join(root, first), "utf8")).toBe(initialPage);
     expect((await api("/" + id)).findings[0].decision).toBe("accepted");
     put(imageFile, bitmap(1));
     put(styleFile, style("blue"));
@@ -880,7 +887,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await until(async () => (await ev(liveStyles))?.[3] === "rgb(0, 0, 255)", "The replacement stylesheet did not affect rendering");
     expect((await ev(liveStyles)).slice(0, 2)).toEqual(beforeImageChange.slice(0, 2));
     expect((await api("/" + id + "/apply", applyRequest, 409)).error).toContain("Rendered evidence changed");
-    expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+    expect(readFileSync(join(root, first), "utf8")).toBe(initialPage);
     put(styleFile, style("red"));
     put(labelFile, "UNRELATED");
     await ev(`${liveFrame}.contentWindow.location.reload()`);
@@ -893,15 +900,15 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     put(labelFile, "First ");
     const changedInputs = await api("/" + id + "/apply", applyRequest, 409);
     expect(changedInputs.error).toContain("Rendered evidence changed");
-    expect(readFileSync(join(root, first), "utf8")).toBe(initialHtml);
+    expect(readFileSync(join(root, first), "utf8")).toBe(initialPage);
     expect((await api("/" + id)).findings[0].decision).toBe("accepted");
     expect((await api("/" + id + "/handoff")).text).toBe(handoff);
     put(labelFile, "First");
     await click("Apply to prototype");
     await click("Confirm shared edits");
     await until(async () => (await api("/" + id)).findings[0].decision === "applied", "Accepted change was not applied");
-    expect(readFileSync(join(root, first), "utf8")).toContain('<c-button label="First" style="color: #991b1b;"');
-    expect(readFileSync(join(root, first), "utf8")).toContain('<c-button label="Second" />');
+    expect(readFileSync(join(root, first), "utf8")).toContain('<Button label="First" style={{ color: "#991b1b" }}');
+    expect(readFileSync(join(root, first), "utf8")).toContain('<Button label="Second" />');
     expect(readFileSync(join(root, component), "utf8")).toBe(initialComponent);
     expect((await api("/" + id + "/handoff")).text).toContain("already applied");
     await click("Dismiss");
@@ -912,18 +919,18 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(cross.matches.map((m: any) => m.frameId)).toEqual(["compatible"]);
     await api("/" + cross.matchId + "/cross-apply", { targets: [{ ...cross.matches[0], elementId: "unknown" }] }, 400);
     await api("/" + cross.matchId + "/cross-apply", {
-      targets: cross.matches, liveStates: [{ frameId: "compatible", configuredPage: "design/pages/Compatible.html", hash: "#changed" }],
+      targets: cross.matches, liveStates: [{ frameId: "compatible", configuredPage: "design/pages/Compatible.tsx", hash: "#changed" }],
     }, 409);
     await api("/" + cross.matchId + "/cross-apply", { targets: cross.matches });
-    const compatible = readFileSync(join(root, "design/pages/Compatible.html"), "utf8");
-    expect(compatible).toContain('<c-button label="Same pattern" style="color: #991b1b;"');
+    const compatible = readFileSync(join(root, "design/pages/Compatible.tsx"), "utf8");
+    expect(compatible).toContain('<Button label="Same pattern" style={{ color: "#991b1b" }}');
     expect(compatible).toContain("<button>Same pattern</button>");
     const staleCross = await api("/main/action", crossRequest);
-    const replacement = '<button style="color:#777">UNRELATED</button>\n' + initialComponent;
+    const replacement = buttonSource('<button style={{ color: "#777" }}>UNRELATED</button>');
     put(component, replacement);
     await api("/main/action", crossRequest, 409);
     await api("/" + staleCross.matchId + "/cross-apply", { targets: staleCross.matches }, 409);
-    expect(readFileSync(join(root, "design/pages/Compatible.html"), "utf8")).toBe(compatible);
+    expect(readFileSync(join(root, "design/pages/Compatible.tsx"), "utf8")).toBe(compatible);
     expect(readFileSync(join(root, component), "utf8")).toBe(replacement);
     put(component, initialComponent);
 
@@ -1013,7 +1020,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     await api("/" + staleRun.id + "/apply", {}, 409);
     expect(readFileSync(join(root, second), "utf8")).toBe(modified);
 
-    put("design/flows/broken.json", JSON.stringify({ title: "Broken", frames: [{ ...frames[0], page: "design/missing.html" }] }));
+    put("design/flows/broken.json", JSON.stringify({ title: "Broken", frames: [{ ...frames[0], page: "design/pages/missing.tsx" }] }));
     const beforeBroken = readFileSync(log, "utf8").match(/"method":"turn\/start"/g)?.length;
     const broken = await api("", { flowId: "broken" }, 202);
     const failure = await until(async () => {
@@ -1023,8 +1030,8 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(failure.frames[0].error).toBeTruthy();
     expect(readFileSync(log, "utf8").match(/"method":"turn\/start"/g)?.length).toBe(beforeBroken);
 
-    const linked = "design/pages/WithLink.html", linkedFlow = "design/flows/links.json";
-    put(linked, '<main><a href="./First.html">See fixture</a><button>Pick</button></main>');
+    const linked = "design/pages/WithLink.tsx", linkedFlow = "design/flows/links.json";
+    put(linked, 'export default () => <main><a href="./First.tsx">See fixture</a><button>Pick</button></main>;');
     put(linkedFlow, JSON.stringify({ title: "Links", frames: [{ ...frames[0], id: "linked", page: linked }] }));
     await ev(`location.hash = "flow:links"`);
     const element = await until(() => ev(`(() => {
@@ -1037,8 +1044,8 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       const current = await api("/" + shifted.review.id);
       if (current.status === "failed") throw new Error(current.error);
       return current.status === "complete" && current;
-    }, "Variant with shifted source positions did not finish");
-    expect(JSON.parse(linkedReview.findings[0].elementId)[1]).not.toBe(element[1]);
+    }, "Variant review did not finish");
+    expect(JSON.parse(linkedReview.findings[0].elementId).slice(0, 2)).toEqual([expect.stringMatching(/^design\/prototype\/variants\/.+\/WithLink\.tsx$/), element[1]]); // the copy, at the same position
     const manifest = evidence(readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((x) => x.method === "turn/start").at(-1));
     expect(manifest[0].nodes.find((n: any) => n.id === linkedReview.findings[0].elementId).text).toBe("Pick");
     const variantDir = join(root, "design/prototype/variants");
@@ -1061,7 +1068,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(copied.matches.map((m: any) => m.frameId)).toEqual([shifted.added[0].frameId]);
     await api("/" + copied.matchId + "/cross-apply", { targets: copied.matches });
     const linkedVariantFile = JSON.parse(linkedReview.findings[0].elementId)[0];
-    expect(readFileSync(join(root, linkedVariantFile), "utf8")).toContain('<button style="color: #991b1b;">Pick</button>');
+    expect(readFileSync(join(root, linkedVariantFile), "utf8")).toContain('<button style={{ color: "#991b1b" }}>Pick</button>');
 
     const chatPost = (path: string, data: unknown) => fetch(base + "/__cd/chat/" + path, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
@@ -1087,7 +1094,7 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
     expect(claudeMessages[0].argv).toContain("--strict-mcp-config");
     expect(claudeMessages.find((message) => message.type === "control_response")?.response?.response?.behavior).toBe("deny");
 
-    put("design/cdesign.json", JSON.stringify({ version: 1, mode: "html", tailwind: true }));
+    put("design/cdesign.json", JSON.stringify({ version: 1, mode: "react", tailwind: true }));
     put("design/tailwind.css", '@import "tailwindcss" source(none); @plugin "audit-plugin";');
     put("node_modules/audit-plugin/package.json", JSON.stringify({ name: "audit-plugin", type: "module", exports: "./index.mjs" }));
     put("node_modules/audit-plugin/index.mjs", `
@@ -1097,8 +1104,6 @@ async function runChecks(scenario: "review" | "takes" | "preview" | "notes") {
       });
     `);
     const tailwindCases = [
-      { id: "html", file: "design/pages/Tailwind.html", hash: "", label: "First", edit: "#b91c1c", generated: "/__cd/tailwind.css",
-        source: '<main><c-button label="First" /></main>' },
       { id: "tsx", file: "design/pages/Tailwind.tsx", hash: "#actions-menu-open", label: "Action at #actions-menu-open", edit: "font-bold", generated: "/__cd/react/",
         source: 'export default function Page(){return <button>{"Action at " + location.hash}</button>}' },
     ];

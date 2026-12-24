@@ -24,21 +24,20 @@ const HEIGHT = 844;
 const chrome = chromePath();
 if (!chrome) { console.error(MISSING_CHROME); process.exit(2); }
 
-type Checkpoint = { name: string; hash: string; ready: string; prepare?: (b: Browser) => Promise<void>; mode?: "react" | "html" };
+type Checkpoint = { name: string; hash: string; ready: string; prepare?: (b: Browser) => Promise<void> };
 const frames = "document.querySelectorAll('.cv-canvas .frame').length";
 /** Phones replace the canvas route with the flow's first screen, so "ready" differs by width. */
 const flowShown = `(innerWidth <= 700 ? location.hash.startsWith('#design/') && !!document.querySelector('#fr')?.contentDocument?.body?.childElementCount : ${frames} > 0)`;
 const CHECKPOINTS: Checkpoint[] = [
   { name: "canvas", hash: "#flow:main", ready: flowShown },
   { name: "canvas-empty", hash: "#flow:empty", ready: "!!document.querySelector('.cv-viewport')" },
-  { name: "page", hash: "#design/pages/Home.tsx", ready: "!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')", mode: "react" },
-  { name: "page-state", hash: "#design/pages/Home.tsx#dialog", ready: "!!document.querySelector('#fr')?.contentDocument?.querySelector('#dlg')", mode: "react" },
-  { name: "page", hash: "#design/index.html", ready: "!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')", mode: "html" },
+  { name: "page", hash: "#design/pages/Home.tsx", ready: "!!document.querySelector('#fr')?.contentDocument?.querySelector('#cta')" },
+  { name: "page-state", hash: "#design/pages/Home.tsx#dialog", ready: "!!document.querySelector('#fr')?.contentDocument?.querySelector('#dlg')" },
   { name: "chat", hash: "#flow:main", ready: "!!document.querySelector('#chat textarea')" },
-  { name: "components", hash: "#components", ready: "document.querySelectorAll('#cmp iframe').length > 0", mode: "react" },
+  { name: "components", hash: "#components", ready: "document.querySelectorAll('#cmp iframe').length > 0" },
   { name: "project-menu", hash: "#flow:main", ready: flowShown, prepare: async (b) => { await b.ev("document.querySelector('#project-tools')?.showPopover?.()"); } },
   { name: "share-dialog", hash: "#flow:main", ready: flowShown, prepare: async (b) => { await b.ev("document.querySelector('#project-tools')?.showPopover?.(); document.querySelector('#share')?.click()"); await Bun.sleep(150); } },
-  { name: "error", hash: "#design/pages/Broken.tsx", ready: "!!document.querySelector('#fr')?.contentDocument?.body?.textContent?.trim()", mode: "react" },
+  { name: "error", hash: "#design/pages/Broken.tsx", ready: "!!document.querySelector('#fr')?.contentDocument?.body?.textContent?.trim()" },
 ];
 
 const report: any = {
@@ -57,32 +56,32 @@ const save = () => writeFileSync(join(out, "report.json"), JSON.stringify(report
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const now = (b: Browser) => b.ev("performance.now()") as Promise<number>;
 
-async function captures(mode: "react" | "html") {
-  const f = makeFixture({ mode, frames: 5, comments: true, agent: true });
-  if (mode === "react") writeFileSync(join(f.root, "design/pages/Broken.tsx"), "export default function Broken(){ return <main>{oops(</main> }");
+async function captures() {
+  const f = makeFixture({ frames: 5, comments: true, agent: true });
+  writeFileSync(join(f.root, "design/pages/Broken.tsx"), "export default function Broken(){ return <main>{oops(</main> }");
   const d = await startDaemon(f);
   const b = await launchBrowser(chrome!, f.profile);
   report.browser = b.version;
   try {
-    for (const cp of CHECKPOINTS.filter((c) => !c.mode || c.mode === mode)) {
+    for (const cp of CHECKPOINTS) {
       for (const w of WIDTHS) {
         await b.viewport(w, HEIGHT);
         await b.open(`${d.base}/${cp.hash}`, cp.ready).catch(async (e) => {
           const state = await b.ev("JSON.stringify({ href: location.href, text: document.body?.innerText.slice(0, 200), tabs: document.querySelector('.tabs')?.textContent })").catch(String);
-          throw new Error(`${mode}/${cp.name}@${w}: ${e.message}\n${state}\n${b.consoleErrors.slice(-3).join("\n")}`);
+          throw new Error(`${cp.name}@${w}: ${e.message}\n${state}\n${b.consoleErrors.slice(-3).join("\n")}`);
         });
         await cp.prepare?.(b);
         await b.stabilize();
         await Bun.sleep(200); // let iframes paint after layout settles
         const issues = await b.ev(OVERFLOW_PROBE);
-        const file = `shots/${mode}-${cp.name}-${w}.png`;
+        const file = `shots/${cp.name}-${w}.png`;
         if (!flag("--no-shots")) writeFileSync(join(out, file), await b.screenshot());
-        report.captures.push({ mode, checkpoint: cp.name, width: w, file, overflow: issues });
+        report.captures.push({ checkpoint: cp.name, width: w, file, overflow: issues });
         save();
-        console.log(`${mode}/${cp.name}@${w}: ${issues.length ? issues.length + " overflow finding(s)" : "ok"}`);
+        console.log(`${cp.name}@${w}: ${issues.length ? issues.length + " overflow finding(s)" : "ok"}`);
       }
     }
-    report.consoleErrors = (report.consoleErrors ?? []).concat(b.consoleErrors.map((e) => `${mode}: ${e}`));
+    report.consoleErrors = (report.consoleErrors ?? []).concat(b.consoleErrors);
   } finally { b.close(); await d.stop(); f.cleanup(); }
 }
 
@@ -91,7 +90,7 @@ async function timings(n: number) {
   const row: Record<string, number[]> = { coldOpen: [], warmSwitch: [], selection: [], sourceReload: [], pan: [], repeatedNav: [] };
   for (let r = 0; r < runs; r++) {
     // Each run gets its own project, daemon and profile, so picks and history never leak into the next sample.
-    const f = makeFixture({ mode: "react", frames: n });
+    const f = makeFixture({ frames: n });
     const d = await startDaemon(f);
     const b = await launchBrowser(chrome!, f.profile);
     report.browser = b.version;
@@ -172,7 +171,7 @@ async function timings(n: number) {
 }
 
 try {
-  if (!flag("--no-captures")) { await captures("react"); await captures("html"); }
+  if (!flag("--no-captures")) await captures();
   for (const n of sizes) await timings(n);
 } finally {
   save();

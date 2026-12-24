@@ -17,7 +17,7 @@ function project() {
   const root = mkdtempSync(join(tmpdir(), "cdesign-flows-"));
   dirs.push(root);
   const put = (f: string, s: string) => { mkdirSync(join(root, f, ".."), { recursive: true }); writeFileSync(join(root, f), s); };
-  configure(root, { mode: "react", tailwind: false });
+  configure(root, { tailwind: false });
   put("design/design-system.md", "# DS\n");
   put("design/pages/vendas/nova-venda.tsx", "export default function P(){return <main>page</main>}");
   put("design/pages/vendas/lista.tsx", "export default function P(){return <main>lista</main>}");

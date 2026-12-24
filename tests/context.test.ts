@@ -26,16 +26,17 @@ test("legacy sections retrieve rules without unrelated context; imported bundles
 
 test("component discovery reads a contract rather than source and target maps direct dependencies", () => {
   const {root, put} = fixture();
-  put("design/components/ui/button.html", '<!-- Props: variant (default|quiet). Slots: default. -->\n<style>.do-not-dump { color: red }</style><button class="{{variant|default}}"><slot></slot><c-icon></c-icon></button>');
-  put("design/pages/home.html", "<c-button>Save</c-button>PAGE_SOURCE_SENTINEL");
-  const result = context(root, "get", "component/button");
-  expect(result).toContain('variant="default"');
-  expect(result).toContain("Dependencies: icon");
-  expect(result).toContain("previews/button.preview.html");
-  expect(result).not.toContain("do-not-dump");
-  const map = context(root, "for", "design/pages/home.html");
-  expect(map).toContain("component/button");
-  expect(map).not.toContain("component/icon");
+  put("design/components/ui/Icon.tsx", "export default () => <svg />;");
+  put("design/components/ui/Button.tsx", '/** Props: variant (default|quiet). */\nimport Icon from "./Icon";\nexport default function Button({ variant = "default", children }: { variant?: string; children?: any }) { const doNotDump = 1; return <button className={variant}>{children}<Icon /></button>; }');
+  put("design/pages/Home.tsx", 'import Button from "../components/ui/Button"; export default () => <main><Button>Save</Button>PAGE_SOURCE_SENTINEL</main>;');
+  const result = context(root, "get", "component/Button");
+  expect(result).toContain('variant = "default"');
+  expect(result).toContain("Dependencies: Icon");
+  expect(result).toContain("previews/Button.preview.tsx");
+  expect(result).not.toContain("doNotDump");
+  const map = context(root, "for", "design/pages/Home.tsx");
+  expect(map).toContain("component/Button");
+  expect(map).not.toContain("component/Icon");
   expect(map).not.toContain("PAGE_SOURCE_SENTINEL");
 });
 
@@ -60,11 +61,11 @@ test("heading ids ignore fenced examples and disambiguate duplicate names", () =
 
 test("target inspection rejects outside files including symlink escapes", () => {
   const {root, put} = fixture();
-  const other = fixture(); other.put("outside.html", "outside");
-  put("design/pages/home.html", "home");
-  symlinkSync(join(other.root, "outside.html"), join(root, "design/pages/escape.html"));
-  expect(() => context(root, "for", join(other.root, "outside.html"))).toThrow("inside this project");
-  expect(() => context(root, "for", "design/pages/escape.html")).toThrow("inside this project");
+  const other = fixture(); other.put("outside.tsx", "outside");
+  put("design/pages/Home.tsx", "home");
+  symlinkSync(join(other.root, "outside.tsx"), join(root, "design/pages/escape.tsx"));
+  expect(() => context(root, "for", join(other.root, "outside.tsx"))).toThrow("inside this project");
+  expect(() => context(root, "for", "design/pages/escape.tsx")).toThrow("inside this project");
   expect(() => context(root, "get", "design-system", -1)).toThrow("offset");
 });
 
@@ -73,16 +74,15 @@ test("scaffolding and checks accept split guidance or header contracts, and dete
   const cli = join(import.meta.dir, "../src/cli.ts");
   const run = (...args: string[]) => Bun.spawnSync([process.execPath, cli, ...args], { cwd: root });
   expect(run("init").exitCode).toBe(0);
-  put("design/components/ui/custom.html", '<!-- Purpose: Custom control. Props: label. --><button>{{label}}</button>');
-  put("design/components/ui/previews/custom.preview.html", '<c-custom label="Save"></c-custom>');
-  put("design/components/ui/other.html", '<button>Other</button>');
-  put("design/components/ui/previews/other.preview.html", '<c-other></c-other>');
-  put("design/patterns/controls.md", '# Controls\nThe other component is supported.');
+  put("design/components/ui/Custom.tsx", '/** Purpose: Custom control. Props: label. */\nexport default function Custom({ label }: { label: string }) { return <button>{label}</button>; }');
+  put("design/components/ui/previews/Custom.preview.tsx", 'import Custom from "../Custom"; export default () => <Custom label="Save" />;');
+  put("design/components/ui/Other.tsx", 'export default () => <button>Other</button>;\nexport const Preview = () => <button>Other</button>;');
+  put("design/patterns/controls.md", '# Controls\nThe Other component is supported.');
   expect(run("check").exitCode).toBe(0);
   put("design/patterns/with spaces.md", "# Details");
-  put("design/patterns/controls.md", '# Controls\nThe other component. [Details](<with spaces.md>)\n```md\n[Example](not-a-real-file.md)\n```');
+  put("design/patterns/controls.md", '# Controls\nThe Other component. [Details](<with spaces.md>)\n```md\n[Example](not-a-real-file.md)\n```');
   expect(run("check").exitCode).toBe(0);
-  put("design/patterns/controls.md", '# Controls\nThe other component. [Missing](missing.md)');
+  put("design/patterns/controls.md", '# Controls\nThe Other component. [Missing](missing.md)');
   const broken = run("check");
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("broken guidance link");
@@ -90,7 +90,7 @@ test("scaffolding and checks accept split guidance or header contracts, and dete
 
 test("MCP exposes the same targeted context and discoverable skills", async () => {
   const {root, put} = fixture();
-  put("design/components/ui/button.html", '<!-- Props: label. --><button>{{label|Save}}</button>');
+  put("design/components/ui/Button.tsx", '/** Props: label. */ export default function Button({ label = "Save" }: { label?: string }) { return <button>{label}</button>; }');
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const client = new Client({ name: "context-test", version: "1" });
@@ -100,10 +100,10 @@ test("MCP exposes the same targeted context and discoverable skills", async () =
     const tools = (await client.listTools()).tools;
     expect(tools.some(t => t.name === "context")).toBe(true);
     const open = tools.find(t => t.name === "open")!;
-    expect(open.inputSchema.properties?.mode).toEqual({ type: "string", enum: ["react", "html"] });
+    expect(open.inputSchema.properties?.mode).toBeUndefined();
     expect(open.inputSchema.properties?.tailwind).toMatchObject({ type: "boolean" });
-    const result = await client.callTool({ name: "context", arguments: { action: "get", query: "component/button" } });
-    expect(JSON.stringify(result.content)).toContain('label=');
+    const result = await client.callTool({ name: "context", arguments: { action: "get", query: "component/Button" } });
+    expect(JSON.stringify(result.content)).toContain('label = ');
     const skills = await client.callTool({ name: "run", arguments: { args: "skills" } });
     expect(JSON.stringify(skills.content)).toContain("skills get cdesign-system");
     expect(JSON.stringify(skills.content)).toContain("skills get cdesign-convert");

@@ -9,16 +9,16 @@ const fixture = join(import.meta.dir, "fixtures/fake-codex.ts");
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 
-const PAGE = "design/pages/Page.html";
+const PAGE = "design/pages/Page.tsx";
 const CARD = "design/components/Card.tsx";
-const HTML = "<html><body>\n<h1 class=\"t\">Hi</h1>\n<p>Body</p>\n</body></html>";
+const SOURCE = "export default () => <main>\n<h1 className=\"t\">Hi</h1>\n<p>Body</p>\n</main>;";
 
-/** Throwaway project (one HTML page) + daemon on port 0 with a fake `codex` that logs what it receives. */
+/** Throwaway project (one page) + daemon on port 0 with a fake `codex` that logs what it receives. */
 async function boot() {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-ctx-"));
   const home = join(dir, "home"), root = join(dir, "project"), bin = join(dir, "bin"), log = join(dir, "codex.log");
   mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, PAGE), HTML);
+  writeFileSync(join(root, PAGE), SOURCE);
   mkdirSync(join(root, "design/components"), { recursive: true });
   writeFileSync(join(root, CARD), "export default function Card() {\n  return <div className=\"card\">\n    <h2>Title</h2>\n  </div>;\n}\nexport function Preview() { return <Card /> }\n");
   writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec ${process.execPath} ${fixture} "$@"\n`);
@@ -39,7 +39,7 @@ async function boot() {
     while (Date.now() - t < ms) { const v = await fn(); if (v) return v as NonNullable<T>; await Bun.sleep(25); }
     throw new Error("timed out");
   };
-  /** Pretend a viewer tab is on `file` with `cdId` selected, exactly like ui/index.html and overlay.js report it. */
+  /** Pretend a viewer tab is on `file` with `cdId` selected, exactly like ui/index.tsx and overlay.js report it. */
   const tab = async (tabId: string, file: string | null, cdId?: string) => {
     await post("page", { tabId, file });
     if (cdId) await post("selection", { tabId, selection: { file, cdId, uses: [], selector: "h1.t", tag: "h1", text: "Hi" } });
@@ -68,7 +68,7 @@ test("chips follow each tab's page and selection; tabs and unknown tabs do not l
 test("chips report a deleted file and a stale element as recoverable states", async () => {
   const b = await boot();
   await b.tab("a", PAGE, "2:1");
-  writeFileSync(join(b.root, PAGE), "<html><body>\n</body></html>"); // the element is gone
+  writeFileSync(join(b.root, PAGE), "export default () => <main>\n</main>;"); // the element is gone
   expect((await b.chips("a")).selection.state).toBe("stale");
   rmSync(join(b.root, PAGE));
   const c = await b.chips("a");
@@ -84,7 +84,7 @@ test("send snapshots the page and element for the agent and the saved message; r
   expect(prompt.startsWith("make it blue")).toBe(true);
   expect(prompt).toContain(`Open page: ${PAGE}`);
   expect(prompt).toContain(`Selected element: ${PAGE} at 2:1\n`);
-  expect(prompt).toContain('<h1 class="t">Hi</h1>');
+  expect(prompt).toContain('<h1 className="t">Hi</h1>');
   expect(prompt).not.toContain("<p>Body</p>"); // only the element, not the whole file
   const s = await b.snap();
   const user = s.conversation.items.find((i: any) => i.kind === "user");
@@ -104,8 +104,8 @@ test("context is validated against this project: foreign, missing and stale refe
   const b = await boot();
   for (const context of [
     { page: { file: "../../etc/passwd" } },
-    { page: { file: "design/pages/Gone.html" } },
-    { selection: { file: "../x.html", cdId: "1:1" } },
+    { page: { file: "design/pages/Gone.tsx" } },
+    { selection: { file: "../x.tsx", cdId: "1:1" } },
     { selection: { file: PAGE, cdId: "99:9" } },
     { selection: { file: PAGE, cdId: "nope" } },
     { comments: ["zzzzzz"] },
@@ -185,7 +185,7 @@ test("send attaches mixed picks: components by file, elements with their snippet
   const [prompt] = b.prompts();
   expect(prompt).toContain(`Selected component: Card (${CARD})`);
   expect(prompt).toContain(`Selected element: ${PAGE} at 2:1 <h1>`);
-  expect(prompt).toContain('<h1 class="t">Hi</h1>');
+  expect(prompt).toContain('<h1 className="t">Hi</h1>');
   expect((await b.snap()).conversation.items.find((i: any) => i.kind === "user").context.map((c: any) => c.kind)).toEqual(["component", "element"]);
   const many = Array.from({ length: 21 }, () => ({ kind: "component", file: CARD }));
   for (const context of [
@@ -227,14 +227,15 @@ test("an agent's design edit reloads the preview, and the edit is reversible", a
   const reader = events.body!.getReader();
   let seen = "";
   const pump = (async () => { const dec = new TextDecoder(); for (;;) { const { value, done } = await reader.read(); if (done) return; seen += dec.decode(value); } })();
-  const html = () => b.page(PAGE);
-  expect(await html()).toContain(">Hi<");
+  // the heading is in the page's compiled bundle
+  const html = async () => (await fetch(b.url((await b.page(PAGE)).match(/\/__cd\/(react\/[a-f0-9]+\/page\.js)/)![1]))).text();
+  expect(await html()).toContain('"Hi"');
   await b.send({ text: "design-edit", context: { page: { file: PAGE }, selection: { file: PAGE, cdId: "2:1" } } });
   await b.until(() => seen.includes("data: reload"));
-  expect(await html()).toContain(">Edited<");
+  expect(await html()).toContain('"Edited"');
   seen = "";
   await b.send({ text: "design-revert", conversationId: (await b.snap()).conversation.id });
   await b.until(() => seen.includes("data: reload"));
-  expect(await html()).toContain(">Hi<");
+  expect(await html()).toContain('"Hi"');
   await reader.cancel(); await pump.catch(() => {});
 });

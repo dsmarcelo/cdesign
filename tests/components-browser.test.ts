@@ -237,42 +237,6 @@ test.skipIf(!chrome)("browser: the Components space shows every preview, picks c
   }
 }, 90000);
 
-test.skipIf(!chrome)("browser: HTML projects have no Components tab and #components falls back to the canvas", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cdesign-cmp-html-"));
-  const root = join(dir, "project"), home = join(dir, "home"), profile = join(dir, "chrome");
-  mkdirSync(root); mkdirSync(home);
-  expect(Bun.spawnSync([process.execPath, cli, "init", "--mode", "html"], { cwd: root }).exitCode).toBe(0);
-  const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "pipe" });
-  let browser: ReturnType<typeof Bun.spawn> | undefined, socket: WebSocket | undefined;
-  try {
-    const { port } = await until(() => existsSync(join(home, "daemon.json")) ? JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) : null);
-    browser = Bun.spawn([chrome!, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdout: "ignore", stderr: "pipe" });
-    const ws = await new Promise<string>((ok, fail) => {
-      const timer = setTimeout(() => fail(new Error("Chrome did not start")), 15000);
-      (async () => { let buffer = ""; for await (const chunk of browser!.stderr as ReadableStream<Uint8Array>) { buffer += new TextDecoder().decode(chunk); const m = buffer.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(timer); ok(m[1]); return; } } })().catch(fail);
-    });
-    socket = new WebSocket(ws);
-    await new Promise<void>((ok, fail) => { socket!.onopen = () => ok(); socket!.onerror = () => fail(new Error("CDP failed")); });
-    let id = 0;
-    const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-    socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); const p = pending.get(m.id); if (p) { pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); } };
-    const send = (method: string, params: object = {}, sessionId?: string): Promise<any> => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); socket!.send(JSON.stringify({ id: n, method, params, sessionId })); });
-    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
-    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-    const ev = async (expression: string) => { const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
-    await send("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#components` }, sessionId);
-    await until(() => ev("location.hash === '#map:flows'"));
-    expect(await ev("!!document.querySelector('#components-open') || document.body.classList.contains('sheet')")).toBe(false);
-    await ev("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }))");
-    await until(() => ev("document.querySelectorAll('#pal-list [role=option]').length > 0"));
-    expect(await ev("!!document.querySelector('[data-item=\\'components.open\\'], #pal-list [data-item^=\\'cmp:\\']')")).toBe(false);
-  } finally {
-    socket?.close(); browser?.kill(); daemon.kill();
-    await Promise.allSettled([daemon.exited, browser?.exited]);
-    rmSync(dir, { recursive: true, force: true });
-  }
-}, 60000);
-
 test.skipIf(!chrome)("browser: #46 discovery filters, layout density, temporary prop edits, compare, safe save and return state", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cdesign-cmp-46-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "codex.log");

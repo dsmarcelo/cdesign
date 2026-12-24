@@ -141,7 +141,7 @@ describe.skipIf(process.platform === "win32")("`cdesign open` end to end", () =>
     const env = { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", PATH: `${bin}:${process.env.PATH}`, CDESIGN_BROWSER: "" };
     const open = async (extra: string[] = [], e: Record<string, string> = {}) => {
       // --port 0: without it the CLI adopts any daemon already on 4747 (the user's), not this test's own.
-      const p = Bun.spawn([process.execPath, cli, "open", project, "--mode", "html", "--port", "0", ...extra], { env: { ...env, ...e }, stdout: "pipe", stderr: "pipe" });
+      const p = Bun.spawn([process.execPath, cli, "open", project, "--no-tailwind", "--port", "0", ...extra], { env: { ...env, ...e }, stdout: "pipe", stderr: "pipe" });
       await p.exited;
       await Bun.sleep(150); // the opener is spawned detached
       return await new Response(p.stdout).text();
@@ -172,6 +172,11 @@ describe.skipIf(process.platform === "win32")("`cdesign open` end to end", () =>
     expect(opened()).toEqual([url, url]);
     expect(shown).toEqual([url]);
 
+    expect(await open(["--mode", "react", "--no-browser"])).toContain(url); // older instructions still pass it
+    const refused = Bun.spawnSync([process.execPath, cli, "open", project, "--mode", "html", "--port", "0", "--no-browser"], { env, stdout: "pipe", stderr: "pipe" });
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr.toString()).toContain("HTML mode was removed");
+
     await server.close(); // the app disappeared without cleaning desktop.json
     await open();
     expect(opened()).toEqual([url, url, url]);
@@ -187,9 +192,9 @@ describe.skipIf(process.platform === "win32")("AppImage CLI entry (resources/cli
     writeFileSync(join(resources, "cli.cjs"), readFileSync(join(out, "cli.cjs")));
     symlinkSync(process.execPath, join(resources, "bun", "bun"));
     symlinkSync(join(import.meta.dir, ".."), join(resources, "runtime"));
-    const p = Bun.spawnSync([process.execPath, join(resources, "cli.cjs"), "skills", "get", "cdesign"], { env: { ...process.env, CDESIGN_HOME: tmp(), CDESIGN_APP_RESOURCES: resources }, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawnSync([process.execPath, "-e", `require(${JSON.stringify(join(resources, "cli.cjs"))})`, "--", "skills", "get", "cdesign"], { env: { ...process.env, CDESIGN_HOME: tmp(), CDESIGN_APP_RESOURCES: resources }, stdout: "pipe", stderr: "pipe" });
     expect(p.stderr.toString()).toBe("");
-    expect(p.stdout.toString()).toContain("cdesign");
+    expect(p.stdout.toString()).toContain("=== SKILL: cdesign ===");
     expect(p.exitCode).toBe(0);
   });
 });

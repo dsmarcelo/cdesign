@@ -50,19 +50,19 @@ test.skipIf(!chrome)("MCP inspects a rendered state, checks layout, compares pag
   const root = mkdtempSync(join(tmpdir(), "cdesign-inspect-"));
   const home = join(root, ".state");
   const cli = join(import.meta.dir, "../src/cli.ts");
-  const page = "design/pages/order.html";
+  const page = "design/pages/order.tsx";
   const env = { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" };
   mkdirSync(join(root, "design/pages"), { recursive: true });
   mkdirSync(join(root, "design/components"), { recursive: true });
   writeFileSync(join(root, "design/design-system.md"), "# Market\nFast orders.");
-  writeFileSync(join(root, "design/components/buy.html"), "<button>Order now</button>");
-  writeFileSync(join(root, page), '<main style="width:650px"><c-buy/><h1></h1></main><script>document.querySelector("h1").textContent=location.hash</script>');
+  writeFileSync(join(root, "design/components/Buy.tsx"), "export default () => <button>Order now</button>;");
+  writeFileSync(join(root, page), 'import Buy from "../components/Buy"; export default () => <main style={{ width: 650 }}><Buy /><h1>{location.hash}</h1></main>;');
   const variant = "design/prototype/variants/11111111-1111-4111-8111-111111111111";
-  const entry = variant + "/sample.html";
+  const entry = variant + "/sample.tsx";
   mkdirSync(join(root, variant), { recursive: true });
   writeFileSync(join(root, variant, "_variant.json"), JSON.stringify({ entry, files: {} }));
-  writeFileSync(join(root, entry), '<main>Alternate layout<button>Checkout</button></main>');
-  writeFileSync(join(root, "design/pages/issues.html"), '<main>Broken<img src="/design/missing.png"></main><script>throw new Error("test failure")</script>');
+  writeFileSync(join(root, entry), 'export default () => <main>Alternate layout<button>Checkout</button></main>;');
+  writeFileSync(join(root, "design/pages/issues.tsx"), 'export default () => <main>Broken<img src="/design/missing.png" /></main>;');
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env, stdout: "ignore", stderr: "pipe" });
   const client = new Client({ name: "design-test", version: "1" });
   try {
@@ -78,21 +78,27 @@ test.skipIf(!chrome)("MCP inspects a rendered state, checks layout, compares pag
     };
     const state = await inspect("inspect_frame", { page: page + "#checkout" });
     expect(state).toContain("Horizontal overflow");
-    expect(state).toContain('"text":"#checkout"');
+    expect(state).toContain('"issue":"Horizontal overflow","file":"design/pages/order.tsx"');
+    expect(state).not.toContain('"nodes"');
+    expect(await inspect("inspect_frame", { page: page + "#checkout", nodes: true })).toContain('"text":"#checkout"');
     expect(await inspect("compare_frames", { pages: [page, page + "#paid"] })).toContain("#paid");
-    expect(await inspect("inspect_component", { query: "buy" })).toContain('"usedIn":["design/pages/order.html"]');
-    expect(await inspect("preview_variant", { page: entry })).toContain("Alternate layout");
+    expect(await inspect("inspect_component", { query: "Buy" })).toContain('"usedIn":["design/pages/order.tsx"]');
+    expect(await inspect("preview_variant", { page: entry, nodes: true })).toContain("Alternate layout");
     // Staged variants (even outside an active generation) remain renderable via preview_variant.
     const stagedFolder = "design/prototype/variants/22222222-2222-4222-8222-222222222222";
-    const stagedEntry = stagedFolder + "/staged.html";
+    const stagedEntry = stagedFolder + "/staged.tsx";
     mkdirSync(join(root, stagedFolder), { recursive: true });
     writeFileSync(join(root, stagedFolder, "_variant.json"), JSON.stringify({ staged: true, owner: "paused", entry: stagedEntry, files: {} }));
-    writeFileSync(join(root, stagedEntry), "<main>Staged recovery view<button>Continue</button></main>");
-    expect(await inspect("preview_variant", { page: stagedEntry })).toContain("Staged recovery view");
-    const warnings = await inspect("validate_frame", { page: "design/pages/issues.html" });
-    expect(warnings).toContain("Runtime error");
+    writeFileSync(join(root, stagedEntry), "export default () => <main>Staged recovery view<button>Continue</button></main>;");
+    expect(await inspect("preview_variant", { page: stagedEntry, nodes: true })).toContain("Staged recovery view");
+    const warnings = await inspect("validate_frame", { page: "design/pages/issues.tsx" });
     expect(warnings).toContain("Broken image");
     expect(warnings).toContain("No action above fold");
+    // a page that throws shows no design, so it is an error and not a picture with a warning
+    writeFileSync(join(root, "design/pages/crash.tsx"), 'setTimeout(() => { throw new Error("test failure"); }); export default () => <main>Fine at first</main>;');
+    const crashed = await client.callTool({ name: "validate_frame", arguments: { page: "design/pages/crash.tsx", width: 390, height: 700 } });
+    expect(crashed.isError).toBe(true);
+    expect(JSON.stringify(crashed.content)).toContain("test failure");
     const context = await client.callTool({ name: "design_context", arguments: { page } });
     expect(JSON.stringify(context.content)).toContain("Fast orders");
     await client.callTool({ name: "flows", arguments: { action: "new", id: "orders", title: "Orders" } });
@@ -115,15 +121,15 @@ test("multi-selection stacks each copy in place and rejects stale saves and chan
     mkdirSync(join(root, "design/pages"), { recursive: true });
     const { id } = createFlow(root, "Order");
     const frames = ["start", "finish"].map((name, i) => {
-      const page = "design/pages/" + name + ".html";
-      writeFileSync(join(root, page), "<h1>Order</h1>");
+      const page = "design/pages/" + name + ".tsx";
+      writeFileSync(join(root, page), "export default () => <h1>Order</h1>;");
       return { id: name, page, title: name, x: 500 * i, y: 0, w: 390, h: 844 };
     });
     updateFlow(root, id, { frames });
     const sources = frames.map(frame => ({ ...frame, page: frame.page + "#open" }));
     const generate = (owner: string) => {
       const { added, inputs } = createReviewVariants(root, frames, sources, ["Improved"], owner);
-      for (const entry of added) writeFileSync(join(root, entry.page.split("#")[0]), "<h1>Updated</h1>");
+      for (const entry of added) writeFileSync(join(root, entry.page.split("#")[0]), "export default () => <h1>Updated</h1>;");
       return { owner, recipe: { flowId: id, source: sources[0], duplicates: sources, inputs, intent: null },
         deck: { ...added[0], stack: added.map(({ page, title }) => ({ page, title })) } };
     };
@@ -139,7 +145,7 @@ test("multi-selection stacks each copy in place and rejects stale saves and chan
     }
     expect(() => updateFlow(root, id, { frames, placementVersion: placementVersion(frames) })).toThrow("flow changed");
     const stale = generate("second");
-    writeFileSync(join(root, frames[0].page), "<h1>Concurrent edit</h1>");
+    writeFileSync(join(root, frames[0].page), "export default () => <h1>Concurrent edit</h1>;");
     expect(() => publishTakes(root, stale)).toThrow("source frame changed");
     expect(readFlow(root, id).frames).toEqual(saved);
     for (const entry of stale.deck.stack) {
@@ -213,7 +219,7 @@ test("staged generation follow-up (continue) guides the agent, preserves takes o
           prompts.push(text);
           opts.onEvent({ type: "turn.started", turnId: "t-" + prompts.length });
           if (editOnNextTurn) {
-            writeFileSync(join(root, stagedEntry), "<main><h1>Vendas Improved</h1></main>");
+            writeFileSync(join(root, stagedEntry), "export default () => <main><h1>Vendas Improved</h1></main>;");
           }
           opts.onEvent({ type: "item.completed", item: { id: "m-" + prompts.length, kind: "message", text: "Done." } });
           opts.onEvent({ type: "turn.completed", status: "completed" });
@@ -229,8 +235,8 @@ test("staged generation follow-up (continue) guides the agent, preserves takes o
   PROVIDERS[mockId] = mockProvider;
   try {
     mkdirSync(join(root, "design/pages"), { recursive: true });
-    const page = "design/pages/vendas.html";
-    writeFileSync(join(root, page), "<main><h1>Vendas</h1></main>");
+    const page = "design/pages/vendas.tsx";
+    writeFileSync(join(root, page), "export default () => <main><h1>Vendas</h1></main>;");
     const { id: flowId } = createFlow(root, "Vendas");
     const source = { id: "vendas", title: "Vendas", page, x: 0, y: 0, w: 1280, h: 900 };
     updateFlow(root, flowId, { frames: [source] });

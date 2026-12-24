@@ -9,8 +9,8 @@ const frame = (id: string) => `document.querySelector('.frame[data-frame=${id}] 
 const doc = (id: string) => `${frame(id)}?.contentDocument`;
 const ready = (n: number) => `document.querySelectorAll('.cv-canvas .frame iframe').length === ${n} && [...document.querySelectorAll('.cv-canvas .frame iframe')].every(i => i.contentDocument?.body?.childElementCount > 0 && i.contentWindow.__cdReady !== false)`;
 
-async function session(mode: "react" | "html", fn: (b: Browser, root: string, edit: (file: string, from: RegExp | string, to: string) => void) => Promise<void>) {
-  const f = makeFixture({ mode, frames: 4 });
+async function session(fn: (b: Browser, root: string, edit: (file: string, from: RegExp | string, to: string) => void) => Promise<void>) {
+  const f = makeFixture({ frames: 4 });
   const d = await startDaemon(f);
   const b = await launchBrowser(chrome!, f.profile);
   try {
@@ -33,7 +33,7 @@ const dirty = (b: Browser) => b.ev(`for (const i of document.querySelectorAll('.
 const kept = (b: Browser) => b.ev(`[...document.querySelectorAll('.cv-canvas .frame')].filter(f => f.querySelector('iframe').contentWindow.__kept).map(f => f.dataset.frame).sort()`) as Promise<string[]>;
 const shows = (b: Browser, id: string, selector: string) => until(() => b.ev(`!!${doc(id)}?.querySelector(${JSON.stringify(selector)})`), 30000, `${id} ${selector}`);
 
-test.skipIf(!chrome)("React edits reload only consumers, keep state, survive broken builds", () => session("react", async (b, root, edit) => {
+test.skipIf(!chrome)("edits reload only consumers, keep state, survive broken builds", () => session(async (b, root, edit) => {
   // Frames: f0 Home, f1 Settings, f2 List, f3 Home#dialog.
   for (const rev of [1, 2]) {
     await dirty(b);
@@ -73,17 +73,3 @@ test.skipIf(!chrome)("React edits reload only consumers, keep state, survive bro
   writeFileSync(join(root, "design/pages/data.json"), "{}");
   await until(async () => (await kept(b)).length === 0, 30000, "full refresh");
 }), 120000);
-
-test.skipIf(!chrome)("HTML edits reload only consumers and unknown files reload all", () => session("html", async (b, root, edit) => {
-  // Frames: f0 index, f1 settings, f2 list, f3 index.
-  await dirty(b);
-  edit("design/list.html", "<ul>", '<ul data-rev="1">');
-  await shows(b, "f2", `[data-rev="1"]`);
-  await Bun.sleep(400);
-  expect(await kept(b)).toEqual(["f0", "f1", "f3"]);
-  expect(await b.ev(`${doc("f1")}.querySelector('#name').value`)).toBe("typed");
-
-  await dirty(b);
-  writeFileSync(join(root, "design/new.css"), "body{}");
-  await until(async () => (await kept(b)).length === 0, 30000, "full refresh");
-}), 90000);

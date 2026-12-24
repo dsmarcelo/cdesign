@@ -12,11 +12,11 @@ test("reads the complete objects of an answer that is still streaming", () => {
 
 test("a running review reports the frames and suggestions the agent is working on", async () => {
   const root = mkdtempSync(join(tmpdir(), "cdesign-review-progress-"));
-  const page = "design/pages/Root.html";
+  const page = "design/pages/Root.tsx";
   mkdirSync(join(root, "design/pages"), { recursive: true });
   mkdirSync(join(root, "design/flows"), { recursive: true });
   writeFileSync(join(root, page), "<button>Buy</button>");
-  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "root", page, x: 0, y: 0, w: 430, h: 700 }] }));
   const answer = JSON.stringify([{ frameId: "root", elementId: "n1", correction: "Raise the contrast" }]);
   let release!: () => void;
@@ -41,11 +41,11 @@ test("a running review reports the frames and suggestions the agent is working o
 
 test("frame subset captures only chosen frames, retry-captures preserves successful frames, and cancel stops progress", async () => {
   const root = mkdtempSync(join(tmpdir(), "cdesign-review-subset-"));
-  const page = "design/pages/Root.html";
+  const page = "design/pages/Root.tsx";
   mkdirSync(join(root, "design/pages"), { recursive: true });
   mkdirSync(join(root, "design/flows"), { recursive: true });
   writeFileSync(join(root, page), "<button>Buy</button>");
-  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   const frames = [
     { id: "f1", page, x: 0, y: 0, w: 430, h: 700 },
     { id: "f2", page: page + "#open", x: 500, y: 0, w: 430, h: 700 },

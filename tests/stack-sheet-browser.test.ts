@@ -7,7 +7,7 @@ import { chromePath, launchBrowser, makeFixture, startDaemon, until } from "./vi
 const chrome = chromePath();
 
 test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the bottom bar", async () => {
-  const f = makeFixture({ mode: "react" });
+  const f = makeFixture({});
   const put = (file: string, body: string) => { mkdirSync(dirname(join(f.root, file)), { recursive: true }); writeFileSync(join(f.root, file), body); };
   const page = (name: string) => `export default function Cart() { return <main><h1>${name}</h1></main>; }\n`;
   const flowFile = join(f.root, "design/flows/shop.json");
@@ -155,6 +155,9 @@ test.skipIf(!chrome)("browser: phones switch and manage a page's stack from the 
     expect(await isOpen()).toBe(false);
     await touch("touchStart");
     await touch("touchMove", 40);
+    // Rest before lifting: Chrome treats an instant swipe as a fling and swallows the next tap while it lasts.
+    await Bun.sleep(300);
+    await touch("touchMove", 40.5);
     if (process.env.SHOT_DIR) { await Bun.sleep(300); writeFileSync(join(process.env.SHOT_DIR, "swipe.png"), await b.screenshot()); }
     await touch("touchEnd");
     await heading("Original cart");

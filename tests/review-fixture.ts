@@ -7,10 +7,10 @@ import type { ReviewSession } from "../src/review-contract";
 
 /** A temp project, a stub read-only agent and stub captures: no provider or browser runs. */
 
-export const page = "design/pages/Root.html";
-export const source = "<main><button>Reviewed</button><p>Body</p></main>";
-export const button = JSON.stringify([page, "1:7", [], 1, [null, null, null, "Reviewed"]]);
-export const paragraph = JSON.stringify([page, "1:32", [], 1, [null, null, null, "Body"]]);
+export const page = "design/pages/Root.tsx";
+export const source = "export default () =>\n<main><button>Reviewed</button><p>Body</p></main>;";
+export const button = JSON.stringify([page, "2:7", [], 1, [null, null, null, "Reviewed"]]);
+export const paragraph = JSON.stringify([page, "2:32", [], 1, [null, null, null, "Body"]]);
 
 export const finding = (extra: Record<string, unknown> = {}) => ({
   frameId: "root", elementId: button, evidence: "low contrast", impact: "hard to read", correction: "Use a stronger red",
@@ -24,7 +24,7 @@ export function fixture(prefix: string) {
   fs.mkdirSync(join(root, "design/pages"), { recursive: true });
   fs.mkdirSync(join(root, "design/flows"), { recursive: true });
   fs.writeFileSync(join(root, page), source);
-  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ title: "Main", frames: [{ id: "root", page, x: 0, y: 0, w: 430, h: 700 }] }));
   const prompts: string[] = [];
   let answer: (prompt: string) => unknown = () => [];
@@ -42,13 +42,13 @@ export function fixture(prefix: string) {
   const open = () => {
     const review = new DesignReview(root, chat as any);
     (review as any).capture = async (_: string, frame: any) => ({ ...frame, issues: [], inputs: new Map(), nodes: [
-      { id: button, file: page, cdId: "1:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } },
-      { id: paragraph, file: page, cdId: "1:32", uses: [], tag: "p", text: "Body", styles: { color: "#111111" } },
+      { id: button, file: page, cdId: "2:7", uses: [], tag: "button", text: "Reviewed", styles: { color: "#111111" } },
+      { id: paragraph, file: page, cdId: "2:32", uses: [], tag: "p", text: "Body", styles: { color: "#111111" } },
     ] });
     return review;
   };
   const note = (id: string, extra: Partial<Comment> = {}) => update(root, (list) => {
-    list.push({ id, file: page, cdId: "1:7", uses: [], snippet: "", selector: "button", text: "Note " + id, status: "draft", createdAt: new Date().toISOString(), ...extra });
+    list.push({ id, file: page, cdId: "2:7", uses: [], snippet: "", selector: "button", text: "Note " + id, status: "draft", createdAt: new Date().toISOString(), ...extra });
   });
   return {
     root, prompts, open, note, review: open(),

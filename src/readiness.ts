@@ -22,7 +22,6 @@ const FIXES: [RegExp, string][] = [
   [/Missing export asset/, "Add the file, or correct the path in the page that references it."],
   [/Unsupported|[Ee]xcluded/, "Move the file inside design/, outside prototype/ and previews/, and use a web asset type."],
   [/Duplicate website route/, "Rename one of the two pages."],
-  [/missing or cyclic HTML component/, "Create the component or break the cycle."],
 ];
 const fixFor = (message: string) => FIXES.find(([pattern]) => pattern.test(message))?.[1] ?? "Open the named file, fix the error, then try again. Check project (project menu) lists build errors by page.";
 

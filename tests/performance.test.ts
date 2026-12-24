@@ -6,7 +6,6 @@ import { configure } from "../src/project";
 import { isPreviewPage, listPages, sourceSnippet } from "../src/modes";
 import { buildReact, invalidateReact, reactAsset, renderReact } from "../src/react";
 import { instrument, jsxSnippets } from "../src/tsx";
-import { snippetsFor } from "../src/render";
 import { projectId } from "../src/store";
 
 const roots: string[] = [];
@@ -58,18 +57,11 @@ test("instrument handles edge cases, rejects malformed JSX, and keeps data-cd-id
 
   expect(() => instrument("export default function Bad(){ return <div>} }", "Bad.tsx")).toThrow();
   expect(() => instrument("export default function Bad(){ return <h1>Settings</h1>{(} }", "Bad.tsx")).toThrow();
-
-  const html = `<!doctype html><html><body><section><h1>One</h1><p>Two</p></section></body></html>`;
-  const h1Col = `1:${html.indexOf("<h1>") + 1}`;
-  const pCol = `1:${html.indexOf("<p>") + 1}`;
-  const htmlSnips = snippetsFor(html, new Set([h1Col, pCol]));
-  expect(htmlSnips.get(h1Col)).toBe("<h1>One</h1>");
-  expect(htmlSnips.get(pCol)).toBe("<p>Two</p>");
 });
 
 test("ordinary React+Tailwind builds share vendor importmap and Tailwind CSS URL; exports and review captures stay self-contained", async () => {
   const { root, put } = fixture();
-  configure(root, { mode: "react", tailwind: true });
+  configure(root, { tailwind: true });
   put("design/pages/One.tsx", 'export default function One(){return <div className="p-4 text-blue-600">One</div>}');
   put("design/pages/Two.tsx", 'export default function Two(){return <div className="p-6 text-emerald-600">Two</div>}');
 
@@ -109,7 +101,7 @@ test("ordinary React+Tailwind builds share vendor importmap and Tailwind CSS URL
 
 test("renderReact retains more than 30 builds and resolves assets via O(1) prefix map", async () => {
   const { root, put } = fixture();
-  configure(root, { mode: "react", tailwind: false });
+  configure(root, { tailwind: false });
   for (let i = 0; i < 35; i++) {
     put(`design/pages/P${i}.tsx`, `export default function P${i}(){return <p>Page ${i}</p>}`);
   }
@@ -125,7 +117,7 @@ test("renderReact retains more than 30 builds and resolves assets via O(1) prefi
 
 test("isPreviewPage matches listPages across valid entries, hidden files, variants, and symlinks", () => {
   const { root, put } = fixture();
-  configure(root, { mode: "react", tailwind: false });
+  configure(root, { tailwind: false });
   put("design/pages/Home.tsx", "export default function Home(){return <div/>}");
   put("design/pages/_Draft.tsx", "export default function Draft(){return <div/>}");
   put("design/pages/Legacy.html", "<h1>Hi</h1>");
@@ -163,7 +155,7 @@ test("daemon serves immutable React/versioned overlay assets, 304 ETags, and ove
   roots.push(dir);
   mkdirSync(join(root, "design/pages"), { recursive: true });
   mkdirSync(home, { recursive: true });
-  configure(root, { mode: "react", tailwind: true });
+  configure(root, { tailwind: true });
   writeFileSync(join(root, "design/pages/Home.tsx"), 'export default function Home(){return <main className="p-4">Hello</main>}');
   writeFileSync(join(root, "design/pages/_Hidden.tsx"), "export default function Hidden(){return <div/>}");
 

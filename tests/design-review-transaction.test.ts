@@ -6,15 +6,18 @@ import { readReviewedSource } from "../src/review-sources";
 import { planEdits } from "../src/edit";
 import { commitReviewEdits, DesignReview } from "../src/design-review";
 
-test("coordinated HTML styles use original offsets, reject conflicts, and restore after the second publish fails", () => {
+/** The markup starts at column 1 of line 2, so element ids are easy to read. */
+const tsx = (body: string) => `export default () =>\n${body};\n`;
+
+test("coordinated styles use original offsets, reject conflicts, and restore after the second publish fails", () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-transaction-"));
-  const a = join(root, "a.html"), b = join(root, "b.html");
-  const beforeA = "<span>A</span><span>B</span>", beforeB = "<span>C</span>";
+  const a = join(root, "a.tsx"), b = join(root, "b.tsx");
+  const beforeA = tsx("<div><i>A</i><i>B</i></div>"), beforeB = tsx("<span>C</span>");
   fs.writeFileSync(a, beforeA); fs.writeFileSync(b, beforeB);
   try {
     const edit = (file: string, cdId: string, value = "#f00") => ({ file, cdId, changes: [{ prop: "color" as const, value }] });
-    expect(() => planEdits(root, [edit("a.html","1:1"),edit("a.html","1:1","#0f0")])).toThrow("disagree");
-    const plans = planEdits(root, [edit("a.html","1:1"),edit("a.html","1:15"),edit("b.html","1:1")]);
+    expect(() => planEdits(root, [edit("a.tsx","2:1"),edit("a.tsx","2:1","#0f0")])).toThrow("disagree");
+    const plans = planEdits(root, [edit("a.tsx","2:6"),edit("a.tsx","2:14"),edit("b.tsx","2:1")]);
     expect(plans[0].after.match(/#f00/g)).toHaveLength(2);
     const link = fs.linkSync;
     let injected = false;
@@ -27,7 +30,7 @@ test("coordinated HTML styles use original offsets, reject conflicts, and restor
       expect(injected).toBe(true);
       expect(fs.readFileSync(a, "utf8")).toBe(beforeA);
       expect(fs.readFileSync(b, "utf8")).toBe(beforeB);
-      expect(fs.readdirSync(root).sort()).toEqual(["a.html","b.html"]);
+      expect(fs.readdirSync(root).sort()).toEqual(["a.tsx","b.tsx"]);
     } finally { linkSpy.mockRestore(); }
     commitReviewEdits(root, plans);
     expect(fs.readFileSync(a, "utf8")).toBe(plans[0].after);
@@ -37,20 +40,20 @@ test("coordinated HTML styles use original offsets, reject conflicts, and restor
 
 for (const replaceInode of [false, true]) test(`rejects a source ${replaceInode ? "replacement" : "write"} after snapshot validation`, async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-plan-race-"));
-  const page = "design/pages/Root.html", absolute = join(root, page);
-  const source = "<button>Reviewed</button>", replacement = "<button>Unrelated replacement</button>";
+  const page = "design/pages/Root.tsx", absolute = join(root, page);
+  const source = tsx("<button>Reviewed</button>"), replacement = tsx("<button>Unrelated replacement</button>");
   fs.mkdirSync(join(root, "design/pages"), { recursive: true });
   fs.mkdirSync(join(root, "design/flows"), { recursive: true });
   fs.writeFileSync(absolute, source);
-  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({version:1,mode:"html",tailwind:false}));
+  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({version:1,mode:"react",tailwind:false}));
   fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({frames:[{id:"root",page,x:0,y:0,w:430,h:700}]}));
-  const elementId = JSON.stringify([page,"1:1",[],1,[null,null,null,"Reviewed"]]);
+  const elementId = JSON.stringify([page,"2:1",[],1,[null,null,null,"Reviewed"]]);
   const review = new DesignReview(root, {busy:false, review: (_, job) => job(async () => JSON.stringify([{
     frameId:"root", elementId, evidence:"poor contrast", impact:"difficult to read", correction:"set stronger color",
     verification:"Reviewed button gets red", priority:5, relatedFrameIds:[],
     operation:{scope:"element",changes:[{prop:"color",value:"#b91c1c"}]}
   }]))} as any);
-  (review as any).capture = async (_, frame) => ({...frame,nodes:[{id:elementId,file:page,cdId:"1:1",uses:[],tag:"button",text:"Reviewed",styles:{}}]});
+  (review as any).capture = async (_, frame) => ({...frame,nodes:[{id:elementId,file:page,cdId:"2:1",uses:[],tag:"button",text:"Reviewed",styles:{}}]});
   try {
     const started = review.start("http://unused", {flowId:"main"});
     let current = review.view(started.id);
@@ -87,12 +90,12 @@ for (const replaceInode of [false, true]) test(`rejects a source ${replaceInode 
 
 test("a replacement at commit time keeps the external source and rolls back earlier writes", () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-publish-race-"));
-  const a = join(root, "a.html"), b = join(root, "b.html");
-  const oldA = "<button>A</button>", oldB = "<button>B</button>", replacement = "<button>Concurrent</button>";
+  const a = join(root, "a.tsx"), b = join(root, "b.tsx");
+  const oldA = tsx("<button>A</button>"), oldB = tsx("<button>B</button>"), replacement = tsx("<button>Concurrent</button>");
   fs.writeFileSync(a, oldA);
   fs.writeFileSync(b, oldB);
   try {
-    const plans = planEdits(root, ["a.html", "b.html"].map((file) => ({ file, cdId: "1:1", changes: [{ prop: "color", value: "#f00" }] })));
+    const plans = planEdits(root, ["a.tsx", "b.tsx"].map((file) => ({ file, cdId: "2:1", changes: [{ prop: "color", value: "#f00" }] })));
     const rename = fs.renameSync;
     const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (from === b && String(to).endsWith(".bak")) {
@@ -105,21 +108,21 @@ test("a replacement at commit time keeps the external source and rolls back earl
     finally { spy.mockRestore(); }
     expect(fs.readFileSync(a, "utf8")).toBe(oldA);
     expect(fs.readFileSync(b, "utf8")).toBe(replacement);
-    expect(fs.readdirSync(root).sort()).toEqual(["a.html", "b.html"]);
+    expect(fs.readdirSync(root).sort()).toEqual(["a.tsx", "b.tsx"]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 
 test("a fixture change during publication rolls back the accepted batch", () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-fixture-race-"));
-  const a = join(root, "a.html"), b = join(root, "b.html"), fixture = join(root, "label.txt");
-  const oldA = "<button>A</button>", oldB = "<button>B</button>";
+  const a = join(root, "a.tsx"), b = join(root, "b.tsx"), fixture = join(root, "label.txt");
+  const oldA = tsx("<button>A</button>"), oldB = tsx("<button>B</button>");
   try {
     fs.writeFileSync(a, oldA);
     fs.writeFileSync(b, oldB);
     fs.writeFileSync(fixture, "First");
     const inputs = new Map([["label.txt", readReviewedSource(root, "label.txt").revision]]);
-    const plans = planEdits(root, ["a.html", "b.html"].map((file) => ({ file, cdId: "1:1", changes: [{ prop: "color", value: "#f00" }] })));
+    const plans = planEdits(root, ["a.tsx", "b.tsx"].map((file) => ({ file, cdId: "2:1", changes: [{ prop: "color", value: "#f00" }] })));
     const link = fs.linkSync;
     const spy = spyOn(fs, "linkSync").mockImplementation((from, to) => {
       link(from, to);
@@ -135,26 +138,26 @@ test("a fixture change during publication rolls back the accepted batch", () => 
 
 test("component and multi-element review findings report componentGroups, preserve subsets, auto-expand element scope, and apply across repeated elements", async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-multi-"));
-  const page = "design/pages/Nav.html";
-  const comp = "design/components/item.html";
+  const page = "design/pages/Nav.tsx";
+  const comp = "design/components/Item.tsx";
   fs.mkdirSync(join(root, "design/pages"), { recursive: true });
   fs.mkdirSync(join(root, "design/components"), { recursive: true });
   fs.mkdirSync(join(root, "design/flows"), { recursive: true });
-  fs.writeFileSync(join(root, page), "<main><button>One</button><button>Two</button></main>");
-  fs.writeFileSync(join(root, comp), "<div style=\"background-color:#f4f4f5\">{{label}}</div>");
-  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+  fs.writeFileSync(join(root, page), tsx("<main><button>One</button><button>Two</button></main>"));
+  fs.writeFileSync(join(root, comp), 'export default ({ label }: { label: string }) =>\n<div style={{ backgroundColor: "#f4f4f5" }}>{label}</div>;\n');
+  fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
   fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "nav", page, x: 0, y: 0, w: 430, h: 700 }] }));
-  const idItem1 = JSON.stringify([comp, "1:1", [`${page}:1:7`], 1, [null, null, null, "Painel"]]);
-  const idItem2 = JSON.stringify([comp, "1:1", [`${page}:1:20`], 1, [null, null, null, "Serviços"]]);
-  const idItem3 = JSON.stringify([comp, "1:1", [`${page}:1:35`], 1, [null, null, null, "Vendas"]]);
-  const idBtn1 = JSON.stringify([page, "1:7", [], 1, [null, null, null, "One"]]);
-  const idBtn2 = JSON.stringify([page, "1:27", [], 1, [null, null, null, "Two"]]);
+  const idItem1 = JSON.stringify([comp, "2:1", [`${page}:2:7`], 1, [null, null, null, "Painel"]]);
+  const idItem2 = JSON.stringify([comp, "2:1", [`${page}:2:20`], 1, [null, null, null, "Serviços"]]);
+  const idItem3 = JSON.stringify([comp, "2:1", [`${page}:2:35`], 1, [null, null, null, "Vendas"]]);
+  const idBtn1 = JSON.stringify([page, "2:7", [], 1, [null, null, null, "One"]]);
+  const idBtn2 = JSON.stringify([page, "2:27", [], 1, [null, null, null, "Two"]]);
   const nodes = [
-    { id: idItem1, file: comp, cdId: "1:1", uses: [`${page}:1:7`], tag: "div", text: "Painel", styles: {} },
-    { id: idItem2, file: comp, cdId: "1:1", uses: [`${page}:1:20`], tag: "div", text: "Serviços", styles: {} },
-    { id: idItem3, file: comp, cdId: "1:1", uses: [`${page}:1:35`], tag: "div", text: "Vendas", styles: {} },
-    { id: idBtn1, file: page, cdId: "1:7", uses: [], tag: "button", text: "One", styles: {} },
-    { id: idBtn2, file: page, cdId: "1:27", uses: [], tag: "button", text: "Two", styles: {} },
+    { id: idItem1, file: comp, cdId: "2:1", uses: [`${page}:2:7`], tag: "div", text: "Painel", styles: {} },
+    { id: idItem2, file: comp, cdId: "2:1", uses: [`${page}:2:20`], tag: "div", text: "Serviços", styles: {} },
+    { id: idItem3, file: comp, cdId: "2:1", uses: [`${page}:2:35`], tag: "div", text: "Vendas", styles: {} },
+    { id: idBtn1, file: page, cdId: "2:7", uses: [], tag: "button", text: "One", styles: {} },
+    { id: idBtn2, file: page, cdId: "2:27", uses: [], tag: "button", text: "Two", styles: {} },
   ];
   let capturedPrompt = "";
   const review = new DesignReview(root, {
@@ -211,7 +214,7 @@ test("component and multi-element review findings report componentGroups, preser
     expect(current.status).toBe("complete");
     const evidence = JSON.parse(capturedPrompt.split("Captured evidence JSON:\n")[1]);
     expect(evidence.componentGroups).toEqual([
-      { frameId: "nav", source: `${comp}:1:1`, tag: "div", count: 3, elementIds: [idItem1, idItem2, idItem3] },
+      { frameId: "nav", source: `${comp}:2:1`, tag: "div", count: 3, elementIds: [idItem1, idItem2, idItem3] },
     ]);
     // Explicit subset preserved (excludes idItem3, so componentSource is not forced onto the excluded instance).
     const subsetFinding = current.findings.find((f) => f.priority === 5)!;
@@ -220,7 +223,7 @@ test("component and multi-element review findings report componentGroups, preser
     // Component-level element scope auto-expands to all 3 instances and attaches componentSource for cross-frame preview.
     const componentFinding = current.findings.find((f) => f.priority === 4)!;
     expect(componentFinding.elementIds).toEqual([idItem1, idItem2, idItem3]);
-    expect(componentFinding.componentSource).toEqual({ file: comp, cdId: "1:1" });
+    expect(componentFinding.componentSource).toEqual({ file: comp, cdId: "2:1" });
     // Repeated separate elements accepted and applied atomically.
     const repeatedFinding = current.findings.find((f) => f.priority === 3)!;
     expect(repeatedFinding.elementIds).toEqual([idBtn1, idBtn2]);
@@ -237,19 +240,19 @@ test("component and multi-element review findings report componentGroups, preser
 
 test("applyPlan summarizes accepted/deferred/rejected, detects conflicts before writing, and apply reports results while preserving unapplied choices", async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-plan-"));
-  const page = "design/pages/Plan.html";
-  const initial = "<main><button>One</button><button>Two</button><p>Note</p></main>";
+  const page = "design/pages/Plan.tsx";
+  const initial = tsx("<main><button>One</button><button>Two</button><p>Note</p></main>");
   try {
     fs.mkdirSync(join(root, "design/pages"), { recursive: true });
     fs.mkdirSync(join(root, "design/flows"), { recursive: true });
     fs.writeFileSync(join(root, page), initial);
-    fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+    fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
     fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "p1", page, x: 0, y: 0, w: 430, h: 700 }] }));
-    const id1 = JSON.stringify([page, "1:7", [], 1, [null, null, null, "One"]]);
-    const id2 = JSON.stringify([page, "1:27", [], 1, [null, null, null, "Two"]]);
+    const id1 = JSON.stringify([page, "2:7", [], 1, [null, null, null, "One"]]);
+    const id2 = JSON.stringify([page, "2:27", [], 1, [null, null, null, "Two"]]);
     const nodes = [
-      { id: id1, file: page, cdId: "1:7", uses: [], tag: "button", text: "One", styles: {} },
-      { id: id2, file: page, cdId: "1:27", uses: [], tag: "button", text: "Two", styles: {} },
+      { id: id1, file: page, cdId: "2:7", uses: [], tag: "button", text: "One", styles: {} },
+      { id: id2, file: page, cdId: "2:27", uses: [], tag: "button", text: "Two", styles: {} },
     ];
     const answer = JSON.stringify([
       { frameId: "p1", elementId: id1, evidence: "weak", impact: "low", correction: "Darken One", verification: "check", priority: 5, relatedFrameIds: [], operation: { scope: "element", changes: [{ prop: "color", value: "#111827" }] } },
@@ -272,7 +275,7 @@ test("applyPlan summarizes accepted/deferred/rejected, detects conflicts before 
     expect(clean.conflicts).toEqual([]);
 
     // Changing the source file produces a clear conflict before writing
-    fs.writeFileSync(join(root, page), initial + "<!-- external -->");
+    fs.writeFileSync(join(root, page), initial + "// external");
     const conflicted = review.applyPlan(started.id);
     expect(conflicted.conflicts).toEqual([expect.objectContaining({ file: page, reason: expect.stringContaining("changed") })]);
 

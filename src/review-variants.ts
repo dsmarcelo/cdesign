@@ -7,7 +7,6 @@ import { insideProject } from "./modes";
 import { privatePreviewFolder } from "./review-capture";
 import { componentPreview, isReactComponent } from "./previews";
 import { projectFiles } from "./project";
-import { componentIndex, htmlSourceTags } from "./render";
 
 const VARIANTS = "design/prototype/variants";
 const slash = (path: string) => path.split(sep).join("/");
@@ -40,7 +39,7 @@ function copyState(root: string, file: string, copy: Copy | undefined, prior?: P
 
 function tsxSourceTags(text: string, file: string) {
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const tags: ReturnType<typeof htmlSourceTags> = [];
+  const tags: { name: string; id: string }[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const pos = ast.getLineAndCharacterOfPosition(node.getStart(ast));
@@ -54,9 +53,8 @@ function tsxSourceTags(text: string, file: string) {
 
 export function sourceTagMapping(file: string, before: string, after: string) {
   const locations: Record<string, string> = {};
-  if (file.endsWith(".html") || file.endsWith(".tsx")) {
-    const tags = (text: string) => file.endsWith(".html") ? htmlSourceTags(text) : tsxSourceTags(text, file);
-    const original = tags(before), clone = tags(after);
+  if (file.endsWith(".tsx")) {
+    const original = tsxSourceTags(before, file), clone = tsxSourceTags(after, file);
     if (original.length !== clone.length || original.some((n, i) => n.name !== clone[i].name))
       throw new Error(`The transform changed the source tags in ${file}.`);
     for (const [i, node] of original.entries()) locations[node.id] = clone[i].id;
@@ -209,56 +207,6 @@ function cloneTsx(root: string, input: string, folder: string, files: Variant["f
   return wrapper;
 }
 
-/** Keep template components editable inside an HTML take. The renderer receives this take's component index. */
-function cloneHtml(root: string, source: string, folder: string, files: Variant["files"]) {
-  const index = componentIndex(root);
-  const earlier = variantDir(source);
-  if (earlier) for (const [name, file] of variantComponents(earlier, root)) index.set(name, file);
-  const copied = new Set<string>();
-  const clone = (entry: string, output: string) => {
-    if (copied.has(output)) return;
-    copied.add(output);
-    if (!insideProject(root, entry)) throw new Error(`Variant dependency is outside the project: ${entry}`);
-    const text = readFileSync(join(root, entry), "utf8");
-    for (const match of text.matchAll(/<c-([a-z][\w-]*)\b/gi)) {
-      const name = match[1].toLowerCase();
-      const child = index.get(name);
-      if (child) clone(child, folder + "/components/" + name + ".html");
-    }
-    // Keep hash-only links local to this take. Resolve relative assets against the original path.
-    const resolved = text.replace(/\b(src|href|poster)=(["'])([^"'#][^"']*)\2/gi, (raw, attr, quote, value) => {
-      if (/^(?:[a-z]+:|\/)/i.test(value)) return raw;
-      const url = new URL(value, "http://variant.local/p/" + entry);
-      return attr + "=" + quote + url.pathname + url.search + url.hash + quote;
-    });
-    mkdirSync(dirname(join(root, output)), { recursive: true });
-    files[output] = recordCopy(entry, text, resolved);
-    writeFileSync(join(root, output), resolved, { flag: "wx" });
-  };
-  const dest = folder + "/" + source.split("/").at(-1);
-  clone(source, dest);
-  return dest;
-}
-
-function variantComponents(folder: string, root?: string): Map<string, string> {
-  const entries = new Map<string, string>();
-  if (root) {
-    try {
-      const meta: Variant = JSON.parse(readFileSync(join(root, folder, "_variant.json"), "utf8"));
-      for (const file of Object.keys(meta.files)) {
-        if (file.startsWith(folder + "components/") && !file.slice(folder.length + "components/".length).includes("/") && insideProject(root, file))
-          entries.set(file.split("/").at(-1)!.slice(0, -5), file);
-      }
-    } catch {}
-  }
-  return entries;
-}
-
-export function variantComponentIndex(root: string, entry: string) {
-  const folder = variantDir(entry);
-  return folder ? variantComponents(folder, root) : undefined;
-}
-
 export function createReviewVariants(root: string, layout: FlowFrame[], sources: FlowFrame[], directions: string[], owner?: string) {
   if (!sources.length) throw new Error("Select an existing frame.");
   const added: FlowFrame[] = [];
@@ -276,9 +224,9 @@ export function createReviewVariants(root: string, layout: FlowFrame[], sources:
       if (!insideProject(root, folder)) throw new Error("Variant folder is outside the project.");
       const original = baseFile(f.page);
       const files: Variant["files"] = Object.create(null);
-      const entry = original.endsWith(".tsx") ? cloneTsx(root, original, folder, files) : cloneHtml(root, original, folder, files);
+      const entry = cloneTsx(root, original, folder, files);
       if (owner) for (const copy of Object.values(files)) inputs.set(copy.from, copy.fromRevision);
-      const title = f.title ?? original.split("/").at(-1)!.replace(/\.(tsx|html)$/, "");
+      const title = f.title ?? original.split("/").at(-1)!.replace(/\.tsx$/, "");
       writeFileSync(join(root, folder, "_variant.json"), JSON.stringify({ entry, source: f.page, direction, files, ...(owner ? { staged: true, owner } : {}) }, null, 2), { flag: "wx" });
       added.push({ ...f, ...nextSlot([...layout, ...added]), id: "take-" + variant,
         page: entry + f.page.slice(original.length), title: title + " · " + direction });

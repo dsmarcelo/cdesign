@@ -7,14 +7,14 @@ import { projectId } from '../src/store';
 const chrome=process.env.CDESIGN_CHROME ?? Bun.which('google-chrome') ?? Bun.which('chromium');
 async function until(fn:()=>Promise<any>,timeout=15000){const start=Date.now();while(Date.now()-start<timeout){try{const value=await fn();if(value)return value;}catch{}await Bun.sleep(30);}throw Error('Timed out waiting for exported website');}
 
-test.skipIf(!chrome)('browser: standalone navigation, hooks, storage isolation, refresh, HTML and viewer export dialog',async()=>{
+test.skipIf(!chrome)('browser: standalone navigation, hooks, storage isolation, refresh, links and viewer export dialog',async()=>{
  const root=mkdtempSync(join(tmpdir(),'cdesign-export-browser-'));
  const put=(file:string,body:string)=>{mkdirSync(dirname(join(root,file)),{recursive:true});writeFileSync(join(root,file),body);};
  put('design/cdesign.json',JSON.stringify({version:1,mode:'react',tailwind:true}));
  put('design/design-system.md','# Example');
  put('design/pages/Home.tsx',`import {useState} from 'react';export default function Home(){const [n,set]=useState(0);return <main><button className="p-4" id="count" onClick={()=>{set(n+1);sessionStorage.setItem('count',String(n+1));}}>Count {n}</button><button id="next" onClick={()=>location.href='/p/design/pages/Other.tsx'}>Other</button></main>}`);
  put('design/pages/Other.tsx',`export default function Other(){return <main><h1>Other</h1><p id="saved">{sessionStorage.getItem('count')}</p><p id="source">{location.pathname.replace(/^\\/p\\//,'')}</p><button id="back" onClick={()=>location.assign('/p/design/pages/Home.tsx')}>Back</button></main>}`);
- put('design/pages/plain.html','<h1>Plain HTML</h1><a href="/p/design/pages/Home.tsx">Home</a>');
+ put('design/pages/plain.tsx',`export default ()=> <main><h1>Plain link</h1><a href="/p/design/pages/Home.tsx">Home</a></main>`);
  const artifact=await exportWebsite(root,{name:'demo',start:'design/pages/Home.tsx'});
  const server=previewWebsite(artifact.directory);
  const base=`http://127.0.0.1:${server.port}`;

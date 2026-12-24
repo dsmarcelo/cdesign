@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { insideProject, sourceSnippet } from "./modes";
-import { snippetsFor } from "./render";
 import { jsxSnippets } from "./tsx";
 import type { Comment } from "./store";
 
@@ -81,7 +80,7 @@ export function inspectCommentTargets(root: string, comments: Pick<Comment, "fil
     }
     try {
       const source = readFileSync(resolve(root, file), "utf8");
-      const snippets = file.endsWith(".tsx") ? jsxSnippets(source, ids, 600, file) : snippetsFor(source, ids, 600);
+      const snippets = jsxSnippets(source, ids, 600, file);
       fileState.set(file, { snippets });
     } catch {
       fileState.set(file, { error: `Could not read ${file}` });

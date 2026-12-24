@@ -6,7 +6,7 @@ import { chromePath, launchBrowser, makeFixture, startDaemon, until, type Browse
 const chrome = chromePath();
 
 test.skipIf(!chrome)("browser: website dialog shows readiness, stages, copy fallback and a failed update", async () => {
-  const f = makeFixture({ mode: "react" });
+  const f = makeFixture();
   // A fake publisher: its own home, a linked folder and a `vercel` that fails on demand.
   const publisher = join(f.dir, "publisher"), fail = join(f.dir, "fail");
   mkdirSync(join(publisher, ".vercel"), { recursive: true });

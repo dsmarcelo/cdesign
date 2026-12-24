@@ -1,10 +1,10 @@
 # cdesign
 
-A lightweight viewer for React TSX and HTML prototypes, built for coding agents. The agent writes prototypes, you comment on any element in the browser, and the agent receives the comment with the exact file and line to change. The finished prototypes are references another agent can use to build the real code (React, Astro, …).
+A lightweight viewer for React TSX prototypes, built for coding agents. The agent writes prototypes, you comment on any element in the browser, and the agent receives the comment with the exact file and line to change. The finished prototypes are references another agent can use to build the real code (React, Astro, …).
 
 ## How it works
 
-- **Viewer:** `cdesign open` serves React TSX pages/previews or HTML files with live reload, a folder tree, and a comment mode.
+- **Viewer:** `cdesign open` serves React TSX pages and previews with live reload, a folder tree, and a comment mode.
 - **Element ids:** the server stamps every element with `data-cd-id="line:col"` at serve time. Your files are never modified.
 - **Comments to the agent:** a comment carries the file, element id, selector, the element's source and your text. Comments you add in the local desktop viewer stack in the built-in chat composer; **Send** delivers all of them with a guide to apply each one and mark it done, and **Apply** in the comment box sends that one comment right away.
 - **Context on demand:** `cdesign open` returns short directions and the current target. Agents retrieve relevant guidance, component contracts and skills as needed; nothing is installed per project.
@@ -57,23 +57,25 @@ In the viewer, press `C`, click an element, and save your comment with **Add** o
 | `tunnel [dir]` / `tunnel stop [dir]` | Share the whole viewer (every open project, switchable in the header; `dir` picks the one visitors land on) through a [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) quick tunnel. Prints a random link; there is no other authentication, so anyone with the link can view and comment while the tunnel runs |
 | `tunnel set --provider tailscale [--https-port n] [--port n]` / `--provider ngrok --domain <name.ngrok-free.dev>` / `--provider cloudflare --hostname <host> --token <token> [--port n]` | Make `tunnel` use a **fixed domain** (stored in `~/.cdesign/tunnel.json`). **tailscale** uses `tailscale serve` for a fixed HTTPS `*.ts.net` URL that is **private to your tailnet** (defaults to `--https-port` matching `--port`, 4748, so it won't collide with an existing port 443 service; on Linux run `sudo tailscale set --operator=$USER` once so `tailscale serve` works without sudo). **ngrok** and **cloudflare** are public with no authentication: anyone who knows the domain can view your open projects and send comments to your agent while the tunnel runs. **ngrok** gives one static domain per free account (install ngrok, run `ngrok config add-authtoken …`, claim the domain at dashboard.ngrok.com > Domains). **cloudflare** needs a domain on your Cloudflare account and a named tunnel whose public hostname points to `http://localhost:<port>` (default 4748). `tunnel show` prints it, `tunnel unset` returns to random quick-tunnel URLs |
 | `close [dir] [--all]` | Close the project in the viewer; `--all` stops the viewer for every project |
-| `shot [page[#state]] [--selected\|--selector css] [--responsive\|--width n] [--theme light\|dark] [--format webp\|jpeg\|png] [--full] [--y n]` | Screenshot a page or one element with headless Chrome; `--responsive` captures mobile (390px), tablet portrait (768px) and desktop (1280px) side by side in one image (needs Chrome/Chromium; `CDESIGN_CHROME` overrides the path). Small WebP, long side <= 1568px, so agents spend far fewer tokens than with browser screenshots |
-| `shot <page> --inspect [--width n] [--height n] [--theme light\|dark] [--json]` | Inspect a page, hash state or active staged variant at a fixed viewport (default 1280 × 900). Returns WebP and layout warnings. JSON includes source tags and visible text. |
+| `shot [page[#state]] [--selected\|--selector css] [--responsive\|--width n] [--theme light\|dark] [--height n] [--format webp\|jpeg\|png] [--full] [--y n] [--out file]` | Screenshot a page or one element with headless Chrome; `--height` sets the viewport height (900) that `100vh` and fixed bars use, and the extension of `--out` picks the format; `--responsive` captures mobile (390px), tablet portrait (768px) and desktop (1280px) side by side in one image (needs Chrome/Chromium; `CDESIGN_CHROME` overrides the path). Small WebP, long side <= 1568px, so agents spend far fewer tokens than with browser screenshots |
+| `shot <page> --inspect [--width n] [--height n] [--theme light\|dark] [--nodes] [--json]` | Inspect a page, hash state or active staged variant at a fixed viewport (default 1280 × 900). Returns WebP and layout warnings. Each finding names its source element; `--nodes` adds every source tag and visible text to the JSON. |
+| `shot --flow <id> [--theme light\|dark] [--json]` | Every frame and state of a flow at its own size on numbered contact sheets (six phones or four wider screens each), with layout findings per screen. |
 | `shot --compare <page> <page> ... [--width n] [--height n] [--theme light\|dark] [--json]` | Compare two to eight pages in a numbered sheet in argument order, with the same viewport and checks as inspection. |
+| `act <page[#state]> <step>... [--width n] [--height n] [--theme light\|dark] [--json]` | Use a page like a person and screenshot where it ended: `cdesign act design/pages/shop.tsx click "Buy now" fill "E-mail" "a@b.co" press Enter expect "Thank you"`. Steps: `click`, `fill`, `press`, `hover`, `wait`, `expect`, `gone`. Targets are the name a control shows, or a CSS selector starting with `#`, `.` or `[`. Every run starts from a fresh page; it stops at the first step that cannot be done and exits 1 |
 | `page` | Print the page open in the viewer (most recently active tab) and the element selected with the pointer button (`S`), or the components and elements picked in the Components space |
 | `review` | Print the batch the user sent from the viewer (run when asked to apply comments) |
-| `wait [--timeout s]` | Run in the background: exits with the next batch of queued comments, which wakes the agent (the viewer no longer queues comments; its Send delivers them through the chat) |
+| `wait [dir] [--timeout s]` | Run in the background: exits with the next batch of queued comments, which wakes the agent (the viewer no longer queues comments; its Send delivers them through the chat) |
 | `uninstall [--dry-run] [--yes]` | Remove the script installation and its verified MCP registrations. Project data, Bun, and desktop installations are kept. |
 | `install-mcp` / `uninstall-mcp` | Register / remove the MCP server in Claude Code, Codex and agy |
 | `update` | Check for and apply a cdesign update |
 | `mcp` | MCP server (stdio) that teaches agents how to use cdesign |
-| `resolve <id...>` | Mark comments done |
+| `resolve <id...>` | Mark comments done; exits 1 and names any id that does not exist |
 | `comments [--all]` | List pending comments |
-| `flows [list\|show <id>\|check\|new <id> [--title t]\|add <id> <page[#state]> [--title t] [--stack <frame>]\|stack <id> <frame> <page[#state]> [--title t] [--rationale r]\|rm <id> <frame\|page>]` | Canvas tabs in `design/flows/<id>.json`: place pages as frames or stack variations onto an existing frame |
+| `flows [list\|show <id>\|check\|new <id> [--title t]\|add <id> <page[#state]> [--title t] [--stack <frame>]\|stack <id> <frame> <page[#state]> [--title t] [--rationale r]\|set <id> <frame> [--page p] [--title t] [--size phone\|tablet\|desktop\|WxH] [--at x,y]\|states <id> <frame> "=Default" "error=Error" …\|mv <old-page> <new-page>\|rm <id> <frame\|page>]` | Canvas tabs in `design/flows/<id>.json`: place pages as frames or stack variations onto an existing frame; `set` changes a frame, `states` sets its state selector, `mv` moves a page file and updates every flow that shows it |
 | `init [dir]` | Scaffold the `design/` structure |
 | `tokens <sub>` | Search, show, set, remove, build and export tokens |
-| `check [root] [--fix] [--json]` | Diagnose configuration, page builds, flow references, previews, tokens and documentation. Each finding has a severity (`error`, `warning`, `info`) and a recovery step; errors and warnings exit 1, `info` (missing browser or agent CLI) does not. The viewer shows the same results under **Check project** |
-| `skills [get <name>]` | List available skills, or read one |
+| `check [dir\|file] [--render] [--fix] [--json]` | Works from any folder of the project; a file limits the report to it. Diagnose configuration, page builds, flow references, previews, tokens and documentation. Each finding has a severity (`error`, `warning`, `info`) and a recovery step; errors and warnings exit 1, `info` (missing browser or agent CLI) does not. `--render` also opens every page and flow state in Chrome and reports runtime errors, empty pages, broken images, sideways scroll and `#state`s that render like the plain page. The viewer shows the results without `--render` under **Check project** |
+| `skills [get <name[/topic]>]` | List available skills and their topics, or read one |
 | `context [list\|find <words>\|get <id>\|for <path>\|component <name>] [--offset n]` | Discover guidance, read a topic/contract, map dependencies or list component usage and preview paths. `--full` opts into legacy inventories |
 | `serve [dir] [--port n]` | Run the viewer in the foreground (it normally starts by itself) |
 
@@ -156,21 +158,20 @@ For offline evaluation, `bun scripts/design-eval.ts` creates a temporary project
 
 Review uses the installed agent selected in Chat and shares its project turn limit. Chromium captures can read same-origin project resources such as images, styles, fonts, scripts, and fixtures. Apply requires a fresh review when the captured inputs change. The viewer reports resources it cannot verify, such as bundles that read outside the project and the installed cdesign runtime, and keeps the review available during the same daemon run.
 
-## React or HTML mode
+## React pages
 
-New projects default to **React with Tailwind CSS**. First-time terminal setup offers React/HTML and Tailwind/plain CSS choices. Noninteractive setup uses the defaults; MCP `open` accepts `mode` and `tailwind` options.
+Pages and components are **React TSX**, with Tailwind CSS by default. First-time terminal setup asks about Tailwind; noninteractive setup uses it, and MCP `open` accepts a `tailwind` option.
 
-In the viewer (browser or desktop), **Add folder…** shows the selected folder and what it contains. An existing design is opened with its own configuration; an empty folder gets React or HTML, with or without Tailwind, and nothing is written until you choose **Create project**. A project without pages offers **Create a first page** on the canvas. Folders that were moved or deleted stay listed with **Locate…** and **Forget**.
+In the viewer (browser or desktop), **Add folder…** shows the selected folder and what it contains. An existing design is opened with its own configuration; an empty folder gets a new project, with or without Tailwind, and nothing is written until you choose **Create project**. A project without pages offers **Create a first page** on the canvas. Folders that were moved or deleted stay listed with **Locate…** and **Forget**.
 
 ```bash
-cdesign init --mode react --tailwind     # default
-cdesign open --mode react --no-tailwind  # React with plain CSS
-cdesign init --mode html --no-tailwind   # HTML fragments
+cdesign init                 # React with Tailwind
+cdesign init --no-tailwind   # React with plain CSS
 ```
 
-Choices persist in `design/cdesign.json` (`version: 1`, `mode: "react" | "html"`, `tailwind: boolean`). Reopening preserves them. Existing unconfigured HTML projects retain HTML mode. Explicit flags update settings without converting or deleting source.
+The choice persists in `design/cdesign.json` (`version: 1`, `mode: "react"`, `tailwind: boolean`), and reopening preserves it.
 
-React mode supports **TSX only**. Pages in `design/pages/` and experiments in `design/prototype/` must default-export a component. Reusable components live under `design/components/` and `design/features/` and can use named or default exports. Add a named `Preview` export in the same component file: opening that file in cdesign renders the examples, while normal imports still use the reusable component. Imports, typed props, hooks, CSS and local asset imports work. React is bundled by cdesign rather than installed into the host application. Host dependencies must be browser-compatible; framework server features are outside the preview runtime.
+Pages in `design/pages/` and experiments in `design/prototype/` must default-export a component. Reusable components live under `design/components/` and `design/features/` and can use named or default exports. Add a named `Preview` export in the same component file: opening that file in cdesign renders the examples, while normal imports still use the reusable component. Imports, typed props, hooks, CSS and local asset imports work. React is bundled by cdesign rather than installed into the host application. Host dependencies must be browser-compatible; framework server features are outside the preview runtime.
 
 ```tsx
 // design/pages/Home.tsx
@@ -204,9 +205,9 @@ export function Preview() {
 
 In Tailwind mode, `design/tailwind.css` is the editable root entry: put tokens in `@theme`, theme overrides and shared rules here. Use utilities and complete variant maps in component TSX; do not create paired component CSS files. Run `cdesign init` once to migrate legacy JSON tokens without overwriting an existing stylesheet. Token search/show reads the stylesheet; edit it directly. Plain CSS mode uses `design/styles.css` and generated `design/tokens.css`. Tailwind utilities (including exported semantic tokens) compile locally when enabled; no CDN or host Tailwind installation is required. Use complete utility names in source. With Tailwind disabled, author ordinary CSS. React component contracts use leading JSDoc and `NameProps` types; context maps direct local imports. JSX annotations are generated from original source locations. Build/runtime errors appear in the preview.
 
-### Convert existing designs
+### Projects with HTML pages
 
-Read `cdesign skills get cdesign-convert` to convert HTML → React TSX or React TSX → HTML. The agent preserves components, assets, tokens, supported behavior and previews, verifies matching screenshots and interactions, and reports unsupported adaptations. Partial conversion leaves the active mode unchanged; whole-project conversion switches it after verification. Original files are retained unless removal is authorized.
+Earlier versions also had an HTML mode, with `.html` pages and `<c-name>` components. It was removed: such a project still opens, but its HTML pages and components are not shown. `cdesign open` and `cdesign check` list the files left over. Ask your agent to rebuild them with `cdesign skills get cdesign-convert`. cdesign never changes or deletes them itself.
 
 `open` scaffolds `design/` if it does not exist yet.
 
@@ -216,7 +217,7 @@ Comment flow: `draft` (in the viewer) → `sent` (Send in the chat, or `queued` 
 
 Register the MCP server once, user-wide, and any agent that starts in any project knows what cdesign is and calls `open` when you mention it (the server's instructions are loaded into the agent). `open` scaffolds `design/` if needed, starts the viewer and returns compact retrieval directions.
 
-`install.sh` does this for you; to redo it, run `cdesign install-mcp`. For other agents, use the command `bun <install dir>/src/cli.ts mcp` in their MCP config. Tools: `open`, `context` (list/find/get/for, with query and offset), `page`, `screenshot` (returns the image directly), `review`, `resolve`, and `run` (any other command, such as `tokens search`). The server uses the working directory the agent was started in as the project.
+`install.sh` does this for you; to redo it, run `cdesign install-mcp`. For other agents, use the command `bun <install dir>/src/cli.ts mcp` in their MCP config. Tools: `open`, `context` (list/find/get/for, with query and offset), `page`, `screenshot` (returns the image directly), `act` (clicks and types on a page, then returns the image), `review`, `resolve`, and `run` (any other command, such as `tokens search`; `run "shot …"` also returns the image). A command that fails is returned as a tool error. The server uses the working directory the agent was started in as the project.
 
 ## One viewer for all projects
 
@@ -224,36 +225,35 @@ Choose **Full page** in the viewer toolbar to open the current preview at its `/
 
 A single background process serves every project (default port 4747, localhost only; its address is kept in `~/.cdesign/daemon.json`). Each project has its own address, `http://<project>.localhost:4747/`, and the header has a project switcher (add a folder, close a project). Agents address their own project from the folder they run in, so several agents on several projects do not mix. The process stops by itself after 2 minutes with no viewer tab open and no agent running `cdesign wait` (`CDESIGN_IDLE_SECONDS` changes this), so nothing is left behind; the next `cdesign open` starts it again.
 
-## Project structure (HTML mode)
+## Project structure
 
 ```
 design/
+  cdesign.json            project settings
   design-system.md        short entry point: identity, essentials, authority and links
   foundations/            optional focused guidance (color, typography, interaction)
   patterns/               optional guidance (forms, page shells, feedback)
-  tailwind.css            Tailwind entry, editable tokens and themes (Tailwind mode)
-  tokens.json             plain CSS token source (plain CSS mode)
+  tailwind.css            Tailwind entry, editable tokens and themes (Tailwind on)
+  styles.css              shared styles (Tailwind off)
+  tokens.json             token source (Tailwind off)
   tokens.css              generated from tokens.json
-  _head.html              injected into every page's <head> (tokens, fonts, Tailwind)
-  pages/                  real app screens, one per .html file
+  pages/                  real app screens, one per .tsx file
+  flows/                  canvas tabs, one per .json file
   components/
-    ui/                   primitives: button.html, input.html, ...
-      previews/           button.preview.html, input.preview.html, ...
-    shared/               cross-feature: data-table.html, search-bar.html, ...
-    layout/               sidebar.html, header.html, page-shell.html, ...
-                          (related files get their own folder: sidebar/sidebar.html, sidebar/sidebar-link.html)
+    ui/                   primitives: Button.tsx, Input.tsx, ...
+    shared/               cross-feature: DataTable.tsx, SearchBar.tsx, ...
+    layout/               Sidebar.tsx, Header.tsx, PageShell.tsx, ...
   features/
-    contracts/            feature-specific: contract-table.html, contract-form.html, ...
-      previews/           contract-table.preview.html, ...
-    customers/            customer-card.html, customer-filters.html, ...
+    contracts/            feature-specific: ContractTable.tsx, ContractForm.tsx, ...
+      previews/           larger showcases: ContractTable.preview.tsx, ...
   prototype/              work in progress; moved to components/ or pages/ once done
 ```
 
 Group pages by feature or screen type under `design/pages/`, describe user flows in `design/flows/<id>.json`, give other experiments a folder under `design/prototype/`, and group components by family under `design/components/` or by feature under `design/features/`. Use short, descriptive names and reuse existing groups. The Files tab lists preview entries inside `design/`, including nested folders.
 
-Every folder keeps its previews in its own `previews/` subfolder. Prototypes start in `prototype/`; when one is done, the agent asks whether to move it to `components/`, `features/` or `pages/`. Moved files stay editable.
+Separate preview files go in a `previews/` subfolder beside the component. Prototypes start in `prototype/`; when one is done, the agent asks whether to move it to `components/`, `features/` or `pages/`. Moved files stay editable.
 
-Update canonical guidance when shared rules or contracts change; local copy and composition edits need no overview update. Short component contracts live in leading HTML comments (or JSDoc for React TSX). Add longer family guidance only when needed. `cdesign check` accepts documentation across maintained design Markdown and component headers, and checks relative guidance file links (not heading anchors). It checks structure, not semantic agreement or rendered quality.
+Update canonical guidance when shared rules or contracts change; local copy and composition edits need no overview update. Short component contracts live in leading JSDoc comments. Add longer family guidance only when needed. `cdesign check` accepts documentation across maintained design Markdown and component headers, and checks relative guidance file links (not heading anchors). It checks structure, not semantic agreement or rendered quality.
 
 ## Targeted context
 
@@ -262,8 +262,8 @@ cdesign context                                  # document and component direct
 cdesign context get 'design-system#overview'      # identity and essential constraints
 cdesign context find form validation              # search maintained guidance and contracts
 cdesign context get 'design-system#form-controls' # one section of an existing large file
-cdesign context get component/button              # header, props/defaults, slots, source/preview paths
-cdesign context for design/pages/home.html        # direct dependencies, without expanding source
+cdesign context get component/Button              # header, props/defaults, source/preview paths
+cdesign context for design/pages/Home.tsx         # direct dependencies, without expanding source
 ```
 
 The MCP `context` tool accepts the same operations as `action`, plus `query` and `offset`. IDs come from discovery results; heading IDs work with existing monolithic files without migration. Quoted IDs preserve `#` in shells. Lists return 20 entries at a time; reads return up to 6,000 characters. Follow the printed continuation command to retrieve more (offsets count entries for lists and characters for reads).
@@ -308,33 +308,15 @@ cdesign tokens export css -o src/styles/tokens.css                 # plain CSS v
 
 The viewer header has a Light/Dark button, and a button at the left end (or **Ctrl+B**) hides or shows the sidebar; the choice is remembered. It sets `data-theme` on the previewed page (remembered across reloads, and it starts from your system theme), so the dark values from `tokens.json` can be reviewed in place.
 
-## Components (HTML mode)
-
-Components are plain HTML fragments under `components/` or `features/`, resolved by filename (unique across folders) and used as `<c-name>` tags. Each has a `previews/<name>.preview.html` in a `previews/` folder beside it showing all variants, sizes and states; `cdesign check` warns when it is missing (`cdesign check --fix` moves old side-by-side previews into `previews/`).
-
-```html
-<!-- components/card.html -->
-<div class="card"><h3>{{title}}</h3><slot></slot></div>
-
-<!-- pages/home.html -->
-<c-card title="Coffee">
-  <c-button variant="primary">Buy</c-button>
-</c-card>
-```
-
-- Props are `{{name}}` or `{{name|default}}`. `<slot>` receives the children, and `<slot name="x">` is filled by `<div slot="x">`. An extra `class` on the tag is appended to the component's root element.
-- Editing a component updates every page that uses it. There is no state or logic.
-- A comment on an element inside a component reports the component file and every page and line that uses it.
-- A component's `<style>` block is hoisted into `<head>` once, however many instances are on the page.
-- Pages with `<c-*>` tags only render through the viewer.
-
 ## Skills
 
 `cdesign skills` lists bundled skills without loading their bodies:
 
-- `cdesign skills get cdesign`: component syntax, viewer, comments and screenshots.
+- `cdesign skills get cdesign`: the working loop, screenshots, checks and comments. Its topics hold the detail: `cdesign/react`, `cdesign/tailwind`, `cdesign/flows` and `cdesign/generation`.
 - `cdesign skills get cdesign-system`: establish source authority and maintain focused guidance/contracts.
 - `cdesign skills get cdesign-review`: review alignment, responsive behavior, accessibility and preview coverage.
+- `cdesign skills get cdesign-convert`: rebuild HTML pages from earlier versions or other tools as React.
+- `cdesign skills get impeccable`: design craft, with topics such as `impeccable/polish`.
 
 These teach workflows, not an app-specific visual style. Nothing is installed per project.
 
@@ -387,12 +369,12 @@ Use **Export website** in the viewer toolbar to choose a website name, the pages
 cdesign export --name mapvendas --start design/pages/vendas.tsx --preview
 cdesign publish --name mapvendas
 # From another directory:
-cdesign export /path/to/project --name example --start design/pages/home.html
+cdesign export /path/to/project --name example --start design/pages/Home.tsx
 ```
 
 Before you confirm, the dialog states how many pages are included and which one opens first, and lists what would stop the export or publication (missing assets, unlisted pages, a taken name, incomplete Vercel setup) with a fix for each. Flow layouts and repeated states are not exported: each page appears once. For a published website it shows the address, the last update and whether local pages have changed since. Updating replaces the site at the same address, and pages you leave out go offline; a failed update keeps the previous publication. cdesign cannot delete a published website.
 
-HTML pages are expanded into standalone HTML. React pages are bundled with their browser interactions, shared components, CSS and assets. Pages are discovered under `design/pages/`; `--pages file,file` selects a subset. `design/prototype/`, previews, the viewer and comment tooling are excluded. A dependency on an excluded folder fails the export. Exports are written to `.cdesign/export/`; `--out` accepts another directory outside the source tree. `--preview --port 5000` serves the generated files locally. Website choices persist in `design/cdesign.json`.
+Pages are bundled with their browser interactions, shared components, CSS and assets. Pages are discovered under `design/pages/`; `--pages file,file` selects a subset. `design/prototype/`, previews, the viewer and comment tooling are excluded. A dependency on an excluded folder fails the export. Exports are written to `.cdesign/export/`; `--out` accepts another directory outside the source tree. `--preview --port 5000` serves the generated files locally. Website choices persist in `design/cdesign.json`.
 
 The starting page is served at `/<name>/`; other pages retain their path below `pages/`, without the source extension, e.g. `/mapvendas/vendas-lista/`. Existing `location.href`, `location.assign`, `location.replace` and `/p/design/pages/...` navigation are adapted during compilation. Root-relative asset URLs, HTML page links and static JSX asset attributes are rewritten. Dynamic asset URLs and framework-specific routers may need to be made aware of the website prefix. Exports support browser code; backend endpoints are not deployed.
 

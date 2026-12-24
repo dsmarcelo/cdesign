@@ -1,13 +1,16 @@
 // Screenshots of a page or one element for coding agents: headless Chrome driven over the DevTools protocol (no dependency).
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { runSteps, type ActResult, type Step } from "./act";
+import { pageIssues, type IssueElement } from "./page-checks";
 import { REVIEW_CAPTURE_HEADER, reviewResource } from "./review-capture";
 
 export type ShotOpts = {
   url: string;
   selector?: string; // CSS selector; absent = the page
   width: number; // viewport width in CSS px
+  height?: number; // viewport height in CSS px (default 900); page shots still cover the page below it
   theme?: "light" | "dark";
   format: "webp" | "jpeg" | "png";
   maxEdge: number; // longest side of the image in px (Claude downsizes anything above ~1568)
@@ -16,6 +19,12 @@ export type ShotOpts = {
   captureReview?: { height: number; inspect: string; inspectOnly?: boolean; token: string };
   comparison?: { label: string; width: number; shot: ShotResult }[];
   validate?: boolean;
+  /** For a `#state` URL: report when it renders exactly like the page without it. */
+  stateCheck?: boolean;
+  /** Only the findings are wanted: no image, unless comparing a state needs one. */
+  findingsOnly?: boolean;
+  /** Clicks and typing to do before the capture, which then shows the viewport as it ended. */
+  steps?: Step[];
   /** Stops the capture: Chrome is killed and its profile removed. */
   signal?: AbortSignal;
   /** Hard limit in ms for the whole capture, Chrome start included. */
@@ -28,7 +37,7 @@ export const RESPONSIVE_SIZES = [
   { label: "Tablet (portrait)", width: 768, height: 1024 },
   { label: "Desktop", width: 1280, height: 800 },
 ] as const;
-export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[] };
+export type ShotResult = { data: Buffer; mime: string; width: number; height: number; note: string; cssWidth?: number; cssHeight?: number; review?: unknown; issues?: string[]; elements?: IssueElement[]; dom?: string; act?: ActResult };
 
 /** Read lazily so a test or caller can set CDESIGN_CHROME after this module loads. */
 const candidates = () => [
@@ -56,7 +65,138 @@ function findChrome() {
   throw new Error("Chrome/Chromium not found. Install Google Chrome or Chromium, or set CDESIGN_CHROME to its executable.");
 }
 
-export async function screenshot(o: ShotOpts): Promise<ShotResult> {
+export const IGNORED_STATE = "State looks ignored";
+export const ignoredState = (hash: string) => `${IGNORED_STATE}: ${hash} renders exactly like the page without it. If it should open something, read location.hash on load.`;
+
+export const screenshot = (o: ShotOpts) => launch(o, (ws, stop) => capture(ws, o, stop));
+
+export type SharedChrome = ReturnType<typeof sharedChrome>;
+
+/**
+ * One Chrome for many trusted captures, started by the first one. Each capture gets its own browser context, so storage
+ * never leaks between them, and its own `deadline`. If Chrome dies, the next capture starts another.
+ */
+export function sharedChrome(tabs = Math.max(3, Math.min(6, Math.floor(availableParallelism() / 2)))) {
+  type Browser = Awaited<ReturnType<typeof connect>>;
+  let current: { browser: Promise<Browser>; stop: () => Promise<unknown> } | undefined, closed = false, free = tabs;
+  const queue: (() => void)[] = [];
+  const start = () => {
+    const ready = Promise.withResolvers<Browser>(), end = Promise.withResolvers<void>();
+    const life = launch({}, async (ws) => {
+      const browser = await connect(ws);
+      browser.lost.then(() => { if (current === mine) current = undefined; end.resolve(); });
+      ready.resolve(browser);
+      try { await end.promise; } finally { browser.close(); }
+    });
+    const mine = { browser: ready.promise, stop: () => { end.resolve(); return life.catch(() => {}); } };
+    life.catch((e) => { if (current === mine) current = undefined; ready.reject(e); });
+    ready.promise.catch(() => {});
+    return mine;
+  };
+  return {
+    async shoot(o: ShotOpts & { deadline: number }): Promise<ShotResult> {
+      if (free > 0) free--; else await new Promise<void>((ok) => queue.push(ok));
+      let timer: Timer | undefined;
+      try {
+        if (closed) throw new Error("The capture was stopped.");
+        const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(`The capture did not finish within ${Math.round(o.deadline / 1000)}s.`)), o.deadline); });
+        late.catch(() => {});
+        const browser = await Promise.race([late, (current ??= start()).browser]);
+        const { browserContextId } = await Promise.race([late, browser.send("Target.createBrowserContext")]);
+        try { return await Promise.race([late, browser.shoot(o, o.captureReview?.height ?? o.height ?? 900, browserContextId)]); }
+        finally { browser.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {}); }
+      } finally {
+        clearTimeout(timer);
+        const next = queue.shift();
+        if (next) next(); else free++;
+      }
+    },
+    async close() { closed = true; await current?.stop(); },
+  };
+}
+
+export type RenderTarget = { url: string; width: number; height: number };
+export type RenderOutcome = { issues: string[]; elements: IssueElement[]; error?: string };
+
+/** Renders many pages in one Chrome, a few tabs at a time; one page that fails or hangs never stops the others. */
+export function renderPages(targets: RenderTarget[], tabs = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))): Promise<RenderOutcome[]> {
+  return launch({}, async (ws, stop) => {
+    const browser = await connect(ws, stop);
+    const out: RenderOutcome[] = [];
+    let next = 0;
+    const work = async () => {
+      while (next < targets.length) {
+        const i = next++, t = targets[i];
+        const o: ShotOpts = { url: t.url, width: t.width, format: "jpeg", maxEdge: 800, maxHeight: t.height, y: 0, validate: true, stateCheck: true, findingsOnly: true };
+        let timer: Timer | undefined;
+        const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("The page did not finish rendering within 45s.")), 45_000); });
+        try {
+          const shot = await Promise.race([browser.shoot(o, t.height), late]);
+          out[i] = { issues: shot.issues ?? [], elements: shot.elements ?? [] };
+        } catch (e) { out[i] = { issues: [], elements: [], error: (e as Error).message }; }
+        finally { clearTimeout(timer); }
+      }
+    };
+    try { await Promise.all(Array.from({ length: Math.min(tabs, targets.length) }, work)); }
+    finally { browser.close(); }
+    return out;
+  });
+}
+
+/** Stands in for a page that did not render, so the sheet keeps its place and says why. */
+function failedTile({ width, height }: RenderTarget, message: string): ShotResult {
+  const text = message.split("\n")[0].slice(0, 400).match(/.{1,40}/g)!.map((line, i) => `<tspan x="24" y="${60 + i * 26}">${line.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</tspan>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fee2e2"/><text font-family="sans-serif" font-size="18" fill="#991b1b">${text}</text></svg>`;
+  return { data: Buffer.from(svg), mime: "image/svg+xml", width, height, note: "", cssWidth: width, cssHeight: height };
+}
+
+export type SheetItem = RenderTarget & { label: string };
+export type Sheet = { shot: ShotResult; items: (SheetItem & RenderOutcome)[] };
+
+/** Numbered contact sheets of many screens: six phones or four wider screens each, so every one stays readable. */
+export function contactSheets(items: SheetItem[], theme?: "light" | "dark"): Promise<Sheet[]> {
+  return launch({}, async (ws, stop) => {
+    const browser = await connect(ws, stop);
+    try {
+      const shots: { shot: ShotResult; outcome: RenderOutcome }[] = [];
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+        while (next < items.length) {
+          const i = next++, t = items[i];
+          try {
+            const shot = await browser.shoot({ url: t.url, width: t.width, theme, format: "png", maxEdge: Infinity, maxHeight: t.height, y: 0, validate: true, stateCheck: true }, t.height);
+            shots[i] = { shot: { ...shot, note: "" }, outcome: { issues: shot.issues ?? [], elements: shot.elements ?? [] } };
+          } catch (e) { shots[i] = { shot: failedTile(t, (e as Error).message), outcome: { issues: [], elements: [], error: (e as Error).message } }; }
+        }
+      }));
+      const sheets: Sheet[] = [];
+      const all = items.map((item, i) => ({ ...item, ...shots[i].outcome, shot: shots[i].shot, n: i + 1 }));
+      for (const phones of [true, false]) {
+        const group = all.filter((x) => x.width <= 500 === phones), per = phones ? 6 : 4;
+        for (let i = 0; i < group.length; i += per) {
+          const part = group.slice(i, i + per);
+          const shot = await compose(browser.send, part.map((x) => ({ label: `${x.n}. ${x.label}`, width: x.width, shot: x.shot })), { format: "webp", maxEdge: 1568 }, phones ? 3 : 2);
+          sheets.push({ shot, items: part.map(({ shot: _, n, ...x }) => ({ ...x, label: `${n}. ${x.label}` })) });
+        }
+      }
+      return sheets;
+    } finally { browser.close(); }
+  });
+}
+
+/** Chromes running now. A process that exits mid-capture never reaches the cleanup in `launch`, so its exit does it. */
+const running = new Map<string, ReturnType<typeof Bun.spawn>>();
+process.on("exit", () => {
+  for (const proc of running.values()) try { proc.kill("SIGKILL"); } catch { /* gone */ }
+  // helper processes need a moment to go, and can recreate parts of the profile until then
+  for (let i = 0; i < 5 && [...running.keys()].some((dir) => existsSync(dir)); i++) {
+    Bun.sleepSync(60);
+    for (const dir of running.keys()) try { rmSync(dir, { recursive: true, force: true }); } catch { /* chrome may still hold files */ }
+  }
+});
+
+/** Runs `use` against a throwaway headless Chrome, which is always killed and its profile removed. */
+async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (ws: string, stop?: AbortSignal) => Promise<T>): Promise<T> {
   o.signal?.throwIfAborted();
   const stops = [...(o.signal ? [o.signal] : []), ...(o.deadline ? [AbortSignal.timeout(o.deadline)] : [])];
   const stop = stops.length ? AbortSignal.any(stops) : undefined;
@@ -75,6 +215,8 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
   try {
     proc = Bun.spawn(
       [chromePath, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--disable-extensions",
+        // several tabs render at once: hidden ones must keep their timers and frames
+        "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
         "--remote-debugging-port=0", `--user-data-dir=${dir}`, "about:blank"],
       { stdout: "ignore", stderr: "pipe", stdin: "ignore" },
     );
@@ -82,6 +224,7 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
     rmSync(dir, { recursive: true, force: true });
     throw e;
   }
+  running.set(dir, proc);
   try {
     const ws = await Promise.race([stopped, new Promise<string>((ok, fail) => {
       const t = setTimeout(() => fail(new Error("Chrome did not start within 15s")), 15000);
@@ -96,7 +239,7 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
         }
       })().catch(() => {});
     })]);
-    return await Promise.race([stopped, capture(ws, o, stop)]);
+    return await Promise.race([stopped, use(ws, stop)]);
   } finally {
     try { proc.kill(); } catch { /* gone */ }
     await Promise.race([proc.exited, Bun.sleep(2000)]);
@@ -110,10 +253,12 @@ export async function screenshot(o: ShotOpts): Promise<ShotResult> {
     sweep();
     await Bun.sleep(300);
     sweep();
+    running.delete(dir);
   }
 }
 
-async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {
+/** One DevTools connection, able to load and capture pages in their own tabs. */
+async function connect(wsUrl: string, stop?: AbortSignal) {
   const sock = new WebSocket(wsUrl);
   // A stopped capture closes the connection, which fails every pending command so this function settles too.
   const onStop = () => sock.close();
@@ -121,7 +266,9 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
   await new Promise<void>((ok, fail) => { sock.onopen = () => ok(); sock.onerror = () => fail(new Error("cannot connect to Chrome")); });
   let n = 0;
   const waiting = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  const lost = Promise.withResolvers<void>();
   sock.onclose = () => {
+    lost.resolve();
     for (const w of waiting.values()) w.fail(new Error("The connection to Chrome closed."));
     waiting.clear();
   };
@@ -147,8 +294,8 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
   });
 
   // One page load + capture at a given viewport, in its own tab.
-  const shoot = async (o: ShotOpts, height: number): Promise<ShotResult> => {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const load = async (o: ShotOpts, height: number, browserContextId?: string): Promise<ShotResult> => {
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const cmd = (method: string, params: object = {}) => send(method, params, sessionId);
     const ev = async (expression: string) => {
@@ -158,7 +305,9 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     };
 
     await cmd("Page.enable");
+    await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
     const issues: string[] = [];
+    let elements: IssueElement[] = [];
     if (o.validate) {
       events.push((m) => {
         if (m.sessionId === sessionId && m.method === "Runtime.exceptionThrown" && issues.length < 5)
@@ -231,25 +380,28 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
       if (inFlight.size) throw new Error("Preview requests did not finish before review evidence could be verified.");
     }
 
+    let act: ActResult | undefined;
+    if (o.steps) {
+      // an open alert() would hold every command after it
+      events.push((m) => { if (m.sessionId === sessionId && m.method === "Page.javascriptDialogOpening") void cmd("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}); });
+      act = await runSteps(o.steps, cmd, ev);
+    }
+
     let x = 0, y = 0, w: number, h: number, note = "";
-    if (o.validate) issues.push(...await ev(`(() => {
-      const issues = [];
-      if (!document.body.innerText.trim() && !document.querySelector("img,canvas,svg,video")) issues.push("Empty page");
-      if (document.documentElement.scrollWidth > innerWidth + 2) issues.push("Horizontal overflow");
-      if ([...document.images].some(i => i.complete && i.currentSrc && !i.naturalWidth)) issues.push("Broken image");
-      const controls = [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button]')]
-        .filter(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
-      if (!controls.some(el => el.getBoundingClientRect().top < innerHeight)) issues.push("No action above fold");
-      if (controls.some(el => el.scrollWidth > el.clientWidth + 2 && el.clientWidth && getComputedStyle(el).overflowX === "hidden")) issues.push("Clipped control");
-      if (controls.some(el => {
-        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-        return x > 0 && x < innerWidth && y > 0 && y < innerHeight && !el.contains(document.elementFromPoint(x,y));
-      })) issues.push("Possibly obscured control");
-      return issues;
-    })()`));
+    if (o.validate) {
+      const found = await ev(`(${pageIssues.toString()})(document)`) as ReturnType<typeof pageIssues>;
+      issues.push(...found.issues);
+      elements = found.elements;
+    }
+    const dom = o.stateCheck ? await ev("document.body.innerHTML") as string : undefined;
+    if (o.findingsOnly) {
+      send("Target.closeTarget", { targetId }).catch(() => {});
+      return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", issues, elements, dom };
+    }
     const review = o.captureReview ? await ev(o.captureReview.inspect) : undefined;
-    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues };
-    if (o.captureReview) { w = o.width; h = height; }
+    if (o.captureReview?.inspectOnly) return { data: Buffer.alloc(0), mime: `image/${o.format}`, width: o.width, height, note: "", review, issues, elements };
+    if (o.steps) { w = o.width; h = height; y = await ev("scrollY"); }
+    else if (o.captureReview) { w = o.width; h = height; }
     else if (o.selector) {
       const r = await ev(`(() => {
         const el = document.querySelector(${JSON.stringify(o.selector)});
@@ -281,27 +433,51 @@ async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<
     const { data } = await cmd("Page.captureScreenshot", params);
     if (scale < 1 && !note) note = `scaled to ${Math.round(scale * 100)}% to fit ${o.maxEdge}px`;
     send("Target.closeTarget", { targetId }).catch(() => {});
-    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues };
+    return { data: Buffer.from(data, "base64"), mime: `image/${o.format}`, width: Math.round(w * scale), height: Math.round(h * scale), note, cssWidth: w, cssHeight: h, review, issues, elements, dom, act };
   };
+
+  /** Pages without their state, kept so several states of one page load it once. */
+  const plain = new Map<string, Promise<ShotResult | null>>();
+  const shoot = async (o: ShotOpts, height: number, context?: string): Promise<ShotResult> => {
+    const shot = await load(o, height, context);
+    const [url, hash] = [o.url.split("#")[0], new URL(o.url).hash];
+    if (!o.stateCheck || hash.length < 2) return shot;
+    const without = (findingsOnly?: boolean) => {
+      const key = JSON.stringify([url, o.width, height, o.theme, o.selector, o.format, findingsOnly, context]);
+      if (!plain.has(key)) plain.set(key, load({ ...o, url, validate: false, findingsOnly }, height, context).catch(() => null)); // e.g. the selector exists only in the state
+      return plain.get(key)!;
+    };
+    // both must match: a CSS :target changes only the pixels, and content below the crop only the document
+    let base = await without(o.findingsOnly), image: ShotResult | null = shot;
+    if (base?.dom !== shot.dom) return shot;
+    if (o.findingsOnly) [base, image] = await Promise.all([without(), load({ ...o, validate: false, findingsOnly: false }, height, context)]);
+    if (base && image && base.data.equals(image.data)) {
+      shot.issues?.push(ignoredState(hash));
+      if (!o.validate) shot.note = [shot.note, ignoredState(hash)].filter(Boolean).join("\n");
+    }
+    return shot;
+  };
+  return { send, shoot, lost: lost.promise, close: () => { stop?.removeEventListener("abort", onStop); sock.close(); } };
+}
+
+async function capture(wsUrl: string, o: ShotOpts, stop?: AbortSignal): Promise<ShotResult> {
+  const { send, shoot, close } = await connect(wsUrl, stop);
 
   try {
     if (o.comparison) return await compose(send, o.comparison, o);
-    if (!o.responsive) return await shoot(o, o.captureReview?.height ?? 900);
+    if (!o.responsive) return await shoot(o, o.captureReview?.height ?? o.height ?? 900);
     // Capture each device at its natural size (lossless, never downscaled), then compose one labelled image.
     const parts: { label: string; width: number; shot: ShotResult }[] = [];
     for (const d of RESPONSIVE_SIZES)
       parts.push({ label: d.label, width: d.width, shot: await shoot({ ...o, width: d.width, format: "png", maxEdge: Infinity }, d.height) });
     return await compose(send, parts, o);
-  } finally {
-    stop?.removeEventListener("abort", onStop);
-    sock.close();
-  }
+  } finally { close(); }
 }
 
 type Send = (method: string, params?: object, sessionId?: string) => Promise<any>;
 
 /** Lay the device shots side by side (top aligned, labelled) on a canvas inside Chrome and export one image. */
-async function compose(send: Send, parts: { label: string; width: number; shot: ShotResult }[], o: ShotOpts): Promise<ShotResult> {
+async function compose(send: Send, parts: { label: string; width: number; shot: ShotResult }[], o: Pick<ShotOpts, "format" | "maxEdge">, maxCols = 3): Promise<ShotResult> {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const items = parts.map((p) => ({ label: `${p.label} ${p.width}px`, src: `data:${p.shot.mime};base64,${p.shot.data.toString("base64")}`, w: p.shot.cssWidth, h: p.shot.cssHeight }));
@@ -309,7 +485,7 @@ async function compose(send: Send, parts: { label: string; width: number; shot: 
     expression: `(async () => {
       const items = ${JSON.stringify(items)}, gap = 40, pad = 24, maxEdge = ${o.maxEdge}, mime = ${JSON.stringify(`image/${o.format}`)};
       const imgs = await Promise.all(items.map((it) => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error('compose failed')); i.src = it.src; })));
-      const cols = Math.min(3, items.length), rows = Math.ceil(items.length / cols);
+      const cols = Math.min(${maxCols}, items.length), rows = Math.ceil(items.length / cols);
       const widths = Array.from({length:cols}, (_, i) => Math.max(...items.filter((_, k) => k % cols === i).map(it => it.w)));
       const rowHeight = Math.max(...items.map(it => it.h));
       const W = pad * 2 + gap * (cols - 1) + widths.reduce((sum,w) => sum + w, 0);

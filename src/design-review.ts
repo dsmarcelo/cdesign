@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, linkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { placementVersion } from "./board-layout";
-import { beginReviewCapture, inputVersion, PREVIEW_OWNER, privatePreviewFolder, type EvidenceInputs } from "./review-capture";
+import { beginReviewCapture, inputVersion, PREVIEW_OWNER, privatePreviewFolder, type EvidenceInputs, type ReviewBuilds } from "./review-capture";
 import { readReviewedSource, sourceDigest } from "./review-sources";
 import { ChatError, ProjectChat, type Conversation } from "./chat";
 import { imageFile, saveImage } from "./chat-images";
@@ -14,7 +14,8 @@ import { MAX_NOTES, noteOnNode, noteTiers } from "./review-notes";
 import { readComments, update as updateComments, type Comment } from "./store";
 import { reviewNodes, type ReviewPick } from "./review-dom";
 import { pruneSites, saveSite, siteCode, type SiteFiles } from "./review-sites";
-import { RESPONSIVE_SIZES, screenshot } from "./shot";
+import type { IssueElement } from "./page-checks";
+import { RESPONSIVE_SIZES, screenshot, sharedChrome, type SharedChrome } from "./shot";
 import { colorTokens, sizeTokens } from "./tokens";
 import { designGeneration } from "./design-generation";
 import { GENERATED_BLOCKED } from "./generated-guard";
@@ -65,7 +66,7 @@ const urlOf = (origin: string, page: string, theme: string) => {
   return `${origin}/p/${file.split("/").map(encodeURIComponent).join("/")}?raw&cd-capture=${theme}${hash.length ? "#" + hash.join("#") : ""}`;
 };
 
-type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; inputs?: EvidenceInputs; outputs?: Map<string, string>;
+type ReviewEvidence = CapturedFrame & { dimensions?: { width: number; height: number }; issues?: string[]; elements?: IssueElement[]; inputs?: EvidenceInputs; outputs?: Map<string, string>;
   /** The same frame at the standard screen widths other than its own. */
   sizes?: ReviewEvidence[]; served?: SiteFiles };
 
@@ -486,6 +487,9 @@ export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdi
   }
 }
 
+/** What the captures of one batch share: page builds, unless each must rebuild, and one Chrome, unless they render generated code. */
+type SharedCaptures = { builds?: ReviewBuilds; chrome?: SharedChrome };
+
 export class DesignReview {
   private sessions = new Map<string, Session>();
   private lastChange?: LastReviewChange;
@@ -648,14 +652,17 @@ export class DesignReview {
       ![w, h].every(n => Number.isInteger(n) && n >= 200 && n <= 4000)) throw bad("Invalid preview or viewport.");
     const frames: ReviewEvidence[] = [];
     for (const page of pages) {
-      const frame = await this.capture(origin, { id: String(frames.length + 1), page, w, h, theme: body.theme === "dark" ? "dark" : "light" }, false, true);
+      const frame = await this.capture(origin, { id: String(frames.length + 1), page, w, h, theme: body.theme === "dark" ? "dark" : "light" }, false, true, undefined, true);
       if (!frame.image || frame.error) throw bad(frame.error || "Missing screenshot.");
       frames.push(frame);
     }
     const { image, width, height } = frames.length === 1
       ? { image: frames[0].image, ...frames[0].dimensions } : await this.contactSheet(frames);
-    return { image, width, height, frames: frames.map(({ page, issues, nodes }) => ({
-      page, issues, nodes: nodes.slice(0, frames.length === 1 ? 60 : 8).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 60) })),
+    return { image, width, height, frames: frames.map(({ page, issues, elements, nodes }) => ({
+      page, issues, ...(elements?.length ? { elements } : {}),
+      // Source tags of the whole page cost far more than the findings, so they are opt-in. Icon internals say nothing.
+      ...(body.nodes ? { nodes: nodes.filter((n) => !/^(path|use|g|circle|rect|line|polyline|polygon|ellipse|defs)$/.test(n.tag))
+        .slice(0, frames.length === 1 ? 60 : 8).map(({ file, cdId, tag, text }) => ({ file, cdId, tag, text: text.slice(0, 60) })) } : {}),
     })) };
   }
 
@@ -672,34 +679,51 @@ export class DesignReview {
 
   /** `generated` renders a review preview copy: abortable, under a hard deadline, reading only `allow`ed design files. */
   private async capture(origin: string, frame: ReviewFrame, inspectOnly = false, validate = false,
-    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, stateCheck = false, shared?: SharedCaptures): Promise<ReviewEvidence> {
     const variant = variantDir(frame.page);
-    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow);
+    const { token, capture, close } = beginReviewCapture(this.root, validate && variant ? baseFile(frame.page) : undefined, variant, generated?.allow, shared?.builds);
     try {
-      const result = await screenshot({ url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate,
-        ...(generated ? { signal: generated.signal, deadline: PREVIEW_CAPTURE_MS } : { deadline: 45_000 }),
+      const shot = { url: urlOf(origin, frame.page, frame.theme), width: frame.w, theme: frame.theme, validate, stateCheck,
         captureReview: { height: frame.h, inspectOnly, token,
           inspect: `(${reviewNodes.toString()})(document,true).filter(({ element }) => element.getClientRects().length && getComputedStyle(element).visibility === 'visible').slice(0,2500).map(x => x.node)` },
-        format: "webp", maxEdge: 1400, maxHeight: 0, y: 0 });
+        format: "webp" as const, maxEdge: 1400, maxHeight: 0, y: 0 };
+      const result = generated ? await screenshot({ ...shot, signal: generated.signal, deadline: PREVIEW_CAPTURE_MS })
+        : shared?.chrome ? await shared.chrome.shoot({ ...shot, deadline: 45_000 }) : await screenshot({ ...shot, deadline: 45_000 });
       if (capture.error) throw capture.error;
       if (!inputsUnchanged(this.root, capture.inputs)) throw stale("Rendered evidence changed during capture.");
       const image = inspectOnly ? undefined : saveImage(this.root, result.data, new Set([...this.sessions.values()].flatMap((s) => [...s.frames.flatMap((f) => f.image ?? []), ...imagesOf(s.evidence), ...s.findings.flatMap((f) => f.generated?.image ?? [])]))).id;
-      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, inputs: capture.inputs, outputs: capture.outputs, served: capture.served, nodes: result.review as ReviewEvidence["nodes"] };
+      return { ...frame, image, dimensions: { width: result.width, height: result.height }, issues: result.issues, ...(stateCheck ? { elements: result.elements } : {}), inputs: capture.inputs, outputs: capture.outputs, served: capture.served, nodes: result.review as ReviewEvidence["nodes"] };
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
     } finally { close(); }
   }
 
+  /** Captures that check a change before it is written: one Chrome, but every page is rebuilt. */
+  private async freshCaptures<T>(run: (capture: (origin: string, frame: ReviewFrame, inspectOnly?: boolean) => Promise<ReviewEvidence>) => Promise<T>): Promise<T> {
+    const chrome = sharedChrome();
+    try { return await run((origin, frame, inspectOnly) => this.capture(origin, frame, inspectOnly, false, undefined, false, { chrome })); }
+    finally { await chrome.close(); }
+  }
+
   /** A frame at its own size, then at each standard width it does not already have. */
   private async captureSizes(origin: string, frame: ReviewFrame, primary?: ReviewEvidence,
-    generated?: { signal: AbortSignal; allow: (file: string) => boolean }): Promise<ReviewEvidence> {
-    const main = primary ?? await this.capture(origin, frame, false, true, generated);
-    const sizes: ReviewEvidence[] = [];
-    if (!main.error) for (const { width, height } of RESPONSIVE_SIZES) {
-      generated?.signal.throwIfAborted();
-      if (width !== frame.w) sizes.push(await this.capture(origin, { ...frame, w: width, h: height }, false, true, generated));
-    }
-    return { ...main, sizes };
+    generated?: { signal: AbortSignal; allow: (file: string) => boolean }, shared?: SharedCaptures): Promise<ReviewEvidence> {
+    // Preview copies run generated code, so each of their captures keeps a Chrome of its own.
+    const own: SharedCaptures | undefined = shared ? undefined : { builds: new Map(), chrome: generated ? undefined : sharedChrome() };
+    const using = shared ?? own;
+    try {
+      const main = primary ?? await this.capture(origin, frame, false, true, generated, false, using);
+      if (main.error) return { ...main, sizes: [] };
+      const wanted = RESPONSIVE_SIZES.filter(({ width }) => width !== frame.w);
+      const size = ({ width, height }: (typeof wanted)[number]) => this.capture(origin, { ...frame, w: width, h: height }, false, true, generated, false, using);
+      if (!generated) return { ...main, sizes: await Promise.all(wanted.map(size)) };
+      const sizes: ReviewEvidence[] = [];
+      for (const one of wanted) {
+        generated.signal.throwIfAborted();
+        sizes.push(await size(one));
+      }
+      return { ...main, sizes };
+    } finally { await own?.chrome?.close(); }
   }
 
   /** The notes a start request names, or the open review that already holds them for this same scope. */
@@ -848,6 +872,10 @@ export class DesignReview {
 
   private async run(origin: string, s: Session, turn: Parameters<Parameters<ProjectChat["review"]>[1]>[0], prepared: ReviewEvidence[] = [], scope: ReviewFrame[] = s.frames) {
     const collect = async (wanted: ReviewFrame[]) => {
+      const shared = { builds: new Map(), chrome: sharedChrome() } satisfies SharedCaptures;
+      try { await collectWith(wanted, shared); } finally { await shared.chrome.close(); }
+    };
+    const collectWith = async (wanted: ReviewFrame[], shared: SharedCaptures) => {
       const frames = [...new Set(wanted)];
       s.frames = [...s.frames, ...frames.filter((f) => !s.frames.some((x) => x.id === f.id))];
       for (const batch of chunks(frames.filter((f) => !s.evidence.some((x) => x.id === f.id)), 3)) {
@@ -860,7 +888,7 @@ export class DesignReview {
         const captured = await Promise.all(batch.map((f) => {
           const ready = prepared.find((x) => x.id === f.id && x.page === f.page);
           // A note is read at the size it was written on; other widths would only slow the review down.
-          return s.noteLinks ? ready ?? this.capture(origin, f, false, true) : this.captureSizes(origin, f, ready);
+          return s.noteLinks ? ready ?? this.capture(origin, f, false, true, undefined, false, shared) : this.captureSizes(origin, f, ready, undefined, shared);
         }));
         if (s.canceled || s.closed) return;
         s.evidence.push(...captured);
@@ -1265,9 +1293,9 @@ export class DesignReview {
         originals.set(frame.id, frame);
       }
       const fresh = new Map<string, ReviewEvidence>();
-      for (const batch of chunks([...originals.values()], 3)) {
-        for (const frame of await Promise.all(batch.map((f) => this.capture(origin, f, true)))) fresh.set(frame.id, frame);
-      }
+      await this.freshCaptures(async (capture) => {
+        for (const frame of await Promise.all([...originals.values()].map((f) => capture(origin, f, true)))) fresh.set(frame.id, frame);
+      });
       const inputs = evidenceInputs(s.evidence);
       const requests: EditRequest[] = accepted.flatMap((f) => {
         const original = originals.get(f.frameId)!;
@@ -1298,7 +1326,7 @@ export class DesignReview {
       const last = accepted.at(-1)!, req = requests.at(-1)!;
       const node = s.evidence.find((f) => f.id === last.frameId)!.nodes.find((n) => n.id === last.elementId)!;
       const sourceTarget = variantSourceTarget(this.root, req.file, req.cdId);
-      // HTML component normalization changes columns as well. Use the renderer's source tags for rebasing.
+      // An edit moves the columns after it. Rebase by source tags.
       const locations = new Map(plans.map((p) => [p.file, sourceTagMapping(p.file, p.before, p.after)]));
       const originalPlan = plans.find((plan) => plan.file === sourceTarget.file && plan.before !== plan.after);
       const beforeFiles = captureFiles(this.root, plans.map((p) => p.file));
@@ -1391,7 +1419,7 @@ export class DesignReview {
 
   private actionOptions({ frames, picks }: ReturnType<DesignReview["actionSnapshot"]>, rawIntent: unknown) {
     const selected = frames.filter((f) => picks.some((p) => p.frameId === f.id));
-    const title = (f: ReviewFrame) => f.title ?? baseFile(f.page).split("/").at(-1)!.replace(/\.(tsx|html)$/, "");
+    const title = (f: ReviewFrame) => f.title ?? baseFile(f.page).split("/").at(-1)!.replace(/\.tsx$/, "");
     const options: ReviewAction[] = [];
     const target = selected[0];
     if (!target) return options;
@@ -1729,7 +1757,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const owner = randomUUID();
     const variants = createReviewVariants(this.root, layout, duplicates ?? [source], duplicates ? ["Improved"] : Array.from({ length: 5 }, (_, i) => `Take ${i + 1}`), owner);
     const { added } = variants;
-    const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || source.id;
+    const baseTitle = source.title || baseFile(source.page).split("/").pop()?.replace(/\.tsx$/, "") || source.id;
     const deck: FlowFrame = {
       id: added[0].id,
       page: added[0].page,
@@ -1776,7 +1804,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const remaining = listFlows(this.root).flatMap((f) => f.frames.flatMap((fr) => [fr, ...(fr.stack ?? []).map((s) => ({ ...fr, page: s.page })), ...(fr.originalPage ? [{ ...fr, page: fr.originalPage }] : [])]));
     for (const folder of folders) discardVariant(this.root, folder, remaining);
     this.matches.clear();
-    const label = frame.title || baseFile(frame.page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || frame.id;
+    const label = frame.title || baseFile(frame.page).split("/").pop()?.replace(/\.tsx$/, "") || frame.id;
     recordFileUndo(this.root, { label: `Discarded stack "${label}"`, kind: "discard", before });
     return { frames: next.frames, undo: undoState(this.root) };
   }
@@ -1811,7 +1839,7 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     const next = updateFlow(this.root, flowId, { frames, placementVersion: placementVersion(flow.frames) });
     this.matches.clear();
     const chosen = frame.stack?.find((item) => item.page === page);
-    const chosenLabel = chosen?.title || baseFile(page).split("/").pop()?.replace(/\.(tsx|html)$/, "") || "variant";
+    const chosenLabel = chosen?.title || baseFile(page).split("/").pop()?.replace(/\.tsx$/, "") || "variant";
     recordFileUndo(this.root, { label: `Replaced original with "${chosenLabel}"`, kind: "replace", before, extraAfterPaths: updatedFiles });
     return { frames: next.frames, updatedFiles, undo: undoState(this.root) };
   }
@@ -1857,11 +1885,11 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (!last || this.chat.busy) throw stale("A completed source change is required. Wait for the project agent.");
     if (!unchanged(this.root, last.sources, last.ignore)) throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
     const source = new Map(last.sources);
-    const frames: ReviewEvidence[] = [];
-    for (const batch of chunks(captureFrames(layout, live, theme), 3))
-      frames.push(...await Promise.all(batch.map((f) => this.capture(origin, f))));
-    const acceptedFrame = frames.find((f) => f.page === last.frame.page && f.w === last.frame.w && f.h === last.frame.h && f.theme === last.frame.theme)
-      ?? await this.capture(origin, last.frame);
+    const { frames, acceptedFrame } = await this.freshCaptures(async (capture) => {
+      const frames = await Promise.all(captureFrames(layout, live, theme).map((f) => capture(origin, f)));
+      return { frames, acceptedFrame: frames.find((f) => f.page === last.frame.page && f.w === last.frame.w && f.h === last.frame.h && f.theme === last.frame.theme)
+        ?? await capture(origin, last.frame) };
+    });
     if (!acceptedFrame.nodes.some((n) => n.id === last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
     // Preview output stays ignored unless a matched frame rendered it.
@@ -1895,14 +1923,16 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       if (!match) throw bad("Unknown or incompatible call site.");
       return match;
     });
-    const frames = new Map<string, ReviewEvidence>();
+    const wanted: ReviewFrame[] = [];
     for (const frameId of new Set(matches.map((m) => m.frameId))) {
       const frame = active.check.frames.find((f) => f.id === frameId)!;
       if (live.has(frameId) && live.get(frameId) !== frame.page)
         throw stale("A matched frame changed state. Match call sites again.");
-      frames.set(frameId, await this.capture(origin, frame, true));
+      wanted.push(frame);
     }
-    if (!(await this.capture(origin, active.last.frame, true)).nodes.some((n) => n.id === active.last.nodeId))
+    const [accepted, ...captured] = await this.freshCaptures((capture) => Promise.all([active.last.frame, ...wanted].map((f) => capture(origin, f, true))));
+    const frames = new Map(captured.map((f) => [f.id, f]));
+    if (!accepted.nodes.some((n) => n.id === active.last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
     assertCurrent();
     const requests: EditRequest[] = matches.map((match) => {

@@ -20,7 +20,7 @@ export const PREVIEW_TURN_CHARS = 240_000;
 /** The agent's answer for one copy: replaced and replacement text together. */
 export const PREVIEW_EDIT_CHARS = 60_000;
 const PREVIEW_EDIT_COUNT = 100;
-const EDITABLE = /\.(?:[mc]?[jt]sx?|html|css|svg)$/i;
+const EDITABLE = /\.(?:[mc]?[jt]sx?|css|svg)$/i;
 /** Refusals that a retry cannot fix: the page itself is beyond what a bounded prompt can carry. */
 export const PREVIEW_TOO_LARGE = "This page is too large to preview automatically";
 
@@ -42,11 +42,6 @@ const tooLarge = (what: string, size: number) =>
 function localImports(folder: string, file: string, text: string, files: Set<string>) {
   const dir = file.slice(0, file.lastIndexOf("/") + 1);
   const found: string[] = [];
-  // HTML pages use template components by tag: <c-button> is the copy's components/button.html.
-  for (const [, name] of text.matchAll(/<c-([a-z0-9-]+)/gi)) {
-    const component = [...files].find((f) => f.startsWith(folder) && f.endsWith("/components/" + name.toLowerCase() + ".html"));
-    if (component && !found.includes(component)) found.push(component);
-  }
   for (const [, spec] of text.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)) {
     const path = posix.normalize(dir + spec);
     if (!path.startsWith(folder)) continue;

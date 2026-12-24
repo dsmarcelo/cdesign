@@ -17,7 +17,7 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
   const dir = mkdtempSync(join(tmpdir(), "cdesign-cmd-browser-"));
   const root = join(dir, "project"), home = join(dir, "home"), bin = join(dir, "bin"), profile = join(dir, "chrome"), log = join(dir, "claude.log");
   mkdirSync(root); mkdirSync(home); mkdirSync(bin); mkdirSync(join(root, "design/pages"), { recursive: true });
-  writeFileSync(join(root, "design/pages/Page.html"), "<html><body>\n<h1 class=\"t\">Hi</h1>\n</body></html>");
+  writeFileSync(join(root, "design/pages/Page.tsx"), "export default () => <main>\n<h1 className=\"t\">Hi</h1>\n</main>;");
   writeFileSync(join(bin, "codex"), "#!/bin/sh\nexit 1\n"); chmodSync(join(bin, "codex"), 0o755); // Codex unusable: this test is about Claude
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${process.execPath} ${claudeFixture} "$@"\n`); chmodSync(join(bin, "claude"), 0o755);
   const daemon = Bun.spawn([process.execPath, cli, "serve", root, "--port", "0"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300", FAKE_CLAUDE_LOG: log }, stdout: "ignore", stderr: "pipe" });
@@ -40,7 +40,7 @@ test.skipIf(!chrome)("browser: / lists the agent's commands and skills, /compact
     const cmd = (method: string, params = {}) => send(method, params, sessionId);
     const ev = async (expression: string) => { const r = await cmd("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
     await cmd("Page.enable");
-    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.html` });
+    await cmd("Page.navigate", { url: `http://${projectId(root)}.localhost:${port}/#design/pages/Page.tsx` });
     await until(() => ev("!!document.querySelector('#chat textarea') && document.querySelector('.cc-pick-name')?.textContent === 'opus'"));
     const type = (text: string) => ev(`{const t=document.querySelector('#chat textarea');t.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input', {bubbles: true}))}`);
     const key = (k: string) => ev(`document.querySelector('#chat textarea').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true,cancelable:true}))`);

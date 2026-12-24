@@ -1,10 +1,9 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { previewOf } from "./render";
 import { componentCatalog } from "./catalog";
 import { listPages, components as componentIndex, tsxInfo, directComponents } from "./modes";
 import { readConfig } from "./project";
-import { componentPreview } from "./previews";
+import { componentPreview, previewOf } from "./previews";
 
 type Entry = { id: string; title: string; file: string; body: string; kind: "doc" | "section" | "component" };
 const SKIP = new Set(["node_modules", ".git", ".cdesign", "vendor", "reference", "references", "exported-ds", "previews"]);
@@ -30,18 +29,10 @@ export function guidanceFiles(root: string): string[] {
 }
 
 export function contract(root: string, file: string): string {
-  const source = read(root, file);
-  if (file.endsWith(".tsx")) {
-    const info = tsxInfo(source, file);
-    const dependencies = directComponents(root, file, componentIndex(root));
-    const preview = componentPreview(root, file);
-    return `Source: ${file}\nPreview: ${preview ? preview.file + (preview.inline ? " (named Preview export)" : "") : `${file} (missing named Preview export or ${previewOf(file)})`}\n${info.header || "No JSDoc contract; inspect source before changing behavior."}\nProps: ${info.props.join("\n") || "inspect source"}\nDefaults: ${info.defaults.join(", ") || "none"}\nChildren/named content: React props\nDependencies: ${dependencies.join(", ") || "none"}`;
-  }
-  const header = source.match(/^\s*((?:<!--[\s\S]*?-->\s*)+)/)?.[1]?.trim();
-  const props = [...new Set([...source.matchAll(/\{\{\s*([\w-]+)\s*(?:\|([^}]*))?\}\}/g)].map(m => m[2] === undefined ? m[1] : `${m[1]}=${JSON.stringify(m[2])}`))];
-  const slots = [...new Set([...source.matchAll(/<slot\b([^>]*)>/gi)].map(m => m[1].match(/\bname=["']([^"']+)["']/)?.[1] ?? "default"))];
-  const deps = [...new Set([...source.matchAll(/<c-([\w-]+)/g)].map(m => m[1]))];
-  return `Source: ${file}\nPreview: ${previewOf(file)}${existsSync(join(root, previewOf(file))) ? "" : " (missing)"}\n${header ? `Contract:\n${header}\n` : "No header contract; inspect source before changing behavior.\n"}Props/defaults: ${props.join(", ") || "none"}\nSlots: ${slots.join(", ") || "none"}\nDependencies: ${deps.join(", ") || "none"}`;
+  const info = tsxInfo(read(root, file), file);
+  const dependencies = directComponents(root, file, componentIndex(root));
+  const preview = componentPreview(root, file);
+  return `Source: ${file}\nPreview: ${preview ? preview.file + (preview.inline ? " (named Preview export)" : "") : `${file} (missing named Preview export or ${previewOf(file)})`}\n${info.header || "No JSDoc contract; inspect source before changing behavior."}\nProps: ${info.props.join("\n") || "inspect source"}\nDefaults: ${info.defaults.join(", ") || "none"}\nChildren/named content: React props\nDependencies: ${dependencies.join(", ") || "none"}`;
 }
 
 function entries(root: string): Entry[] {
@@ -79,8 +70,7 @@ export function context(root: string, action = "list", query = "", offset = 0): 
     const catalog = componentCatalog(root);
     const component = catalog.groups.flatMap(g => g.components).find(c => c.file === entry.file);
     const pages = listPages(root);
-    const usedIn = component?.usedIn ?? pages.filter(page => page.endsWith(".html") &&
-      [...read(root, page).matchAll(/<c-([\w-]+)/gi)].some(match => match[1] === entry.title));
+    const usedIn = component?.usedIn ?? [];
     const preview = component?.previewFile ?? previewOf(entry.file);
     return JSON.stringify({ contract: entry.body.slice(0, CHARS), preview: pages.includes(preview) ? preview : null, usedIn: usedIn.slice(offset, offset + PAGE), total: usedIn.length });
   }
@@ -92,12 +82,11 @@ export function context(root: string, action = "list", query = "", offset = 0): 
   if (action === "for") {
     const file = resolve(root, query), rel = relative(root, file);
     if (!query || outside(rel) || !existsSync(file) || !statSync(file).isFile() || outside(relative(realpathSync(root), realpathSync(file)))) throw new Error("Target must be a file inside this project");
-    const source = readFileSync(file, "utf8");
-    const names = new Set(file.endsWith(".tsx") ? directComponents(root, query, componentIndex(root)) : [...source.matchAll(/<c-([\w-]+)/g)].map(m => m[1]));
+    const names = new Set(file.endsWith(".tsx") ? directComponents(root, query, componentIndex(root)) : []);
     const own = all.find(e => e.kind === "component" && resolve(root, e.file) === file);
     const related = all.filter(e => e.kind === "doc" && (dirname(e.file) === relative(root, dirname(file)).split(sep).join("/") || e.id === "design-system"));
     const rows = [...(own ? [`Contract: ${own.id}`] : []), ...[...names].map(n => `Dependency: component/${n}`), ...related.map(e => `Guidance: ${e.id}`)];
-    return `${rel}\nShared setup: ${readConfig(root).mode === "react" ? "design/tailwind.css (Tailwind tokens/themes) or design/styles.css and design/tokens.css (plain CSS)" : "design/_head.html"}\n${list(rows, offset, `context for ${JSON.stringify(query)}`)}\nDependencies are references, not expanded source. Search for task-specific patterns with context find.`;
+    return `${rel}\nShared setup: ${readConfig(root).tailwind ? "design/tailwind.css (tokens and themes)" : "design/styles.css and design/tokens.css"}\n${list(rows, offset, `context for ${JSON.stringify(query)}`)}\nDependencies are references, not expanded source. Search for task-specific patterns with context find.`;
   }
   if (action !== "list" && action !== "find") throw new Error("Use context [list|find <words>|get <id>|for <path>|component <name>] [--offset n]");
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -118,5 +107,13 @@ export const folderGuidance = "Group related pages by feature or screen type und
 export const componentEditRule = "Only edit design prototype files inside `design/` — never modify the real app or website outside `design/`. Always make changes in the shared component itself so the fix applies everywhere it is used — never override, patch, or fork a single instance at its call site, unless the request specifically asks to remove an item from that instance. Always use the design system and existing color/size tokens instead of hardcoded values; if a change genuinely needs something outside the design system, suggest adding it to the design system as well.";
 
 export function startup(): string {
-  return `${prototypeRule}\n${folderGuidance}\n${componentEditRule}\nReuse the project's identity, components and semantic tokens. In Tailwind mode, edit shared tokens/themes in design/tailwind.css, documenting purpose in preceding CSS comments and use utility classes with complete variant maps in TSX; do not create paired component CSS files. Before editing, read cdesign context get "design-system#overview", then find only relevant guidance with cdesign context find <words> or context for <path>. Read component contracts with context get component/<name>; token values with tokens search <words>.\nUsage: cdesign skills get cdesign. Building/maintaining a system: skills get cdesign-system. Reviewing UI: skills get cdesign-review. Converting HTML/React: skills get cdesign-convert.\nComments: run cdesign wait in a background shell when supported; otherwise review when the user sends comments. Apply the batch, then resolve <ids>.\nFlows: the viewer is a canvas with one tab per flow (design/flows/*.json); each flow places pages as frames the user drags and resizes. After creating a page, place it on the board with \`cdesign flows add <id> <page> [--title text]\`, or stack a variation onto an existing frame with \`cdesign flows stack <id> <frame-id> <page> [--title text]\`. In the viewer, stacks let the user compare takes, Iterate, Add to board (keep a second variant frame), Replace original (overwrite the canonical design/ files and discard the rest), or Discard stack (delete all variants, keeping only the original). Never leave variant files unused off the board; removing a variant from all boards deletes its folder automatically. For a dialog, sheet or filter overlay, keep it in its page's URL hash and add the frame as page.tsx#state. Details: skills get cdesign > Flows.\nUpdate canonical guidance only when shared rules/contracts change; update affected component previews and run cdesign check. Full inventories: cdesign context --full (explicit opt-in).`;
+  return `${prototypeRule}
+Pages and components are React TSX, never HTML.
+${folderGuidance}
+${componentEditRule}
+Read first: cdesign context get "design-system#overview". Then only what the task needs: context find <words>, context for <path>, context get component/<name>, tokens search <words>.
+New page: cdesign flows add <id> <page>, or flows stack <id> <frame-id> <page> for a variation. Dialogs and other states: page.tsx#state (skills get cdesign/flows).
+Comments: cdesign review when the user says they sent them, or cdesign wait in a background shell; then resolve <ids>.
+Verify: cdesign shot <page> --responsive, shot --flow <id>, act <page> click "…" expect "…", then check --render <page>.
+Guide: cdesign skills get cdesign. It names the topics for React, Tailwind, flows, design systems, reviews and conversion.`;
 }

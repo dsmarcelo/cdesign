@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { configure } from "../src/project";
 import * as tokens from "../src/tokens";
 import { chromePath, launchBrowser, makeFixture, startDaemon, until, type Browser, type Daemon } from "./viewer-harness";
 
 const chrome = chromePath();
 
 test.skipIf(!chrome)("browser: visual token browser searches incrementally, previews usages and confirms safe edits (#47)", async () => {
-  const f = makeFixture({ mode: "html" });
+  const f = makeFixture();
+  configure(f.root, { tailwind: false }); // tokens.json is the source only without Tailwind
+  rmSync(join(f.root, "design/tailwind.css"));
   tokens.init(f.root);
   tokens.set(f.root, "color/brand", { light: "#2563eb", dark: "#60a5fa", usage: "Primary interactive actions" });
   tokens.set(f.root, "type/heading", { size: "24px", line: "32px", weight: "700", usage: "Section titles" });
@@ -16,8 +19,8 @@ test.skipIf(!chrome)("browser: visual token browser searches incrementally, prev
   }
   mkdirSync(join(f.root, "design/pages"), { recursive: true });
   writeFileSync(
-    join(f.root, "design/pages/Home.html"),
-    '<!doctype html><html><head><link rel="stylesheet" href="/design/tokens.css"></head><body><h1 style="color: var(--color-brand)">Hello</h1></body></html>\n'
+    join(f.root, "design/pages/Home.tsx"),
+    'import "../tokens.css";\nexport default () => <h1 style={{ color: "var(--color-brand)" }}>Hello</h1>;\n'
   );
 
   let daemon: Daemon | undefined, b: Browser | undefined;
@@ -47,7 +50,7 @@ test.skipIf(!chrome)("browser: visual token browser searches incrementally, prev
     await until(() => ev("document.querySelectorAll('#tokens-dialog .tok-row').length === 1"));
     expect(await ev("document.querySelector('#tokens-dialog .tok-row').textContent")).toContain("dark override");
     await ev("document.querySelector('[data-token=\"color/brand\"]').click()");
-    await until(() => ev("document.querySelector('#tokens-dialog .tok-usages')?.textContent.includes('design/pages/Home.html')"));
+    await until(() => ev("document.querySelector('#tokens-dialog .tok-usages')?.textContent.includes('design/pages/Home.tsx')"));
     expect(await ev("document.querySelector('#tokens-dialog .tok-compare')?.textContent")).toContain("#60a5fa");
 
     // Preview + Cancel leaves files byte-identical

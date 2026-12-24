@@ -172,7 +172,7 @@ type ReviewProps = {
   onMinimize?: () => void;
 };
 
-const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.(html|tsx)/, "") || f.id;
+const titleOf = (f: ReviewFrame) => f.title || f.page.split("/").at(-1)?.replace(/\.tsx$/, "") || f.id;
 
 /** Silence after which a running review is flagged as possibly stuck. */
 const STALL_MS = 60_000;

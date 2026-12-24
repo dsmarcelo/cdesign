@@ -9,11 +9,11 @@ import { createStarterPage } from "../src/starter";
 import { configure } from "../src/project";
 import { cli, until } from "./viewer-harness";
 
-test("starter page: every mode and Tailwind combination renders a first page once", async () => {
-  for (const mode of ["react", "html"] as const) for (const tailwind of [true, false]) {
+test("starter page: with and without Tailwind it renders a first page once", async () => {
+  for (const tailwind of [true, false]) {
     const root = mkdtempSync(join(tmpdir(), "cdesign-starter-"));
     try {
-      configure(root, { mode, tailwind });
+      configure(root, { tailwind });
       expect(Bun.spawnSync([process.execPath, cli, "init", root], { stdout: "ignore" }).exitCode).toBe(0);
       const { page, flow } = createStarterPage(root);
       expect(listPages(root)).toContain(page);
@@ -48,12 +48,18 @@ test("setup endpoints: looking writes nothing, existing config is kept, moved fo
     expect((await post({ root: other })).status).toBe(400);
     expect(readFileSync(join(other, "design/cdesign.json"), "utf8")).toBe("{}");
 
-    // corrected, it opens as existing without being rewritten
+    // corrected, it opens (a config from the removed HTML mode included) as existing without being rewritten
     const config = '{"version":1,"mode":"html","tailwind":false}';
     writeFileSync(join(other, "design/cdesign.json"), config);
-    expect(await look(other)).toMatchObject({ existing: true, config: { mode: "html" } });
+    expect(await look(other)).toMatchObject({ existing: true, config: { mode: "react" } });
     expect((await post({ root: other })).status).toBe(200);
     expect(readFileSync(join(other, "design/cdesign.json"), "utf8")).toBe(config);
+
+    // a page left from HTML mode says what to do instead of rendering
+    writeFileSync(join(other, "design/pages/Old.html"), "<h1>Old page</h1>");
+    const old = await (await fetch(`${api.replace("/__cd", "")}/p/design/pages/Old.html?project=${projectId(other)}`)).text();
+    expect(old).toContain("cdesign-convert");
+    expect(old).not.toContain("Old page");
 
     // moved while the daemon was down: listed as missing, survives another restart, can be forgotten
     const missing = { id: projectId(other), root: other, name: "other" };

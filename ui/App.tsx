@@ -267,7 +267,6 @@ export function App() {
     return isMapHash(h) || isComponentsHash(h) ? null : splitState(h)[0] || null;
   });
   const [sheet, setSheet] = useState(() => isComponentsHash(pageHash()));
-  const [isReact, setIsReact] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(() => {
     const saved = lsGet("cd-cmp-insp");
     return saved ? saved !== "0" : !matchMedia("(max-width:700px)").matches; // on a phone it covers the sheet: closed until asked for
@@ -381,8 +380,6 @@ export function App() {
   const pendingFocusRef = useRef<{ file: string; cdId: string } | null>(null);
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
-  const isReactRef = useRef(isReact);
-  isReactRef.current = isReact;
   const currentProjectRef = useRef(currentProject);
   currentProjectRef.current = currentProject;
   const remoteRef = useRef(remote);
@@ -467,14 +464,14 @@ export function App() {
       if (pickedPages.length === 1) {
         const pageFile = pickedPages[0];
         const frame = activeFlow.frames.find((f) => splitState(f.page)[0] === pageFile);
-        const label = frame?.title || pageFile.split("/").pop()?.replace(/\.(tsx|html)$/, "") || pageFile;
+        const label = frame?.title || pageFile.split("/").pop()?.replace(/\.tsx$/, "") || pageFile;
         return { key: "page:" + pageFile, label, page: pageFile };
       }
       return { key: "flow:" + activeFlow.id, label: activeFlow.title || "Board" };
     }
     if (sheet) return { key: "components", label: "Components" };
     if (!inMap && cur) {
-      const label = cur.split("/").pop()?.replace(/\.(tsx|html)$/, "") || cur;
+      const label = cur.split("/").pop()?.replace(/\.tsx$/, "") || cur;
       return { key: "page:" + cur, label, page: cur };
     }
     return null;
@@ -859,10 +856,10 @@ export function App() {
   }, [flowSaver]);
 
   useEffect(() => {
-    if (!palette || !isReact) return setComponents([]);
+    if (!palette) return setComponents([]);
     fetch("/__cd/components").then((r) => r.ok ? r.json() : null)
       .then((d: { groups?: { components: { file: string; name: string; folder: string }[] }[] } | null) => setComponents(d?.groups?.flatMap((g) => g.components) ?? [])).catch(() => {});
-  }, [palette, isReact]);
+  }, [palette]);
 
   // Sync body classes and CSS variables
   useEffect(() => {
@@ -1241,20 +1238,16 @@ export function App() {
       };
       openEvents();
 
-      const [react, initialFile, bootComments] = await Promise.all([
-        fetch("/__cd/config").then((r) => r.json()).then((c) => c?.mode === "react").catch(() => false),
+      const [initialFile, bootComments] = await Promise.all([
         fetchFiles(),
         fetchComments(),
         fetchMap(),
       ]);
-      isReactRef.current = react;
-      setIsReact(react);
       sendToFrames({ cd: "pins", list: bootComments });
       void fetchAgent(bootComments);
       void fetchUndo();
       const h = pageHash();
-      if (isComponentsHash(h) && !react) location.replace("#map:flows"); // React projects only
-      else if (isComponentsHash(h)) {
+      if (isComponentsHash(h)) {
         lastMapRef.current = h;
         ssSet("cd-last-map", h);
         report();
@@ -1287,7 +1280,6 @@ export function App() {
     const onHash = () => {
       ssSet(SELECTION_KEY, ""); // picks belong to the view being left
       const h = pageHash();
-      if (isComponentsHash(h) && !isReactRef.current && currentProjectRef.current !== undefined) return location.replace("#map:flows");
       const toSheet = isComponentsHash(h);
       if (toSheet !== sheetRef.current) {
         sheetRef.current = toSheet;
@@ -1650,7 +1642,7 @@ export function App() {
       { id: "tab.right", label: "Move tab right", disabled: noTab ?? moveBlocked(current!.id, 1), run: () => moveTab(current!.id, 1) },
       { id: "map.toggle", label: "Switch between canvas and page", keys: ["m"], disabled: inMap && !cur ? "No page is open" : undefined, run: () => { if (inMap && cur) setCur(cur); else goMap(); } },
       { id: "sidebar.toggle", label: "Hide or show the sidebar", keys: ["mod+b"], run: toggleLeft },
-      ...(isReact ? [{ id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } }] : []),
+      { id: "components.open", label: "Open Components", run: () => { location.hash = "components"; } },
       { id: "tokens.open", label: "Design tokens", run: () => setTokensReq((prev) => ({ seq: prev.seq + 1 })) },
       { id: "theme.toggle", label: "Toggle light/dark preview", run: toggleTheme },
       { id: "share.open", label: "Share flow", disabled: corner ? undefined : "No flow is open", run: () => setShareSeq((s) => s + 1) },
@@ -1664,8 +1656,8 @@ export function App() {
     }));
     return [
       ...tabs,
-      ...files.map((file): PaletteItem => ({ id: "page:" + file, group: "Page", label: file.split("/").pop()!.replace(/\.(tsx|html)$/, ""), detail: file, run: () => setCur(file) })),
-      ...(isReact ? components.map((c): PaletteItem => ({ id: "cmp:" + c.file, group: "Component", label: c.name, detail: c.file, run: () => { setComponentRequest(c.file); location.hash = "components"; } })) : []),
+      ...files.map((file): PaletteItem => ({ id: "page:" + file, group: "Page", label: file.split("/").pop()!.replace(/\.tsx$/, ""), detail: file, run: () => setCur(file) })),
+      ...components.map((c): PaletteItem => ({ id: "cmp:" + c.file, group: "Component", label: c.name, detail: c.file, run: () => { setComponentRequest(c.file); location.hash = "components"; } })),
       ...projectList.map((p): PaletteItem => ({ id: "project:" + p.id, group: "Project", label: p.name, detail: p.root, disabled: p.id === currentProject ? "Already open" : undefined, run: () => { location.href = p.url; } })),
       ...commands,
       ...surface,
@@ -2081,7 +2073,7 @@ export function App() {
       />
 
       <Components
-        visible={sheet && isReact}
+        visible={sheet}
         tabId={tabIdRef.current}
         inspectorOpen={inspectorOpen}
         reloadSeq={catalogSeq}
@@ -2356,7 +2348,7 @@ export function App() {
             {phoneFlow.frames.map((fr, i) => (
               <button key={fr.id} type="button" role="menuitem" className="pt-screen" aria-current={fr === phoneFrame ? "page" : undefined} onClick={() => openFlowPage(phoneFlow.id, fr)}>
                 <span className="pt-num" aria-hidden="true">{i + 1}</span>
-                <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.(tsx|html)$/, "")}</span>
+                <span>{fr.title || splitState(fr.page)[0].split("/").pop()!.replace(/\.tsx$/, "")}</span>
               </button>
             ))}
           </div>
@@ -2372,14 +2364,12 @@ export function App() {
             ))}
           </div>
         )}
-        {isReact && (
-          <div className="pt-sec">
-            <button type="button" role="menuitem" id="components-open" aria-current={sheet ? "page" : undefined} onClick={() => { location.hash = "components"; }}>
-              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>
-              <span>Components</span>
-            </button>
-          </div>
-        )}
+        <div className="pt-sec">
+          <button type="button" role="menuitem" id="components-open" aria-current={sheet ? "page" : undefined} onClick={() => { location.hash = "components"; }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>
+            <span>Components</span>
+          </button>
+        </div>
         <div className="pt-sec" role="group" aria-labelledby="pt-projects">
           <div className="pt-lbl" id="pt-projects">Projects</div>
           {projectList.map((p) => (

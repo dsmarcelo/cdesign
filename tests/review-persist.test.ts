@@ -6,12 +6,12 @@ import { DesignReview } from "../src/design-review";
 
 for (const finishes of [true, false]) test(`a ${finishes ? "finished" : "running"} review is restored after a restart`, async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "cdesign-review-persist-"));
-  const page = "design/pages/Root.html";
+  const page = "design/pages/Root.tsx";
   try {
     fs.mkdirSync(join(root, "design/pages"), { recursive: true });
     fs.mkdirSync(join(root, "design/flows"), { recursive: true });
     fs.writeFileSync(join(root, page), "<button>Reviewed</button>");
-    fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "html", tailwind: false }));
+    fs.writeFileSync(join(root, "design/cdesign.json"), JSON.stringify({ version: 1, mode: "react", tailwind: false }));
     fs.writeFileSync(join(root, "design/flows/main.json"), JSON.stringify({ frames: [{ id: "root", page, x: 0, y: 0, w: 430, h: 700 }] }));
     const elementId = JSON.stringify([page, "1:1", [], 1, [null, null, null, "Reviewed"]]);
     const answer = JSON.stringify([{ frameId: "root", elementId, evidence: "poor contrast", impact: "hard to read", correction: "stronger color",

@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { applyEdit, classGroup, editInfo } from "../src/edit";
 
-function project(mode: "react" | "html", tailwind: boolean, files: Record<string, string>) {
+function project(tailwind: boolean, files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "cdesign-edit-"));
   const put = (f: string, b: string) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), b); };
-  put("design/cdesign.json", JSON.stringify({ version: 1, mode, tailwind }));
+  put("design/cdesign.json", JSON.stringify({ version: 1, mode: "react", tailwind }));
   for (const [f, b] of Object.entries(files)) put(f, b);
   return { root, read: (f: string) => readFileSync(join(root, f), "utf8") };
 }
@@ -41,7 +41,7 @@ test("React + Tailwind: replaces classes in literals, cn() calls and templates, 
     '<i className={cn("p-1", on && "bg-blue-500")}>E</i>',
     '</main>}',
   ].join("\n");
-  const { root, read } = project("react", true, { "design/pages/Home.tsx": page });
+  const { root, read } = project(true, { "design/pages/Home.tsx": page });
   const f = "design/pages/Home.tsx";
   expect(applyEdit(root, { file: f, cdId: "2:1", changes: [{ prop: "background-color", token: "primary", value: "#00f" }, { prop: "font-weight", value: "700" }, { prop: "font-size", token: "lg", value: "1.125rem" }] }).ok).toBe(true);
   expect(read(f).split("\n")[1]).toBe('<button className="px-4 text-white hover:bg-red-600 bg-primary font-bold text-lg">A</button>');
@@ -56,7 +56,7 @@ test("React + Tailwind: replaces classes in literals, cn() calls and templates, 
 });
 
 test("React without Tailwind edits the style object", () => {
-  const { root, read } = project("react", false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ padding: 8, color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
+  const { root, read } = project(false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ padding: 8, color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
   const f = "design/pages/Home.tsx";
   applyEdit(root, { file: f, cdId: "2:1", changes: [{ prop: "color", token: "ink", value: "#111" }, { prop: "font-weight", value: "600" }] });
   expect(read(f).split("\n")[1]).toBe('<h1 style={{ padding: 8, color: "var(--color-ink)", fontWeight: "600" }}>A</h1>');
@@ -68,7 +68,7 @@ test("shared React components: edit every instance or only one (when className i
   const button = 'export default function Button({className=""}:{className?:string}){return <button className={`px-4 bg-red-500 ${className}`}>Go</button>}';
   const plain = 'export default function Tag(){return <span className="bg-zinc-100">Tag</span>}';
   const home = 'import Button from "../components/ui/Button";\nimport Tag from "../components/ui/Tag";\nexport default function Home(){return <main><Button/><Button className="mt-2 bg-blue-500"/><Tag/></main>}';
-  const { root, read } = project("react", true, { "design/components/ui/Button.tsx": button, "design/components/ui/Tag.tsx": plain, "design/pages/Home.tsx": home });
+  const { root, read } = project(true, { "design/components/ui/Button.tsx": button, "design/components/ui/Tag.tsx": plain, "design/pages/Home.tsx": home });
   const btn = "design/components/ui/Button.tsx", page = "design/pages/Home.tsx";
   const info = editInfo(root, btn, "1:75", [`${page}:3:54`]);
   expect(info.instance).toMatchObject({ ok: true, component: "Button", where: `${page}:3` });
@@ -84,24 +84,10 @@ test("shared React components: edit every instance or only one (when className i
   expect(tag.element.ok).toBe(true);
 });
 
-test("HTML: class and style attributes, self-closing components and instance overrides", () => {
-  const { root, read } = project("html", false, {
-    "design/components/badge.html": '<span class="badge" style="color: red">{{label}}</span>',
-    "design/index.html": '<!doctype html><html><body>\n<c-badge label="a" /> <h1 class="t">Hi</h1>\n<c-badge label="b"></c-badge>\n</body></html>',
-  });
-  const page = "design/index.html", badge = "design/components/badge.html";
-  expect(applyEdit(root, { file: page, cdId: "2:31", changes: [{ prop: "font-size", value: "32px" }] }).ok).toBe(true);
-  expect(read(page)).toContain('<c-badge label="a" /> <h1 class="t" style="font-size: 32px;">Hi</h1>');
-  expect(applyEdit(root, { file: badge, cdId: "1:1", uses: [`${page}:3:1`], scope: "instance", changes: [{ prop: "background-color", value: "#eee" }] }).ok).toBe(true);
-  expect(read(page)).toContain('<c-badge label="b" style="background-color: #eee;"></c-badge>');
-  expect(applyEdit(root, { file: badge, cdId: "1:1", changes: [{ prop: "color", token: "ink", value: "#111" }] }).ok).toBe(true);
-  expect(read(badge)).toBe('<span class="badge" style="color: var(--color-ink);">{{label}}</span>');
-});
-
 test("daemon undo keeps the entry on conflict, missing file and empty history, retries once, and discards stale steps", async () => {
   const { rmSync, existsSync, chmodSync } = await import("node:fs");
   const { projectId } = await import("../src/store");
-  const { root, read } = project("react", false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
+  const { root, read } = project(false, { "design/pages/Home.tsx": 'export default function Home(){return <main>\n<h1 style={{ color: "red" }}>A</h1>\n<h2>B</h2>\n</main>}' });
   const home = mkdtempSync(join(tmpdir(), "cdesign-edit-home-"));
   const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "serve", root, "--port", "0"], { env: { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "ignore" });
   const f = "design/pages/Home.tsx";
@@ -165,7 +151,7 @@ test("daemon redo replays exact bytes, keeps history on refusals, drops stale br
   const { rmSync, chmodSync } = await import("node:fs");
   const { projectId } = await import("../src/store");
   const source = { "design/pages/Home.tsx": 'export default function Home(){return <main>\r\n<h1 style={{ color: "red" }}>é</h1>\n<h2>B</h2>\n</main>}' };
-  const one = project("react", false, source), two = project("react", false, source);
+  const one = project(false, source), two = project(false, source);
   const home = mkdtempSync(join(tmpdir(), "cdesign-edit-home-"));
   const daemon = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "serve", one.root, "--port", "0"], { env: { ...process.env, CDESIGN_HOME: home, CDESIGN_IDLE_SECONDS: "300" }, stdout: "ignore", stderr: "ignore" });
   const f = "design/pages/Home.tsx", path = join(one.root, f);
@@ -273,14 +259,11 @@ test("daemon redo replays exact bytes, keeps history on refusals, drops stale br
 
 test("spacing, radius, opacity edits, explicit detection and external-change conflict guard (#45)", () => {
   const { rmSync } = require("node:fs");
-  const tw = project("react", true, {
+  const tw = project(true, {
     "design/pages/Home.tsx": 'export default function Home(){return <div className="px-4 py-2 rounded-md opacity-75 text-zinc-900">Hi</div>}',
   });
-  const plain = project("react", false, {
+  const plain = project(false, {
     "design/pages/Home.tsx": 'export default function Home(){return <div style={{ padding: "8px", borderRadius: "4px" }}>Hi</div>}',
-  });
-  const html = project("html", false, {
-    "design/index.html": '<!doctype html><html><body><div style="padding: 8px; opacity: 0.8;">Hi</div></body></html>',
   });
   try {
     const f = "design/pages/Home.tsx";
@@ -314,17 +297,7 @@ test("spacing, radius, opacity edits, explicit detection and external-change con
       changes: [{ prop: "padding", value: "16px" }, { prop: "opacity", value: "0.9" }],
     }).ok).toBe(true);
     expect(plain.read(f)).toContain('style={{ padding: "16px", borderRadius: "4px", opacity: "0.9" }}');
-
-    // HTML inline style updates cleanly
-    const hf = "design/index.html";
-    const hInfo = editInfo(html.root, hf, "1:28");
-    expect(hInfo.element.explicit).toEqual(expect.arrayContaining(["padding", "opacity"]));
-    expect(applyEdit(html.root, {
-      file: hf, cdId: "1:28", baseHash: hInfo.element.hash,
-      changes: [{ prop: "padding", value: "24px" }, { prop: "border-radius", value: "6px" }],
-    }).ok).toBe(true);
-    expect(html.read(hf)).toContain('style="padding: 24px; opacity: 0.8; border-radius: 6px;"');
   } finally {
-    for (const p of [tw, plain, html]) rmSync(p.root, { recursive: true, force: true });
+    for (const p of [tw, plain]) rmSync(p.root, { recursive: true, force: true });
   }
 });

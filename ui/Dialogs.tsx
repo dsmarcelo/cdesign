@@ -383,7 +383,7 @@ type ShareInfo = {
 
 /** Base design/pages files of a flow's frames, in frame order. An estimate for the dialog; `shareFlow` decides which pages are published. */
 const flowPages = (flow: { frames: { page: string }[] } | null) =>
-  [...new Set((flow?.frames ?? []).map((f) => f.page.split("#")[0]))].filter((p) => /^design\/pages\/.+\.(html|tsx)$/.test(p));
+  [...new Set((flow?.frames ?? []).map((f) => f.page.split("#")[0]))].filter((p) => /^design\/pages\/.+\.tsx$/.test(p));
 
 export function ShareDialog({
   openSeq,
