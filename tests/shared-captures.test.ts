@@ -74,3 +74,24 @@ test.skipIf(!chrome)("a shared Chrome keeps captures apart, times out one at a t
     expect(profiles().filter((p) => seen.has(p))).toEqual([]);
   } finally { clearInterval(watch); await shared.close(); server.stop(true); }
 }, 60_000);
+
+test.skipIf(!chrome)("a process that exits mid-capture takes its Chrome and profile with it", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "cdesign-exit-"));
+  roots.push(dir);
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { asked.resolve(); return new Response("<script>window.__cdReady = false</script>", { headers: { "content-type": "text/html" } }); } });
+  const asked = Promise.withResolvers<void>();
+  const script = `import { screenshot } from ${JSON.stringify(join(import.meta.dir, "../src/shot.ts"))};
+    process.on("SIGTERM", () => process.exit(0));
+    await screenshot({ url: "http://127.0.0.1:${server.port}/", width: 400, format: "png", maxEdge: 800, maxHeight: 0, y: 0 });`;
+  const proc = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, TMPDIR: dir }, stdout: "ignore", stderr: "inherit" });
+  const chromes = () => Bun.spawnSync(["ps", "-eo", "args"]).stdout.toString().split("\n").filter((line) => line.includes(dir + "/cdesign-chrome-"));
+  try {
+    await asked.promise;
+    expect(chromes().length).toBeGreaterThan(0);
+    proc.kill("SIGTERM");
+    await proc.exited;
+    await Bun.sleep(300);
+    expect(chromes()).toEqual([]);
+    expect(fs.readdirSync(dir).filter((f) => f.startsWith("cdesign-chrome-"))).toEqual([]);
+  } finally { proc.kill("SIGKILL"); server.stop(true); }
+}, 30_000);

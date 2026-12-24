@@ -487,8 +487,8 @@ export function commitReviewEdits(root: string, plans: ReturnType<typeof planEdi
   }
 }
 
-/** What the captures of one batch share: page builds, and one Chrome unless they render generated code. */
-type SharedCaptures = { builds: ReviewBuilds; chrome?: SharedChrome };
+/** What the captures of one batch share: page builds, unless each must rebuild, and one Chrome, unless they render generated code. */
+type SharedCaptures = { builds?: ReviewBuilds; chrome?: SharedChrome };
 
 export class DesignReview {
   private sessions = new Map<string, Session>();
@@ -696,6 +696,13 @@ export class DesignReview {
     } catch (e) {
       return { ...frame, error: errorText(capture.error ?? e), nodes: [] };
     } finally { close(); }
+  }
+
+  /** Captures that check a change before it is written: one Chrome, but every page is rebuilt. */
+  private async freshCaptures<T>(run: (capture: (origin: string, frame: ReviewFrame, inspectOnly?: boolean) => Promise<ReviewEvidence>) => Promise<T>): Promise<T> {
+    const chrome = sharedChrome();
+    try { return await run((origin, frame, inspectOnly) => this.capture(origin, frame, inspectOnly, false, undefined, false, { chrome })); }
+    finally { await chrome.close(); }
   }
 
   /** A frame at its own size, then at each standard width it does not already have. */
@@ -1286,9 +1293,9 @@ export class DesignReview {
         originals.set(frame.id, frame);
       }
       const fresh = new Map<string, ReviewEvidence>();
-      for (const batch of chunks([...originals.values()], 3)) {
-        for (const frame of await Promise.all(batch.map((f) => this.capture(origin, f, true)))) fresh.set(frame.id, frame);
-      }
+      await this.freshCaptures(async (capture) => {
+        for (const frame of await Promise.all([...originals.values()].map((f) => capture(origin, f, true)))) fresh.set(frame.id, frame);
+      });
       const inputs = evidenceInputs(s.evidence);
       const requests: EditRequest[] = accepted.flatMap((f) => {
         const original = originals.get(f.frameId)!;
@@ -1878,11 +1885,11 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
     if (!last || this.chat.busy) throw stale("A completed source change is required. Wait for the project agent.");
     if (!unchanged(this.root, last.sources, last.ignore)) throw stale("The accepted change or compatible sources have changed. Start a fresh review.");
     const source = new Map(last.sources);
-    const frames: ReviewEvidence[] = [];
-    for (const batch of chunks(captureFrames(layout, live, theme), 3))
-      frames.push(...await Promise.all(batch.map((f) => this.capture(origin, f))));
-    const acceptedFrame = frames.find((f) => f.page === last.frame.page && f.w === last.frame.w && f.h === last.frame.h && f.theme === last.frame.theme)
-      ?? await this.capture(origin, last.frame);
+    const { frames, acceptedFrame } = await this.freshCaptures(async (capture) => {
+      const frames = await Promise.all(captureFrames(layout, live, theme).map((f) => capture(origin, f)));
+      return { frames, acceptedFrame: frames.find((f) => f.page === last.frame.page && f.w === last.frame.w && f.h === last.frame.h && f.theme === last.frame.theme)
+        ?? await capture(origin, last.frame) };
+    });
     if (!acceptedFrame.nodes.some((n) => n.id === last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
     // Preview output stays ignored unless a matched frame rendered it.
@@ -1916,14 +1923,16 @@ JSON: ${JSON.stringify({ intent: short(body.intent, 500), selection: body.picks,
       if (!match) throw bad("Unknown or incompatible call site.");
       return match;
     });
-    const frames = new Map<string, ReviewEvidence>();
+    const wanted: ReviewFrame[] = [];
     for (const frameId of new Set(matches.map((m) => m.frameId))) {
       const frame = active.check.frames.find((f) => f.id === frameId)!;
       if (live.has(frameId) && live.get(frameId) !== frame.page)
         throw stale("A matched frame changed state. Match call sites again.");
-      frames.set(frameId, await this.capture(origin, frame, true));
+      wanted.push(frame);
     }
-    if (!(await this.capture(origin, active.last.frame, true)).nodes.some((n) => n.id === active.last.nodeId))
+    const [accepted, ...captured] = await this.freshCaptures((capture) => Promise.all([active.last.frame, ...wanted].map((f) => capture(origin, f, true))));
+    const frames = new Map(captured.map((f) => [f.id, f]));
+    if (!accepted.nodes.some((n) => n.id === active.last.nodeId))
       throw stale("The accepted occurrence is no longer present in its reviewed state.");
     assertCurrent();
     const requests: EditRequest[] = matches.map((match) => {

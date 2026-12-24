@@ -184,6 +184,17 @@ export function contactSheets(items: SheetItem[], theme?: "light" | "dark"): Pro
   });
 }
 
+/** Chromes running now. A process that exits mid-capture never reaches the cleanup in `launch`, so its exit does it. */
+const running = new Map<string, ReturnType<typeof Bun.spawn>>();
+process.on("exit", () => {
+  for (const proc of running.values()) try { proc.kill("SIGKILL"); } catch { /* gone */ }
+  // helper processes need a moment to go, and can recreate parts of the profile until then
+  for (let i = 0; i < 5 && [...running.keys()].some((dir) => existsSync(dir)); i++) {
+    Bun.sleepSync(60);
+    for (const dir of running.keys()) try { rmSync(dir, { recursive: true, force: true }); } catch { /* chrome may still hold files */ }
+  }
+});
+
 /** Runs `use` against a throwaway headless Chrome, which is always killed and its profile removed. */
 async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (ws: string, stop?: AbortSignal) => Promise<T>): Promise<T> {
   o.signal?.throwIfAborted();
@@ -213,6 +224,7 @@ async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (w
     rmSync(dir, { recursive: true, force: true });
     throw e;
   }
+  running.set(dir, proc);
   try {
     const ws = await Promise.race([stopped, new Promise<string>((ok, fail) => {
       const t = setTimeout(() => fail(new Error("Chrome did not start within 15s")), 15000);
@@ -241,6 +253,7 @@ async function launch<T>(o: { signal?: AbortSignal; deadline?: number }, use: (w
     sweep();
     await Bun.sleep(300);
     sweep();
+    running.delete(dir);
   }
 }
 
